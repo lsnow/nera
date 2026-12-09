@@ -76,7 +76,24 @@ impl TransferBuilder<'_> {
         access: VirMemoryAccess,
     ) -> Option<AbstractValue> {
         let (id, range) = self.scalar_cell(pointer, access)?;
-        self.state.allocation(id)?.scalar_content(range, access)
+        let allocation = self.state.allocation(id)?;
+        allocation.scalar_content(range, access).or_else(|| {
+            let address = allocation.address_content(range, access)?;
+            // A symbolic observation names only an address value. Returning it
+            // preserves save/restore identity without granting pointee access.
+            if address.is_exact_null() || address.has_address_identity() {
+                return Some(AbstractValue::Pointer(address));
+            }
+            let AbstractProvenance::Known(target) = address.provenance() else {
+                return None;
+            };
+            // A dangling or opaque-transferred referent cannot establish a
+            // current node binding. Slot reuse also forgets stored addresses.
+            self.state
+                .allocation(target)
+                .filter(|a| a.liveness() == LivenessState::Live)
+                .map(|_| AbstractValue::Pointer(address))
+        })
     }
     pub(super) fn bind_scalar_read_prefixes(
         &mut self,
@@ -145,6 +162,17 @@ impl TransferBuilder<'_> {
             && let Some(allocation) = self.state.allocation_mut(id)
         {
             allocation.record_scalar_content(range, access, value);
+            if let AbstractValue::Pointer(address) = value
+                && matches!(
+                    self.memory.kind(access.ty),
+                    Some(crate::VirMemoryTypeKind::Pointer {
+                        kind: crate::VirPointerKind::Raw,
+                        ..
+                    })
+                )
+            {
+                allocation.record_address_content(range, access, address);
+            }
             if let Some(origin) = origin {
                 allocation.set_scalar_origin(range, access, origin);
             }

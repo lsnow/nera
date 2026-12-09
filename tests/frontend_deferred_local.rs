@@ -134,7 +134,7 @@ fn storage_declaration_has_no_expression_and_keeps_precise_scalar_effects() {
         nera::HirStatementKind::Declare { .. }
     ));
     let unit = output.vir().unwrap().as_unit();
-    assert_eq!(unit.version, nera::VirUnitVersion::V54);
+    assert_eq!(unit.version, nera::VirUnitVersion::V64);
     let instructions: Vec<_> = unit.runtime.functions[0]
         .blocks
         .iter()

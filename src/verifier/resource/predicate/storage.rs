@@ -7,7 +7,10 @@ impl ResourceState {
         source: VirValueId,
         pointer: AbstractPointer,
     ) -> Option<(PredicateHolder, AbstractPermission)> {
-        let mut matches = self.predicates.iter().flat_map(|(h, p)| {
+        if self.inductive_carrier_claims(source) != 0 {
+            return self.inductive_carrier_to_store(source, pointer);
+        }
+        let mut matches = self.predicates.finite.iter().flat_map(|(h, p)| {
             p.resources
                 .iter()
                 .filter(move |r| r.carrier == Some(source))
@@ -44,7 +47,13 @@ impl ResourceState {
         allocation: AbstractAllocationId,
         key: ResourcePayloadKey,
     ) -> bool {
-        if self.predicates.values().any(|p| {
+        if self.inductive_carrier_claims(source) != 0 {
+            return self.store_inductive_carrier(source, allocation, key);
+        }
+        if self.inductive_storage_claims(allocation, key) != 0 {
+            return false;
+        }
+        if self.predicates.finite.values().any(|p| {
             p.resources.iter().any(|r| {
                 r.storage == Some((allocation, key))
                     && (!p.dropping || !self.predicate_resource_retired(r))
@@ -54,6 +63,7 @@ impl ResourceState {
         }
         let Some(r) = self
             .predicates
+            .finite
             .values_mut()
             .flat_map(|p| &mut p.resources)
             .find(|r| r.carrier == Some(source))
@@ -72,9 +82,13 @@ impl ResourceState {
         payload: TypedResourcePayload,
         destination: VirValueId,
     ) -> Result<bool, PredicateError> {
+        if self.inductive_storage_claims(allocation, key) != 0 {
+            return Err(PredicateError::UnsupportedStorage);
+        }
         let state = &*self;
         let matches = state
             .predicates
+            .finite
             .iter()
             .flat_map(|(h, p)| {
                 p.resources
@@ -94,7 +108,7 @@ impl ResourceState {
                 Err(PredicateError::AliasedAuthority)
             };
         };
-        let p = &self.predicates[h];
+        let p = &self.predicates.finite[h];
         let r = &p.resources[*i];
         if !p.folded
             || !p.borrowed_by.is_empty()
@@ -134,7 +148,7 @@ impl ResourceState {
         {
             return Err(PredicateError::MissingAuthority);
         }
-        let r = &mut self.predicates.get_mut(h).unwrap().resources[*i];
+        let r = &mut self.predicates.finite.get_mut(h).unwrap().resources[*i];
         r.storage = None;
         r.carrier = Some(destination);
         Ok(true)
@@ -151,6 +165,7 @@ impl ResourceState {
     ) -> Option<(PredicateHolder, TypedResourcePayload)> {
         let matches = self
             .predicates
+            .finite
             .iter()
             .filter(|(_, p)| {
                 p.resources.iter().any(|r| {
@@ -209,7 +224,7 @@ impl ResourceState {
         payload: &TypedResourcePayload,
         scope: &BTreeSet<(AbstractAllocationId, ResourcePayloadKey)>,
     ) -> Option<PredicateHolder> {
-        let mut matches = self.predicates.iter().filter(|(_, p)| {
+        let mut matches = self.predicates.finite.iter().filter(|(_, p)| {
             p.resources.iter().any(|r| {
                 r.storage == Some((storage, key))
                     && (!p.dropping || !self.predicate_resource_retired(r))
@@ -246,10 +261,12 @@ impl ResourceState {
         destination: AbstractAllocationId,
         destination_key: ResourcePayloadKey,
     ) {
+        self.move_stored_inductive_carrier(source, source_key, destination, destination_key);
         // Retired responsibilities remember their former slot. Only the real
         // pending carrier moves; a replacement may have its own sealed group.
         let pending = self
             .predicates
+            .finite
             .iter()
             .flat_map(|(holder, group)| {
                 group
@@ -264,9 +281,28 @@ impl ResourceState {
             })
             .collect::<Vec<_>>();
         for (holder, index) in pending {
-            self.predicates.get_mut(&holder).unwrap().resources[index].storage =
+            self.predicates.finite.get_mut(&holder).unwrap().resources[index].storage =
                 Some((destination, destination_key));
         }
+    }
+}
+
+impl ResourceState {
+    pub(in crate::verifier::resource) fn finite_storage_claims(
+        &self,
+        allocation: AbstractAllocationId,
+        key: ResourcePayloadKey,
+    ) -> usize {
+        self.predicates
+            .finite
+            .values()
+            .flat_map(|p| {
+                p.resources.iter().filter(move |r| {
+                    r.storage == Some((allocation, key))
+                        && (!p.dropping || !self.predicate_resource_retired(r))
+                })
+            })
+            .count()
     }
 }
 

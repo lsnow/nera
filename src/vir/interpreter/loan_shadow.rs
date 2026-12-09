@@ -246,6 +246,7 @@ impl RuntimeLoanShadow {
         reference_result: VirValue,
         permission_result: VirValue,
         limits: RuntimeLoanLimits,
+        checked_resource: bool,
         source_span: ByteSpan,
     ) -> Result<(), VirExecutionError> {
         if self
@@ -288,7 +289,13 @@ impl RuntimeLoanShadow {
         let pointer = pointer_value(frame, effect.source_pointer, source_span)?;
         let permission = frame.permission(effect.source_permission, source_span)?;
         self.check_selection(effect, actual, source_span)?;
-        self.check_source_range(effect.loan, pointer, permission, actual, source_span)?;
+        if !checked_resource || pointer.allocation == permission.allocation {
+            self.check_source_range(effect.loan, pointer, permission, actual, source_span)?;
+        }
+        // Cross-allocation membership is a static resource obligation, not a
+        // search through runtime predicate tables. The interpreter independently
+        // checks the live carrier, target value/range and ordinary loan conflicts.
+        // Only a fresh loan authority is issued; no target owner is made.
         self.check_creation_conflict(
             effect,
             actual,

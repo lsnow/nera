@@ -239,6 +239,7 @@ impl SummaryTransferContext<'_> {
             | I::PermissionJoin { .. }
             | I::PermissionMove { .. }
             | I::LoanBegin { .. }
+            | I::LoanBeginChecked { .. }
             | I::LoanAliasShared { .. }
             | I::LoanReborrow { .. }
             | I::LoanEnd { .. }

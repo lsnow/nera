@@ -176,7 +176,7 @@ fn unit_owns_all_tables_and_exposes_a_read_only_runtime_view() {
     let unit = program.as_unit();
     let runtime = program.runtime();
 
-    assert_eq!(unit.version, VirUnitVersion::V54);
+    assert_eq!(unit.version, VirUnitVersion::V64);
     let mut old_schema = unit.clone();
     old_schema.version = VirUnitVersion::V42;
     assert!(matches!(
@@ -192,7 +192,7 @@ fn unit_owns_all_tables_and_exposes_a_read_only_runtime_view() {
 
     let dump = unit.stable_dump();
     let sections = [
-        "vir-unit-v54",
+        "vir-unit-v64",
         "memory {",
         "borrow-regions {",
         "runtime {",
@@ -206,7 +206,7 @@ fn unit_owns_all_tables_and_exposes_a_read_only_runtime_view() {
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
 
     let runtime_dump = runtime.stable_dump();
-    assert!(runtime_dump.starts_with("runtime-vir-v26\n"));
+    assert!(runtime_dump.starts_with("runtime-vir-v27\n"));
     assert!(!runtime_dump.contains("specs {"));
     assert!(!runtime_dump.contains("source-map {"));
 }
@@ -328,6 +328,16 @@ fn historical_unit_versions_fail_closed_at_the_current_schema_boundary() {
         VirUnitVersion::V51,
         VirUnitVersion::V52,
         VirUnitVersion::V53,
+        VirUnitVersion::V54,
+        VirUnitVersion::V55,
+        VirUnitVersion::V56,
+        VirUnitVersion::V57,
+        VirUnitVersion::V58,
+        VirUnitVersion::V59,
+        VirUnitVersion::V60,
+        VirUnitVersion::V61,
+        VirUnitVersion::V62,
+        VirUnitVersion::V63,
     ] {
         legacy.version = version;
         assert_eq!(

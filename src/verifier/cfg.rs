@@ -255,6 +255,65 @@ pub struct FunctionReturnState {
 }
 
 impl FunctionReturnState {
+    /// Re-execute the resource export and ordinary owner ABI transfer from the
+    /// retained pre-export state. A recorded Proven obligation is not evidence
+    /// that a mutable summary may omit or replace the original input package.
+    pub(super) fn replay_inductive_exit(
+        &self,
+        interface: &super::contract::inductive::Interface,
+        entry: &ResourceState,
+        function: &VirFunction,
+        abi: &crate::VirAbiSignature,
+        memory: &VirMemorySchema,
+    ) -> bool {
+        let Some(before) = &self.observation_state else {
+            return false;
+        };
+        let Some(block) = function.blocks.iter().find(|b| b.id == self.block) else {
+            return false;
+        };
+        let VirTerminator::Return { values } = &block.terminator.terminator else {
+            return false;
+        };
+        let Some(input_block) = function.blocks.iter().find(|b| b.id == function.entry) else {
+            return false;
+        };
+        let inputs = input_block
+            .parameters
+            .iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>();
+        let mut exported = before.clone();
+        if !self.field_exports.is_empty()
+            || interface
+                .export_post(&mut exported, entry, &inputs, values)
+                .is_err()
+        {
+            return false;
+        }
+        let mut exports = ReturnPredicateExports::default();
+        exports.record_inductive(interface, &exported, values);
+        transfer_return(
+            self.block,
+            &exported,
+            values,
+            &exports,
+            &BTreeMap::new(),
+            abi,
+            memory,
+            self.source_span,
+        )
+        .is_ok_and(|replayed| {
+            replayed.successful
+                && replayed
+                    .obligations
+                    .iter()
+                    .all(ResourceObligation::is_proven)
+                && replayed.state == self.state
+                && replayed.values == self.values
+        })
+    }
+
     pub(super) fn field_exports(&self) -> &BTreeMap<crate::VirLoanId, ObligationStatus> {
         &self.field_exports
     }
@@ -879,6 +938,10 @@ pub(super) fn analyze_function_cfg_with_summaries(
         }
         supplied.mark_loan_precision_loss(super::resource::LoanPrecisionLoss::ActiveLoanBudget);
     }
+    supplied.seed_address_origins(
+        function_id,
+        &parameters.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+    );
     supplied.seed_parameter_origins(
         function_id,
         &parameters.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
@@ -1820,6 +1883,34 @@ fn evaluate_block_step(
                 .map(|p| p.id)
                 .collect::<Vec<_>>();
             if let Some(contract) = contracts.and_then(|cs| cs.get(function.contract)) {
+                if let Some(interface) = &contract.inductive {
+                    let status = if interface
+                        .export_post(&mut return_view, context.function_entry, &inputs, values)
+                        .is_ok()
+                    {
+                        predicate_exports.record_inductive(interface, &return_view, values);
+                        ObligationStatus::Proven
+                    } else {
+                        ObligationStatus::Unknown
+                    };
+                    obligations.push(cfg_obligation(
+                        program,
+                        block.id,
+                        CfgObligationOrigin::Return,
+                        VirLocation::Terminator {
+                            function: function.id,
+                            block: block.id,
+                        },
+                        ResourceObligation::new(
+                            ResourceObligationKind::PredicateInterfaceValid {
+                                predicate: interface.predicate(),
+                                ensures: true,
+                            },
+                            status,
+                            span,
+                        ),
+                    )?);
+                }
                 for interface in contract.predicates.iter().filter(|i| i.metadata.ensures) {
                     let status = if interface
                         .export_post(
@@ -1912,7 +2003,7 @@ fn evaluate_block_step(
                     state: transfer.state,
                     observation_state: contracts
                         .and_then(|cs| cs.get(function.contract))
-                        .filter(|c| c.observes_memory())
+                        .filter(|c| c.observes_memory() || c.inductive.is_some())
                         .map(|_| state.clone()),
                     field_exports,
                     values: transfer.values,
@@ -2128,6 +2219,27 @@ struct ReturnPredicateExports {
     payloads: BTreeSet<AbstractAllocationId>,
 }
 
+impl ReturnPredicateExports {
+    // Call only after the predicate export has checked the real loan and package.
+    fn record_inductive(
+        &mut self,
+        interface: &super::contract::inductive::Interface,
+        state: &ResourceState,
+        values: &[VirValueId],
+    ) {
+        if interface.is_borrowed() {
+            for (_, slot) in &interface.metadata().1.bindings {
+                if let Some(AbstractValue::Permission(p)) =
+                    values.get(*slot as usize).and_then(|id| state.value(*id))
+                    && let super::resource::PermissionAuthority::Loan(loan) = p.authority()
+                {
+                    self.loans.insert(loan);
+                }
+            }
+        }
+    }
+}
+
 struct ReturnTransfer {
     state: ResourceState,
     values: Vec<AbstractValue>,
@@ -2284,7 +2396,7 @@ fn transfer_return(
         let storage = match state.value(permission_value).copied() {
             Some(AbstractValue::Permission(permission)) => match permission.provenance() {
                 AbstractProvenance::Known(allocation) => Some(allocation),
-                AbstractProvenance::Unknown => None,
+                AbstractProvenance::Null | AbstractProvenance::Unknown => None,
             },
             _ => None,
         };
@@ -2398,7 +2510,12 @@ fn transfer_return(
     }
     // The current runtime ABI cannot transfer a ghost holder. Retain the
     // cleanup obligation even when all represented allocations are dead.
-    for holder in state.predicate_instances().keys() {
+    for holder in state
+        .predicate_instances()
+        .keys()
+        .copied()
+        .chain(state.inductive_predicate_holders())
+    {
         obligations.push(ResourceObligation::new(
             ResourceObligationKind::PredicateBoundaryRestored {
                 holder: holder.0,
@@ -2688,6 +2805,19 @@ fn direct_comparison_definition(block: &VirBasicBlock, condition: VirValueId) ->
                 left,
                 right,
             } if result.id == condition => Some(PathFact::comparison(predicate, left, right)),
+            VirInstruction::PointerCompare {
+                result,
+                predicate,
+                left,
+                right,
+            } if result.id == condition
+                && matches!(
+                    predicate,
+                    VirIntegerPredicate::Equal | VirIntegerPredicate::NotEqual
+                ) =>
+            {
+                Some(PathFact::comparison(predicate, left, right))
+            }
             _ => None,
         })
 }
@@ -3061,6 +3191,75 @@ fn append_queries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inductive_summary_exit_replay_rejects_missing_or_changed_observations() {
+        super::super::contract::inductive::tests::with_conditional_cfg(
+            false,
+            |program, function, interface, cfg| {
+                let abi = &program
+                    .runtime()
+                    .abis
+                    .function(function.id)
+                    .unwrap()
+                    .signature;
+                let check = |returned: &FunctionReturnState| {
+                    returned.replay_inductive_exit(
+                        interface,
+                        cfg.function_entry_state(),
+                        function,
+                        abi,
+                        program.runtime().memory,
+                    )
+                };
+                let original = &cfg.returns()[0];
+                assert!(check(original));
+                for mutation in 0..6 {
+                    let mut changed = original.clone();
+                    match mutation {
+                        0 => changed.observation_state = None,
+                        1 => changed.observation_state = Some(changed.state.clone()),
+                        2 => changed.observation_state = Some(cfg.function_entry_state().clone()),
+                        3 => changed.values.swap(0, 1),
+                        4 => changed.state = cfg.function_entry_state().clone(),
+                        _ => {
+                            let mut inputs = function
+                                .blocks
+                                .iter()
+                                .find(|b| b.id == function.entry)
+                                .unwrap()
+                                .parameters
+                                .iter()
+                                .map(|p| p.id)
+                                .collect::<Vec<_>>();
+                            let VirTerminator::Return { values } = &function
+                                .blocks
+                                .iter()
+                                .find(|b| b.id == changed.block)
+                                .unwrap()
+                                .terminator
+                                .terminator
+                            else {
+                                unreachable!()
+                            };
+                            let before = changed.observation_state.as_mut().unwrap();
+                            interface
+                                .export_post(before, cfg.function_entry_state(), &inputs, values)
+                                .unwrap();
+                            inputs[1] = values[0];
+                            inputs[2] = values[1];
+                            interface.install_entry(before, &inputs).unwrap();
+                        }
+                    }
+                    assert!(!check(&changed), "mutation {mutation}");
+                }
+                assert!(
+                    check(original),
+                    "replay never mutates the original evidence"
+                );
+            },
+        );
+    }
 
     #[test]
     fn integer_comparison_refinement_tightens_both_unsigned_intervals() {

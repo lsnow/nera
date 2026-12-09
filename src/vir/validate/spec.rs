@@ -2,6 +2,8 @@
 
 use super::*;
 mod assertions;
+mod inductive;
+mod inductive_local;
 mod predicate;
 
 pub(super) fn validate_specs(unit: &VirUnit) -> Result<(), VirValidationError> {
@@ -1015,13 +1017,14 @@ fn validate_snapshot_type(
                     .specs
                     .predicates()
                     .get(open.predicate.get() as usize)
-                    .and_then(|p| p.representation.as_ref())
+                    .and_then(|p| p.representation.as_ref().and_then(|body| body.as_finite()))
                     .and_then(|r| r.logic.existentials.get(binder as usize))
                     .is_some_and(|b| match b.ty {
                         crate::predicate_logic::LogicType::U64
                         | crate::predicate_logic::LogicType::Usize => matches_type(VirType::U64),
                         crate::predicate_logic::LogicType::Bool => matches_type(VirType::Bool),
-                        crate::predicate_logic::LogicType::Resource(_) => false,
+                        crate::predicate_logic::LogicType::Resource(_)
+                        | crate::predicate_logic::LogicType::Address(_) => false,
                     })
         }
         crate::VirSpecSnapshot::Memory {

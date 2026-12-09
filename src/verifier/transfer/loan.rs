@@ -2,6 +2,70 @@ use super::*;
 use crate::verifier::{PredicateBinding, PredicateHolder};
 
 impl<'environment> TransferBuilder<'environment> {
+    pub(super) fn loan_begin_checked(
+        &mut self,
+        effect: VirLoanEffect,
+        reference_result: VirValue,
+        permission_result: VirValue,
+    ) -> Result<(), TransferError> {
+        let source = pointer_fact(&self.state, effect.source_pointer)?;
+        let anchor = permission_fact(&self.state, effect.source_permission)?;
+        if effect.parent.is_none()
+            && matches!(source.provenance(), AbstractProvenance::Known(_))
+            && source.provenance() == anchor.provenance()
+        {
+            return self.loan_begin(effect, reference_result, permission_result);
+        }
+        let context = self
+            .loan_context
+            .ok_or(TransferError::MissingLoanTransferContext)?;
+        let range = loan_range(effect)?;
+        let access = reference_pointee(self.memory, effect.reference)?;
+        let prepared = self.state.prepare_checked_child_borrow(
+            self.memory,
+            effect,
+            access,
+            &mut crate::predicate_logic::LogicBudget::default(),
+        );
+        self.require(
+            ResourceObligationKind::LoanCompatible {
+                loan: Some(effect.loan),
+                permission: effect.source_permission,
+                access: Some(range),
+                required: loan_access(effect.kind),
+            },
+            if prepared.is_ok() {
+                ObligationStatus::Proven
+            } else {
+                ObligationStatus::Refuted
+            },
+        );
+        let previous = self.require_previous_loan_instance_ended(effect.loan);
+        let budget = self.require_active_loan_budget(effect.loan, context.limits);
+        if previous.is_proven()
+            && budget.is_proven()
+            && let Ok((state, pointer)) = prepared
+        {
+            self.state = state;
+            self.state.define_next_loan_instance(
+                effect.loan,
+                AbstractLoan::new(
+                    pointer.provenance(),
+                    range,
+                    effect.kind,
+                    effect.region,
+                    None,
+                    LoanActivity::Active,
+                )
+                .with_footprint(self.borrow_footprint(effect, pointer, range))
+                .with_authority(permission_result.id),
+            )?;
+            self.define_loan_results(effect, pointer, reference_result, permission_result, true)
+        } else {
+            self.define_loan_results(effect, source, reference_result, permission_result, false)
+        }
+    }
+
     pub(super) fn loan_begin(
         &mut self,
         effect: VirLoanEffect,
@@ -18,10 +82,22 @@ impl<'environment> TransferBuilder<'environment> {
             .object_shape(access)
             .map_err(|_| TransferError::InvalidValidatedMemoryAccess(access))?
             .size_bytes();
-        let predicate = if matches!(
-            self.memory.kind(effect.reference.ty),
-            Some(VirMemoryTypeKind::Slice { .. })
-        ) {
+        let (inductive, original) =
+            match self
+                .state
+                .prepare_inductive_borrow(self.memory, effect, access, size)
+            {
+                Some((holder, formation)) => (
+                    Some(holder),
+                    Some(std::mem::replace(&mut self.state, formation)),
+                ),
+                None => (None, None),
+            };
+        let predicate = if inductive.is_some()
+            || matches!(
+                self.memory.kind(effect.reference.ty),
+                Some(VirMemoryTypeKind::Slice { .. })
+            ) {
             None
         } else {
             self.state.prepare_predicate_borrow(effect, size)
@@ -30,7 +106,12 @@ impl<'environment> TransferBuilder<'environment> {
         let permission = permission_fact(&self.state, effect.source_permission)?;
         let source_status = combine_statuses([
             self.require_loan_source(effect, pointer, permission, range),
-            self.require_loan_representation(effect, pointer, range, predicate.is_some())?,
+            self.require_loan_representation(
+                effect,
+                pointer,
+                range,
+                predicate.is_some() || inductive.is_some(),
+            )?,
         ]);
         let instance_status = self.require_previous_loan_instance_ended(effect.loan);
         let authority_status = owner_authority_status(permission.authority());
@@ -83,6 +164,48 @@ impl<'environment> TransferBuilder<'environment> {
             )?;
         }
         self.define_loan_results(effect, pointer, reference_result, permission_result, exact)?;
+        if let Some(holder) = inductive {
+            let restored = exact
+                && self
+                    .state
+                    .seal_inductive_borrow(
+                        holder,
+                        effect,
+                        PredicateBinding {
+                            pointer: reference_result.id,
+                            permission: permission_result.id,
+                        },
+                    )
+                    .is_ok();
+            self.require(
+                ResourceObligationKind::PredicateBoundaryRestored {
+                    holder: holder.0,
+                    function_exit: false,
+                },
+                if restored {
+                    ObligationStatus::Proven
+                } else {
+                    ObligationStatus::Unknown
+                },
+            );
+            if !restored {
+                self.state = original.unwrap();
+                self.define(reference_result, AbstractValue::Pointer(pointer))?;
+                self.define(
+                    permission_result,
+                    AbstractValue::Permission(
+                        AbstractPermission::new(
+                            pointer.provenance(),
+                            AbstractByteRange::Exact(range),
+                            loan_access(effect.kind),
+                            FreeCapability::No,
+                        )
+                        .with_authority(PermissionAuthority::Unknown)
+                        .with_availability(PermissionAvailability::Consumed),
+                    ),
+                )?;
+            }
+        }
         if let Some(holder) = predicate {
             let restored = exact
                 && self
@@ -528,7 +651,7 @@ impl<'environment> TransferBuilder<'environment> {
             .loan_context
             .ok_or(TransferError::MissingLoanTransferContext)?;
         let range = loan_range(effect)?;
-        if self.end_sealed_ssa_loan(effect)? {
+        if self.end_inductive_loan(effect) || self.end_sealed_ssa_loan(effect)? {
             return Ok(());
         }
         let predicate = self.prepare_loan_predicate_restore(
@@ -595,6 +718,15 @@ impl<'environment> TransferBuilder<'environment> {
         if exact && remaining.is_proven() {
             self.restore_parent_after_child(effect.loan, parent_id);
             self.finish_loan_predicate_restore(predicate, effect.loan);
+            let restored = self.state.finish_checked_child_borrow(effect.loan).is_ok();
+            self.require(
+                ResourceObligationKind::LoanEndedExactlyOnce { loan: effect.loan },
+                if restored {
+                    ObligationStatus::Proven
+                } else {
+                    ObligationStatus::Refuted
+                },
+            );
         }
         Ok(())
     }
@@ -606,7 +738,7 @@ impl<'environment> TransferBuilder<'environment> {
         let pointer = pointer_fact(&self.state, effect.source_pointer)?;
         let permission = permission_fact(&self.state, effect.source_permission)?;
         if let Some(resolved) = self.resolve_authority_effect(effect, permission)
-            && self.end_sealed_ssa_loan(resolved)?
+            && (self.end_inductive_loan(resolved) || self.end_sealed_ssa_loan(resolved)?)
         {
             return Ok(());
         }
@@ -679,6 +811,20 @@ impl<'environment> TransferBuilder<'environment> {
             if ended {
                 self.restore_parent_after_child(resolved.loan, parent);
                 self.finish_loan_predicate_restore(predicate, resolved.loan);
+                let restored = self
+                    .state
+                    .finish_checked_child_borrow(resolved.loan)
+                    .is_ok();
+                self.require(
+                    ResourceObligationKind::LoanEndedExactlyOnce {
+                        loan: resolved.loan,
+                    },
+                    if restored {
+                        ObligationStatus::Proven
+                    } else {
+                        ObligationStatus::Refuted
+                    },
+                );
             }
             return Ok(());
         }
@@ -692,6 +838,24 @@ impl<'environment> TransferBuilder<'environment> {
             ObligationStatus::Unknown,
         );
         mark_permission_consumed(&mut self.state, effect.source_permission)
+    }
+
+    fn end_inductive_loan(&mut self, effect: VirLoanEffect) -> bool {
+        let Some(returned) = self.state.end_inductive_borrow(effect) else {
+            return false;
+        };
+        self.require(
+            ResourceObligationKind::LoanEndedExactlyOnce { loan: effect.loan },
+            if returned.is_ok() {
+                ObligationStatus::Proven
+            } else {
+                ObligationStatus::Unknown
+            },
+        );
+        if let Ok(state) = returned {
+            self.state = state;
+        }
+        true
     }
 
     fn end_sealed_ssa_loan(&mut self, effect: VirLoanEffect) -> Result<bool, TransferError> {
@@ -912,7 +1076,7 @@ impl<'environment> TransferBuilder<'environment> {
         );
         let allocation_id = match pointer.provenance() {
             AbstractProvenance::Known(id) => Some(id),
-            AbstractProvenance::Unknown => None,
+            AbstractProvenance::Null | AbstractProvenance::Unknown => None,
         };
         let allocation = allocation_id.and_then(|id| self.state.allocation(id));
         let bounds = allocation.map_or(ObligationStatus::Unknown, |allocation| {
@@ -1146,6 +1310,7 @@ impl<'environment> TransferBuilder<'environment> {
                 );
                 provenance_match_status(permission.provenance(), allocation)
             }
+            AbstractProvenance::Null => ObligationStatus::Refuted,
             AbstractProvenance::Unknown => ObligationStatus::Unknown,
         };
         let footprint = self.borrow_footprint(effect, pointer, range);

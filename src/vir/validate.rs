@@ -214,7 +214,7 @@ pub enum VirValidationErrorKind {
 }
 
 pub(super) fn validate(unit: &VirUnit) -> Result<(), VirValidationError> {
-    if unit.version != VirUnitVersion::V54 {
+    if unit.version != VirUnitVersion::V64 {
         return Err(program_error(
             VirValidationErrorKind::UnsupportedUnitVersion(unit.version),
         ));
@@ -551,6 +551,7 @@ fn validate_loan_effect_origins(unit: &VirUnit) -> Result<(), VirValidationError
             for (ordinal, spanned) in block.instructions.iter().enumerate() {
                 let (origin_id, loan) = match &spanned.instruction {
                     VirInstruction::LoanBegin { effect, .. }
+                    | VirInstruction::LoanBeginChecked { effect, .. }
                     | VirInstruction::LoanAliasShared { effect, .. }
                     | VirInstruction::LoanReborrow { effect, .. }
                     | VirInstruction::LoanEnd { effect } => (effect.origin, Some(effect.loan)),
@@ -720,7 +721,8 @@ fn collect_loan_definitions<'unit>(
                 })?;
             }
             let (effect, is_reborrow) = match &spanned.instruction {
-                VirInstruction::LoanBegin { effect, .. } => (Some(*effect), false),
+                VirInstruction::LoanBegin { effect, .. }
+                | VirInstruction::LoanBeginChecked { effect, .. } => (Some(*effect), false),
                 VirInstruction::LoanReborrow { effect, .. } => (Some(*effect), true),
                 _ => (None, false),
             };
@@ -1049,6 +1051,16 @@ fn validate_instruction(
 ) -> Result<(), VirValidationError> {
     let memory = &loans.unit.memory;
     let span = spanned.source_span;
+    if let VirInstruction::LoanBeginChecked { effect, .. } = &spanned.instruction
+        && effect.parent.is_some()
+    {
+        return Err(block_error(
+            function,
+            block,
+            VirValidationErrorKind::InvalidLoanEffect(effect.loan),
+            span,
+        ));
+    }
     match &spanned.instruction {
         VirInstruction::PointerCompare {
             result,
@@ -2213,6 +2225,11 @@ fn validate_instruction(
             expect_permission(function, block, definitions, available, *source, span)
         }
         VirInstruction::LoanBegin {
+            effect,
+            reference_result,
+            permission_result,
+        }
+        | VirInstruction::LoanBeginChecked {
             effect,
             reference_result,
             permission_result,

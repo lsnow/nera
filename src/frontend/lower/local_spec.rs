@@ -155,7 +155,16 @@ impl Lowerer<'_> {
             .predicate_actions
             .get(id as usize)
             .ok_or_else(|| invalid_hir(span))?;
+        let recursive_values;
         let used = match &action.kind {
+            crate::HirPredicateActionKind::Inductive(action) => {
+                recursive_values = action
+                    .values()
+                    .into_iter()
+                    .chain(action.head())
+                    .collect::<Vec<_>>();
+                recursive_values.as_slice()
+            }
             crate::HirPredicateActionKind::Fold { locals, .. }
             | crate::HirPredicateActionKind::Unfold { locals, .. } => locals.as_slice(),
             _ => &[],

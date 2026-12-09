@@ -2,6 +2,8 @@ use super::{
     RuntimeVirProgram, VirContractId, VirFunction, VirFunctionId, VirLocation, VirOriginId,
     VirRegionId, VirSignature, VirType,
 };
+mod inductive_action;
+pub use inductive_action::*;
 mod loops;
 mod predicate;
 pub(crate) use loops::{
@@ -411,10 +413,10 @@ pub struct VirSpecClause {
     pub kind: VirSpecClauseKind,
 }
 
-/// Predicate declaration without a body. Bodies/fold/unfold remain gated.
+/// Typed predicate declaration. Inductive resource execution remains gated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VirPredicate {
-    pub representation: Option<VirPredicateRepresentation>,
+    pub representation: Option<PredicateBody<crate::VirMemoryAccess>>,
     pub id: VirPredicateId,
     pub name: String,
     pub binders: Vec<VirSpecBinderId>,

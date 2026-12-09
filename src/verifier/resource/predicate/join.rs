@@ -29,6 +29,7 @@ impl ResourceState {
         widen: bool,
     ) -> Result<PredicateJoin, ResourceJoinError> {
         let mismatch = || ResourceJoinError::PredicateStateMismatch;
+        self.check_inductive_join(other, widen)?;
         if self.predicates.len() > MAX_PREDICATE_INSTANCES
             || self.predicates.len() != other.predicates.len()
         {
@@ -36,23 +37,27 @@ impl ResourceState {
         }
         let flexible = self
             .predicates
+            .finite
             .iter()
             .filter_map(|(holder, instance)| {
                 self.closed_join_package_valid(instance).then_some(*holder)
             })
             .collect();
-        let matching = self
-            .match_predicate_groups(other, &flexible)
-            .map_err(|_| mismatch())?;
+        let matching = if self.predicates.finite.is_empty() && other.predicates.finite.is_empty() {
+            BTreeMap::new()
+        } else {
+            self.match_predicate_groups(other, &flexible)
+                .map_err(|_| mismatch())?
+        };
         let prefer_left = self.prefer_predicate_labels(other);
         let mut result = PredicateJoin {
             instances: BTreeMap::new(),
             recheck: BTreeSet::new(),
         };
         let mut budget = crate::predicate_logic::LogicBudget::default();
-        for (holder, left) in &self.predicates {
+        for (holder, left) in &self.predicates.finite {
             let right_holder = matching[holder];
-            let right = &other.predicates[&right_holder];
+            let right = &other.predicates.finite[&right_holder];
             let output_holder = if prefer_left { *holder } else { right_holder };
             let relabeled = *holder != right_holder;
             // Renaming a ghost holder still requires a closed, valid package
@@ -94,7 +99,7 @@ impl ResourceState {
                 for (state, selected, scope) in
                     [(self, *holder, scopes[0]), (other, right_holder, scopes[1])]
                 {
-                    for (h, instance) in &state.predicates {
+                    for (h, instance) in &state.predicates.finite {
                         if *h != selected
                             && logic::mentions_scopes(instance, &[scope], &mut budget)
                                 .map_err(|_| mismatch())?
@@ -215,6 +220,7 @@ impl ResourceState {
     ) -> Result<(), ResourceJoinError> {
         if recheck.iter().all(|holder| {
             self.predicates
+                .finite
                 .get(holder)
                 .is_some_and(|p| self.closed_join_package_valid(p))
         }) {

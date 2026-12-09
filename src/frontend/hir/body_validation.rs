@@ -19,6 +19,7 @@ const MAX_BODY_DEPTH: usize = 256;
 #[derive(Default)]
 struct State {
     proves: BTreeSet<super::HirSpecProveId>,
+    predicate_actions: BTreeSet<u32>,
     next_scope: u32,
     next_loop: u32,
     next_statement: usize,
@@ -279,6 +280,13 @@ impl Validator<'_> {
                     .get(*action as usize)
                     .map(|a| {
                         let mut used = match &a.kind {
+                            super::HirPredicateActionKind::Inductive(action) => {
+                                let mut ids = action.values();
+                                ids.extend(action.head());
+                                let mut seen = BTreeSet::new();
+                                ids.retain(|id| seen.insert(*id));
+                                ids
+                            }
                             super::HirPredicateActionKind::Fold { locals, .. }
                             | super::HirPredicateActionKind::Unfold { locals, .. } => {
                                 locals.clone()
@@ -301,6 +309,13 @@ impl Validator<'_> {
                     .get(*action as usize)
                     .is_some_and(|a| {
                         a.scope == scope
+                            && match &a.kind {
+                                super::HirPredicateActionKind::Inductive(request) => request
+                                    .opened
+                                    .iter()
+                                    .all(|input| state.predicate_actions.contains(&input.action)),
+                                _ => true,
+                            }
                             && a.witnesses.inputs.iter().all(|(_, input)| {
                                 let crate::predicate_logic::WitnessInput::Opened { action, .. } =
                                     input
@@ -316,6 +331,7 @@ impl Validator<'_> {
                                     })
                             })
                     });
+                state.predicate_actions.insert(*action);
                 require(
                     ghost_scopes_valid
                         && expected.as_deref() == Some(locals.as_slice())

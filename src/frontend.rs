@@ -224,9 +224,30 @@ pub struct AstPredicateWitness {
 pub struct AstPredicate {
     pub name: String,
     pub parameters: Vec<AstParameter>,
+    pub body: AstPredicateBody,
+    pub span: ByteSpan,
+}
+
+/// A specification branch, never an executable block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AstPredicateBranch {
     pub clauses: Vec<AstLogicalExpression>,
     pub witnesses: Vec<AstPredicateWitness>,
     pub span: ByteSpan,
+}
+
+/// Parsing preserves both cases; semantic admission of induction remains gated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AstPredicateBody {
+    Finite(AstPredicateBranch),
+    Inductive(Box<AstPredicateCases>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AstPredicateCases {
+    pub guard: AstLogicalExpression,
+    pub base: AstPredicateBranch,
+    pub step: AstPredicateBranch,
 }
 
 /// A non-generic nominal struct admitted by the stage 6.5.8 surface slice.

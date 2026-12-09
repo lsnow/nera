@@ -21,6 +21,7 @@ mod abi;
 #[cfg(test)]
 mod domain_tests;
 pub(super) mod frame;
+pub(super) mod inductive;
 pub(super) mod predicate;
 pub(super) mod pure;
 mod resources;
@@ -191,6 +192,7 @@ impl ContractState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct InstantiatedContract {
     pub(super) predicates: Vec<predicate::Interface>,
+    pub(super) inductive: Option<inductive::Interface>,
     pub(super) pure: Option<pure::PureContract>,
     pub(super) resources: Option<resources::ResourceContract>,
     has_frame: bool,
@@ -207,6 +209,7 @@ impl InstantiatedContract {
             || self.resources.is_some()
             || self.has_frame
             || !self.predicates.is_empty()
+            || self.inductive.is_some()
     }
     pub(super) fn observes_memory(&self) -> bool {
         self.resources.is_some() || self.pure.as_ref().is_some_and(|p| p.observes_memory())
@@ -231,6 +234,7 @@ impl InstantiatedContract {
         validate_state(&ensures, &signature.results, ContractPosition::Ensures)?;
         Ok(Self {
             predicates: Vec::new(),
+            inductive: None,
             pure: None,
             resources: None,
             has_frame: false,
@@ -330,12 +334,20 @@ pub(super) fn instantiate_contracts(
         abi::install_value_ranges(program, contract, &mut requires, &mut ensures)?;
         let mut instantiated =
             InstantiatedContract::new(contract.id, contract.signature.clone(), requires, ensures)?;
+        instantiated.inductive =
+            inductive::Interface::instantiate(program.as_unit(), contract.function)?;
         instantiated.predicates = program
             .as_unit()
             .specs
             .predicate_interfaces()
             .iter()
             .filter(|i| i.function == contract.function)
+            .filter(|i| {
+                matches!(
+                    program.as_unit().specs.predicates()[i.predicate.get() as usize].representation,
+                    Some(crate::PredicateBody::Finite(_))
+                )
+            })
             .map(|i| {
                 let declaration = &program.as_unit().specs.predicates()[i.predicate.get() as usize];
                 let module = program

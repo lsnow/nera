@@ -120,7 +120,7 @@ impl ResourceState {
         holder: u32,
         binder: u32,
     ) -> Option<(AbstractValue, Option<crate::AffineExpression>)> {
-        let instance = self.predicates.get(&PredicateHolder(holder))?;
+        let instance = self.predicates.finite.get(&PredicateHolder(holder))?;
         if instance.folded
             || instance.opening_action != Some(action)
             || instance.logic_scope.is_none()
@@ -223,6 +223,7 @@ impl ResourceState {
         }
         let mut local_aliases = self
             .predicates
+            .finite
             .get(&holder)
             .filter(|instance| !imported && !instance.folded && instance.definition == *definition)
             .map(|instance| instance.logical_local_aliases.clone())
@@ -250,6 +251,7 @@ impl ResourceState {
         )?;
         let available = self
             .predicates
+            .finite
             .get(&holder)
             .filter(|instance| !imported && !instance.folded && instance.definition == *definition)
             .map_or(&[][..], |instance| instance.logical_facts.as_slice());
@@ -706,6 +708,7 @@ impl ResourceState {
                     } => {
                         let instance = self
                             .predicates
+                            .finite
                             .get(&PredicateHolder(*source))
                             .ok_or(PredicateError::MissingHolder)?;
                         if *source != holder.0
@@ -754,6 +757,7 @@ impl ResourceState {
         }
         let instance = self
             .predicates
+            .finite
             .get(&holder)
             .ok_or(PredicateError::MissingHolder)?;
         if instance.definition != *definition {

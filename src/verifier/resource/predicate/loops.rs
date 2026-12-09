@@ -12,9 +12,10 @@ impl ResourceState {
         modified: &BTreeSet<AbstractAllocationId>,
         repacked: &BTreeSet<PredicateHolder>,
     ) -> bool {
-        if !self.predicates.is_empty()
+        if !self.inherit_inductive_loop_frame(entry)
+            || !self.predicates.finite.is_empty()
             || repacked.len() > MAX_PREDICATE_INSTANCES
-            || entry.predicates.iter().any(|(holder, p)| {
+            || entry.predicates.finite.iter().any(|(holder, p)| {
                 !p.borrowed_by.is_empty()
                     || p.folded
                         && (!entry.sealed_loop_predicate_valid(p)
@@ -24,9 +25,9 @@ impl ResourceState {
         {
             return false;
         }
-        self.predicates = entry.predicates.clone();
+        self.predicates.finite = entry.predicates.finite.clone();
         self.next_predicate_scope = self.next_predicate_scope.max(entry.next_predicate_scope);
-        for instance in self.predicates.values_mut() {
+        for instance in self.predicates.finite.values_mut() {
             instance.logical_local_aliases.clear();
         }
         true
@@ -41,7 +42,7 @@ impl ResourceState {
         modified: &BTreeSet<AbstractAllocationId>,
         repacked: &BTreeSet<PredicateHolder>,
     ) -> Result<(), PredicateError> {
-        for (holder, instance) in &entry.predicates {
+        for (holder, instance) in &entry.predicates.finite {
             if !instance.folded
                 || !instance
                     .resources
@@ -140,10 +141,15 @@ impl ResourceState {
         repacked: &BTreeSet<PredicateHolder>,
         parameters: &LoopPredicateParameters,
     ) -> Result<(), PredicateError> {
+        if !self.stable_inductive_loop_frame()
+            || entry.is_some_and(|e| !e.stable_inductive_loop_frame())
+        {
+            return Err(PredicateError::UnsupportedStorage);
+        }
         if repacked.len() > MAX_PREDICATE_INSTANCES {
             return Err(PredicateError::Budget);
         }
-        let mut instances = self.predicates.clone();
+        let mut instances = self.predicates.finite.clone();
         // Observation origins and logical abstraction commit together. A later
         // representation/budget failure cannot leave fresh cell identities.
         let mut candidate = self.clone();
@@ -158,7 +164,7 @@ impl ResourceState {
                 .any(|r| modified.contains(&r.allocation));
             let admitted = if written {
                 entry.is_some_and(|entry| {
-                    entry.predicates.get(holder).is_some_and(|before| {
+                    entry.predicates.finite.get(holder).is_some_and(|before| {
                         let mut comparable = instance.clone();
                         comparable.logical_local_aliases = before.logical_local_aliases.clone();
                         comparable == *before
@@ -194,7 +200,7 @@ impl ResourceState {
                 return Err(PredicateError::UnprovedRepresentation);
             }
         }
-        candidate.predicates = instances;
+        candidate.predicates.finite = instances;
         candidate.next_predicate_scope = next;
         *self = candidate;
         Ok(())
@@ -212,8 +218,15 @@ impl ResourceState {
         {
             return false;
         }
+        if !self.inductive_loop_resources_match(expected) {
+            return false;
+        }
+        if self.predicates.finite.is_empty() && expected.predicates.finite.is_empty() {
+            return true;
+        }
         let flexible = expected
             .predicates
+            .finite
             .iter()
             .filter_map(|(holder, instance)| {
                 (repacked.contains(holder) && instance.folded).then_some(*holder)
@@ -222,9 +235,9 @@ impl ResourceState {
         let Ok(matching) = expected.match_predicate_groups(self, &flexible) else {
             return false;
         };
-        expected.predicates.iter().all(|(holder, before)| {
+        expected.predicates.finite.iter().all(|(holder, before)| {
             if !repacked.contains(holder) || !before.folded {
-                let Some(after) = self.predicates.get(holder) else {
+                let Some(after) = self.predicates.finite.get(holder) else {
                     return false;
                 };
                 // Alias loss is precision loss, not a new resource phase.
@@ -234,7 +247,7 @@ impl ResourceState {
             }
             // The common resource adapter establishes a full, unique group
             // mapping. Loop entailment of the parameters remains separate.
-            let after = &self.predicates[&matching[holder]];
+            let after = &self.predicates.finite[&matching[holder]];
             if !after.borrowed_by.is_empty()
                 || !before.borrowed_by.is_empty()
                 || after.logical_parameters.len() != before.logical_parameters.len()

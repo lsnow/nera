@@ -19,7 +19,7 @@ pub(super) fn stable_dump(unit: &VirUnit) -> String {
 
 pub(super) fn stable_runtime_dump(runtime: RuntimeVirView<'_>) -> String {
     let mut output = String::new();
-    writeln!(output, "runtime-vir-v26").expect("writing VIR to a String cannot fail");
+    writeln!(output, "runtime-vir-v27").expect("writing VIR to a String cannot fail");
     dump_memory_schema(&mut output, runtime.memory).expect("writing VIR to a String cannot fail");
     writeln!(output, "borrow-regions {{").expect("writing VIR to a String cannot fail");
     dump_borrow_environment(&mut output, runtime.borrows)
@@ -75,6 +75,16 @@ fn dump_unit(output: &mut String, unit: &VirUnit) -> fmt::Result {
         VirUnitVersion::V46 => writeln!(output, "vir-unit-v46")?,
         VirUnitVersion::V48 => writeln!(output, "vir-unit-v48")?,
         VirUnitVersion::V52 => writeln!(output, "vir-unit-v52")?,
+        VirUnitVersion::V56 => writeln!(output, "vir-unit-v56")?,
+        VirUnitVersion::V59 => writeln!(output, "vir-unit-v59")?,
+        VirUnitVersion::V60 => writeln!(output, "vir-unit-v60")?,
+        VirUnitVersion::V61 => writeln!(output, "vir-unit-v61")?,
+        VirUnitVersion::V64 => writeln!(output, "vir-unit-v64")?,
+        VirUnitVersion::V63 => writeln!(output, "vir-unit-v63")?,
+        VirUnitVersion::V62 => writeln!(output, "vir-unit-v62")?,
+        VirUnitVersion::V58 => writeln!(output, "vir-unit-v58")?,
+        VirUnitVersion::V57 => writeln!(output, "vir-unit-v57")?,
+        VirUnitVersion::V55 => writeln!(output, "vir-unit-v55")?,
         VirUnitVersion::V54 => writeln!(output, "vir-unit-v54")?,
         VirUnitVersion::V53 => writeln!(output, "vir-unit-v53")?,
         VirUnitVersion::V51 => writeln!(output, "vir-unit-v51")?,
@@ -183,7 +193,15 @@ fn dump_specs(output: &mut String, specs: &super::VirSpecEnvironment) -> fmt::Re
         )?;
     }
     for predicate in specs.predicates() {
-        if let Some(body) = &predicate.representation {
+        if let Some(crate::PredicateBody::Inductive(body)) = &predicate.representation {
+            writeln!(
+                output,
+                "predicate-inductive predicate{} {:?}",
+                predicate.id.get(),
+                body
+            )?;
+        }
+        if let Some(crate::PredicateBody::Finite(body)) = &predicate.representation {
             writeln!(
                 output,
                 "predicate-representation predicate{} {:?}",
@@ -1497,9 +1515,22 @@ fn dump_instruction(output: &mut String, spanned: &SpannedVirInstruction) -> fmt
             effect,
             reference_result,
             permission_result,
+        }
+        | VirInstruction::LoanBeginChecked {
+            effect,
+            reference_result,
+            permission_result,
         } => {
             write_loan_results(output, *reference_result, *permission_result)?;
-            write!(output, " = loan.begin ")?;
+            write!(
+                output,
+                " = {} ",
+                if matches!(spanned.instruction, VirInstruction::LoanBeginChecked { .. }) {
+                    "loan.begin-checked"
+                } else {
+                    "loan.begin"
+                }
+            )?;
             write_loan_effect(output, *effect)?;
         }
         VirInstruction::LoanAliasShared {

@@ -1,0 +1,451 @@
+//! Opaque input identity and unchanged return disposition. This adapter records
+//! interface coordinates; resource checks retain allocation and package IDs.
+//! These diagnostic records cannot authorize an ordinary call on their own.
+use super::*;
+use crate::predicate_logic::{LogicType, WitnessInput};
+use crate::verifier::contract::inductive::Interface;
+use crate::verifier::{FunctionCfgAnalysis, ResourceState};
+use crate::{VirAbiSignature, VirFunction, VirMemoryAccess, VirMemorySchema, VirPredicateId};
+#[cfg(test)]
+mod calls;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InductiveInput {
+    /// Scoped by the summary's exact unit binding, including the declaration.
+    pub predicate: VirPredicateId,
+    pub pointer: usize,
+    pub permission: usize,
+    /// Frozen pre-state arguments, in declaration order; types remain nominal.
+    pub arguments: Vec<(LogicType<VirMemoryAccess>, ValueReference)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InductiveReturn {
+    pub return_evidence: usize,
+    /// Index into `InductiveSummary.inputs`, never a callee-local package ID.
+    pub input: usize,
+    pub pointer: usize,
+    pub permission: usize,
+    pub arguments: Vec<(LogicType<VirMemoryAccess>, ValueReference)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InductiveSummary {
+    pub in_place: bool,
+    pub inputs: Vec<InductiveInput>,
+    /// Exactly one unchanged disposition for each reachable return world.
+    pub returns: Vec<InductiveReturn>,
+}
+
+fn arguments(
+    metadata: &crate::VirPredicateInterface,
+) -> Result<Vec<(LogicType<VirMemoryAccess>, ValueReference)>, SummaryValidationError> {
+    metadata
+        .arguments
+        .inputs
+        .iter()
+        .map(|(ty, input)| {
+            let reference = match input {
+                WitnessInput::Scalar(slot) => ValueReference {
+                    epoch: ValueEpoch::Pre,
+                    coordinate: ValueCoordinate::Parameter(*slot as usize),
+                },
+                WitnessInput::Result(slot) if metadata.ensures => ValueReference {
+                    epoch: ValueEpoch::Post,
+                    coordinate: ValueCoordinate::Result(*slot as usize),
+                },
+                _ => return Err(SummaryValidationError::Resource),
+            };
+            Ok((*ty, reference))
+        })
+        .collect()
+}
+
+fn layout(
+    interface: &Interface,
+    return_count: usize,
+) -> Result<InductiveSummary, SummaryValidationError> {
+    let (requires, ensures) = interface.metadata();
+    let [(pointer, permission)] = requires.bindings.as_slice() else {
+        return Err(SummaryValidationError::Resource);
+    };
+    let input = InductiveInput {
+        predicate: requires.predicate,
+        pointer: *pointer as usize,
+        permission: *permission as usize,
+        arguments: arguments(requires)?,
+    };
+    let [(pointer, permission)] = ensures.bindings.as_slice() else {
+        return Err(SummaryValidationError::Resource);
+    };
+    let arguments = arguments(ensures)?;
+    Ok(InductiveSummary {
+        in_place: interface.is_borrowed(),
+        inputs: vec![input],
+        returns: (0..return_count)
+            .map(|return_evidence| InductiveReturn {
+                return_evidence,
+                input: 0,
+                pointer: *pointer as usize,
+                permission: *permission as usize,
+                arguments: arguments.clone(),
+            })
+            .collect(),
+    })
+}
+
+/// The first callable profile returns only the same sealed owner and has no
+/// externally visible mutation. The input head and authenticated descendants
+/// may be temporarily written through checked local loans. Body
+/// verification proves exact restoration before returning the package. All
+/// return worlds must agree; guards do not let a caller select a convenient
+/// disposition. SCC hypotheses stay out.
+pub(super) fn callable_profile(summary: &FunctionSummary) -> bool {
+    let Some(package) = &summary.inductive else {
+        return false;
+    };
+    if summary.inductive != summary.inductive_shape || summary.recursion.is_some() {
+        return false;
+    }
+    let [input] = package.inputs.as_slice() else {
+        return false;
+    };
+    if package.in_place {
+        return borrowed_callable(summary, package);
+    }
+    let [VirType::Pointer { .. }, VirType::Permission] = summary.results.as_slice() else {
+        return false;
+    };
+    if summary.parameters.get(input.permission) != Some(&VirType::Permission)
+        || !matches!(
+            summary.parameters.get(input.pointer),
+            Some(VirType::Pointer { .. })
+        )
+        || summary
+            .parameters
+            .iter()
+            .filter(|t| **t == VirType::Permission)
+            .count()
+            != 1
+    {
+        return false;
+    }
+    let Knowledge::Known(alternatives) = &summary.normal_returns else {
+        return false;
+    };
+    let root = ResourceName::Input {
+        parameter: input.pointer,
+        payload_offsets: vec![],
+    };
+    let size = summary
+        .input_resources
+        .iter()
+        .find(|r| r.name == root)
+        .map(|r| r.size);
+    let head_effects = |effects: &SummaryEffects| {
+        [&effects.may_read, &effects.may_write]
+            .iter()
+            .all(|effects| {
+                matches!(effects, Knowledge::Known(ranges) if ranges.iter().all(|r|
+            (r.resource == root || r.resource == ResourceName::InductiveChild { parameter: input.pointer })
+                && matches!(r.range, SummaryRange::Exact(range)
+                if size.is_some_and(|size| range.end() <= size))))
+            })
+            && matches!(&effects.may_free, Knowledge::Known(e) if e.is_empty())
+    };
+    if !head_effects(&summary.effects)
+        || package.returns.len() != summary.return_count
+        || package.returns.is_empty()
+    {
+        return false;
+    }
+    let resource = Knowledge::Known(ResourceName::Input {
+        parameter: input.pointer,
+        payload_offsets: vec![],
+    });
+    let mut seen = std::collections::BTreeSet::new();
+    alternatives.iter().all(|a| !a.worlds.is_empty() && a.worlds.iter().all(|world| {
+        let Some(disposition) = package.returns.get(world.return_evidence) else { return false; };
+        disposition.return_evidence == world.return_evidence
+            && seen.insert(world.return_evidence)
+            && disposition.input == 0 && disposition.pointer == 0 && disposition.permission == 1
+            && disposition.arguments.len() == input.arguments.len()
+            && disposition.arguments.iter().zip(&input.arguments).all(|((ty, post), (pre_ty, pre))| {
+                ty == pre_ty && (*post == *pre || (post.epoch == ValueEpoch::Post
+                    && post.coordinate == ValueCoordinate::Result(0)
+                    && pre.epoch == ValueEpoch::Pre && pre.coordinate == ValueCoordinate::Parameter(input.pointer)))
+            })
+            && head_effects(&world.effects)
+            && matches!(world.values.as_slice(), [ValueMapping { value: SummaryValue::Pointer(p), .. }, ValueMapping { value: SummaryValue::Permission(q), .. }]
+                if p.resource == resource && p.offset == U64Interval::exact(0)
+                    && q.resource == resource && q.authority == SummaryAuthority::Owner
+                    && q.availability == PermissionAvailability::Available)
+    })) && seen.len() == package.returns.len()
+}
+
+pub(in crate::verifier) fn authorizes_call(
+    summary: &FunctionSummary,
+    interface: &Interface,
+) -> bool {
+    summary.binding.function == interface.metadata().0.function
+        && summary.binding.function == interface.metadata().1.function
+        && summary.state == SummaryState::Closed
+        && summary.closed
+        && summary.audit_complete
+        && summary
+            .faults
+            .requirements
+            .iter()
+            .all(|r| r.status.is_proven())
+        && layout(interface, summary.return_count).ok().as_ref() == summary.inductive.as_ref()
+        && callable_profile(summary)
+}
+
+/// Canonical CFG evidence is required, not just a requires/ensures layout or an
+/// owner result at the same allocation. Replays every exit, retaining all worlds.
+pub(in crate::verifier) fn project_interface(
+    interface: &Interface,
+    function: &VirFunction,
+    abi: &VirAbiSignature,
+    memory: &VirMemorySchema,
+    cfg: &FunctionCfgAnalysis,
+) -> Result<(InductiveSummary, ResourceState), SummaryValidationError> {
+    if cfg
+        .function_entry_state()
+        .inductive_predicate_holders()
+        .count()
+        != 1
+        || cfg.returns().iter().any(|returned| {
+            !returned.replay_inductive_exit(
+                interface,
+                cfg.function_entry_state(),
+                function,
+                abi,
+                memory,
+            )
+        })
+    {
+        return Err(SummaryValidationError::Resource);
+    }
+    let inputs = function
+        .blocks
+        .iter()
+        .find(|b| b.id == function.entry)
+        .ok_or(SummaryValidationError::Binding)?
+        .parameters
+        .iter()
+        .map(|p| p.id)
+        .collect::<Vec<_>>();
+    let entry = interface
+        .entry_abi_view(cfg.function_entry_state(), &inputs)
+        .map_err(|_| SummaryValidationError::Resource)?;
+    if entry.predicate_instance_count() != 0 {
+        return Err(SummaryValidationError::Resource);
+    }
+    Ok((layout(interface, cfg.returns().len())?, entry))
+}
+
+pub(super) fn validate(
+    summary: &FunctionSummary,
+    program: &ResolvedVirUnit<'_>,
+    function: VirFunctionId,
+) -> Result<(), SummaryValidationError> {
+    let interface = Interface::instantiate(program.as_unit(), function)
+        .map_err(|_| SummaryValidationError::Resource)?;
+    let expected = interface
+        .as_ref()
+        .map(|i| layout(i, summary.return_count))
+        .transpose()?;
+    if summary.inductive != expected || summary.inductive != summary.inductive_shape {
+        return Err(SummaryValidationError::Resource);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inductive_summary_dto_cannot_relabel_or_publish_an_owner_only_summary() {
+        crate::verifier::contract::inductive::tests::with_conditional_cfg(
+            false,
+            |program, function, interface, cfg| {
+                let abi = &program
+                    .runtime()
+                    .abis
+                    .function(function.id)
+                    .unwrap()
+                    .signature;
+                let (boundary, _) =
+                    project_interface(interface, function, abi, program.runtime().memory, cfg)
+                        .unwrap();
+                let report = crate::verify_program(program, Default::default()).unwrap();
+                let original = report.functions()[&function.id].summary();
+                assert!(original.inductive.is_none());
+                assert_eq!(original.state, SummaryState::Closed);
+                let mut changed = original.clone();
+                changed.inductive = Some(boundary.clone());
+                assert_eq!(
+                    changed.validate_structure(program, function.id, Default::default()),
+                    Err(SummaryValidationError::Resource)
+                );
+
+                // Adding public DTO data cannot supply the private projection
+                // evidence required by publication or the SCC domain.
+                changed.closed = false;
+                changed.state = SummaryState::Candidate;
+                changed.projected_state = SummaryState::Candidate;
+                let mut registry = SummaryRegistry::new(changed.binding.clone());
+                registry.close(&function.name, &mut changed);
+                assert_eq!(changed.state, SummaryState::Candidate);
+                assert!(!changed.closed);
+                assert!(recursive::seed(&changed).is_none());
+                assert!(!recursive::covers(&changed, &changed));
+
+                // Removing the public disposition cannot erase its private
+                // projection shape to make an owner-only diagnostic valid.
+                changed.inductive_shape = Some(boundary);
+                changed.inductive = None;
+                assert_eq!(
+                    changed.validate_structure(program, function.id, Default::default()),
+                    Err(SummaryValidationError::Resource)
+                );
+                assert!(
+                    original
+                        .validate_structure(program, function.id, Default::default())
+                        .is_ok()
+                );
+            },
+        );
+    }
+}
+
+fn borrowed_callable(summary: &FunctionSummary, package: &InductiveSummary) -> bool {
+    let [input] = package.inputs.as_slice() else {
+        return false;
+    };
+    let [VirType::U64, VirType::Permission] = summary.results.as_slice() else {
+        return false;
+    };
+    let Some(ValueMapping {
+        value: SummaryValue::Permission(input_permission),
+        ..
+    }) = summary.inputs.get(input.permission)
+    else {
+        return false;
+    };
+    if input_permission.authority != SummaryAuthority::InputLoan(input.permission)
+        || input_permission.free != FreeCapability::No
+        || input_permission.access != AccessPermission::Write
+        || summary
+            .parameters
+            .iter()
+            .filter(|t| **t == VirType::Permission)
+            .count()
+            != 1
+        || summary.parameters.get(input.permission) != Some(&VirType::Permission)
+        || !matches!(
+            summary.parameters.get(input.pointer),
+            Some(VirType::Pointer { .. })
+        )
+    {
+        return false;
+    }
+    let empty = |effects: &SummaryEffects| {
+        matches!(&effects.may_read, Knowledge::Known(e) if e.is_empty())
+            && matches!(&effects.may_write, Knowledge::Known(e) if e.is_empty())
+            && matches!(&effects.may_free, Knowledge::Known(e) if e.is_empty())
+    };
+    let Knowledge::Known(alternatives) = &summary.normal_returns else {
+        return false;
+    };
+    if !empty(&summary.effects)
+        || package.returns.len() != summary.return_count
+        || package.returns.is_empty()
+    {
+        return false;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    alternatives.iter().all(|a| a.guard.is_empty() && !a.worlds.is_empty() && a.worlds.iter().all(|world| {
+        let Some(d) = package.returns.get(world.return_evidence) else { return false; };
+        d.return_evidence == world.return_evidence && seen.insert(world.return_evidence)
+            && d.input == 0 && d.pointer == input.pointer && d.permission == 1 && d.arguments == input.arguments
+            && empty(&world.effects)
+            && matches!(world.values.as_slice(), [ValueMapping { value: SummaryValue::Word { .. }, .. }, ValueMapping { value: SummaryValue::Permission(q), .. }]
+                if q.as_ref() == input_permission.as_ref())
+    })) && seen.len() == package.returns.len()
+}
+
+/// Conservative union of the verified scalar returns. Symbolic expressions
+/// are deliberately not substituted by this bounded package-call adapter.
+pub(in crate::verifier) fn borrowed_result(summary: &FunctionSummary) -> Option<U64Interval> {
+    if !summary.inductive.as_ref()?.in_place || !callable_profile(summary) {
+        return None;
+    }
+    let Knowledge::Known(alternatives) = &summary.normal_returns else {
+        return None;
+    };
+    let mut result: Option<U64Interval> = None;
+    for world in alternatives.iter().flat_map(|a| &a.worlds) {
+        let SummaryValue::Word { interval, .. } = world.values.first()?.value else {
+            return None;
+        };
+        result = Some(result.map_or(interval, |before| before.join(interval)));
+    }
+    result
+}
+
+#[cfg(test)]
+mod borrowed_tests {
+    use super::*;
+    #[test]
+    fn borrowed_summary_requires_canonical_mode_disposition_and_real_loan_authority() {
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/spec/cases/verify/inductive-borrow-call.nera"
+        ));
+        let output = crate::analyze(&crate::SourceFile::from_text("borrow-call.nera", source));
+        let program = output.vir().unwrap().resolve().unwrap();
+        let report = crate::verify_program(&program, Default::default()).unwrap();
+        assert!(report.is_memory_checked_core0());
+        let id = crate::VirFunctionId::new(1);
+        let interface = Interface::instantiate(program.as_unit(), id)
+            .unwrap()
+            .unwrap();
+        let original = report.functions()[&id].summary();
+        assert!(authorizes_call(original, &interface));
+        for fault in 0..5 {
+            let mut changed = original.clone();
+            match fault {
+                0 => changed.inductive.as_mut().unwrap().in_place = false,
+                1 => changed.inductive.as_mut().unwrap().returns.clear(),
+                2 => changed.inductive.as_mut().unwrap().returns[0].permission = 0,
+                3 => {
+                    let Knowledge::Known(a) = &mut changed.normal_returns else {
+                        panic!();
+                    };
+                    let SummaryValue::Permission(q) = &mut a[0].worlds[0].values[1].value else {
+                        panic!();
+                    };
+                    q.authority = SummaryAuthority::Owner;
+                }
+                4 => {
+                    let Knowledge::Known(a) = &mut changed.normal_returns else {
+                        panic!();
+                    };
+                    let SummaryValue::Permission(q) = &mut a[0].worlds[0].values[1].value else {
+                        panic!();
+                    };
+                    q.availability = PermissionAvailability::Consumed;
+                }
+                _ => unreachable!(),
+            }
+            assert!(!authorizes_call(&changed, &interface), "fault {fault}");
+        }
+        let mut missing = original.clone();
+        missing.state = SummaryState::Candidate;
+        missing.closed = false;
+        assert!(!authorizes_call(&missing, &interface));
+    }
+}

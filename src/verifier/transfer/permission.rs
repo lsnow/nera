@@ -1,4 +1,5 @@
 use super::*;
+use crate::verifier::resource::PredicateCarrierMove;
 
 impl<'environment> TransferBuilder<'environment> {
     pub(super) fn permission_split(
@@ -130,7 +131,7 @@ impl<'environment> TransferBuilder<'environment> {
     ) -> Result<(), TransferError> {
         let source = permission_fact(&self.state, source_id)?;
         match self.state.move_predicate_carrier(source_id, result.id) {
-            Ok(false) => {}
+            Ok(PredicateCarrierMove::Untracked) => {}
             moved => {
                 self.require(
                     ResourceObligationKind::PredicateCarrierMovable {
@@ -143,13 +144,17 @@ impl<'environment> TransferBuilder<'environment> {
                     },
                 );
                 if moved.is_ok() {
+                    mark_permission_consumed(&mut self.state, source_id)?;
                     self.move_loan_authority(source.authority(), source_id, result.id);
                 }
+                let availability = if moved == Ok(PredicateCarrierMove::Opened) {
+                    PermissionAvailability::Available
+                } else {
+                    PermissionAvailability::Consumed
+                };
                 return self.define(
                     result,
-                    AbstractValue::Permission(
-                        source.with_availability(PermissionAvailability::Consumed),
-                    ),
+                    AbstractValue::Permission(source.with_availability(availability)),
                 );
             }
         }

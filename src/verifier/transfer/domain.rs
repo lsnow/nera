@@ -120,6 +120,17 @@ impl TransferBuilder<'_> {
                     }),
                 );
             }
+            if let Some(equal) = self.state.observed_address_equality(a, b) {
+                let value = equal == (predicate == VirIntegerPredicate::Equal);
+                return self.define(
+                    result,
+                    AbstractValue::Bool(if value {
+                        AbstractBool::True
+                    } else {
+                        AbstractBool::False
+                    }),
+                );
+            }
             if !matches!((a.provenance(), b.provenance()),
                 (AbstractProvenance::Known(a), AbstractProvenance::Known(b)) if a == b)
             {

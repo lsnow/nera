@@ -91,7 +91,7 @@ impl TransferBuilder<'_> {
         let envelope = access_envelope(pointer.offset_bytes(), shape.size_bytes());
         let allocation_id = match pointer.provenance() {
             AbstractProvenance::Known(id) => Some(id),
-            AbstractProvenance::Unknown => None,
+            AbstractProvenance::Null | AbstractProvenance::Unknown => None,
         };
         let allocation = allocation_id.and_then(|id| self.state.allocation(id).cloned());
         if let Some(id) = allocation_id {

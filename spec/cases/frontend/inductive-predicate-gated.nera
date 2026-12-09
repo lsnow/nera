@@ -1,0 +1,15 @@
+// Address typing and constructor shape pass; recursive resource operations do not.
+// Both branches survive parsing; no production consumer may publish this body.
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+predicate Segment(root:ptr<Node>, end:ptr<Node>, before:ptr<Node>, last:ptr<Node>) {
+    if (root == end) {
+        before == last;
+    } else {
+        exists next:ptr<Node> = root.next;
+        owns(root);
+        initialized(root,0usize..1usize);
+        root.prev == before;
+        Segment(next,end,root,last);
+    }
+}
+fn main()->u64 { return 0; }

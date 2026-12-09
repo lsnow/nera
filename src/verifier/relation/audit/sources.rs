@@ -131,7 +131,8 @@ impl SourceIndex {
         }
         for fact in query.guard.facts().into_iter().flatten() {
             match *fact {
-                crate::PathFact::Boolean { value, .. } => {
+                crate::PathFact::NullAddress { value, .. }
+                | crate::PathFact::Boolean { value, .. } => {
                     pending.insert(value);
                 }
                 crate::PathFact::Comparison { left, right, .. } => {

@@ -66,17 +66,19 @@ fn state_with_logic(logic: PredicateLogic<VirMemoryAccess>) -> ResourceState {
             binders: vec![],
             origin: crate::VirOriginId::new(0),
             body: None,
-            representation: Some(crate::PredicateRepresentation {
-                logic,
-                resources: vec![crate::PredicateStorage {
-                    name: "p".into(),
-                    pointee: VirMemoryAccess::core_u64(),
-                    initialized: vec![(0, 8)],
-                }],
-                bounds: vec![],
-                prefixes: vec![],
-                witnesses: vec![],
-            }),
+            representation: Some(crate::PredicateBody::Finite(
+                crate::PredicateRepresentation {
+                    logic,
+                    resources: vec![crate::PredicateStorage {
+                        name: "p".into(),
+                        pointee: VirMemoryAccess::core_u64(),
+                        initialized: vec![(0, 8)],
+                    }],
+                    bounds: vec![],
+                    prefixes: vec![],
+                    witnesses: vec![],
+                },
+            )),
         },
         7,
     )

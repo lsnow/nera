@@ -8,7 +8,7 @@ use crate::{
     ResourceState, VerifierFinding, VirInstruction, VirValueId,
 };
 
-pub const PROVENANCE_OBSERVATION_VERSION: u32 = 2;
+pub const PROVENANCE_OBSERVATION_VERSION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PointerObservation {
@@ -310,7 +310,8 @@ impl Capture<'_> {
             .collect();
         for fact in self.before.path_condition().facts().into_iter().flatten() {
             match *fact {
-                crate::PathFact::Boolean { value, .. } => {
+                crate::PathFact::NullAddress { value, .. }
+                | crate::PathFact::Boolean { value, .. } => {
                     values.insert(value);
                 }
                 crate::PathFact::Comparison { left, right, .. } => {

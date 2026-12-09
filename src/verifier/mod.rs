@@ -33,6 +33,7 @@ pub use cfg::{
 pub use contract::{ContractApplicationError, ContractFactOrigin};
 pub use finding::{VerifierFinding, VerifierFindingSite, VerifierSpecEntity};
 pub use guarded::{ConditionalResourceState, GuardedStatePrecisionLoss};
+pub use resource::inductive;
 
 pub use resource::{
     AbstractAllocation, AbstractAllocationError, AbstractAllocationId, AbstractBool,

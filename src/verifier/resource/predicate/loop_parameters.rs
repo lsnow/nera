@@ -58,6 +58,9 @@ impl ResourceState {
         retained: &BTreeSet<VirValueId>,
         repacked: &BTreeSet<PredicateHolder>,
     ) -> Result<LoopPredicateParameters, PredicateError> {
+        if !self.stable_inductive_loop_frame() {
+            return Err(PredicateError::UnsupportedStorage);
+        }
         if !changing.is_disjoint(retained) {
             return Err(PredicateError::InvalidBinding);
         }
@@ -71,6 +74,7 @@ impl ResourceState {
         for holder in repacked {
             let instance = self
                 .predicates
+                .finite
                 .get(holder)
                 .ok_or(PredicateError::MissingHolder)?;
             if !self.sealed_loop_predicate_valid(instance) {

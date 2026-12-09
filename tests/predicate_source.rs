@@ -305,6 +305,29 @@ fn finite_declarations_reject_unowned_recursive_and_mistyped_bodies() {
 }
 
 #[test]
+fn finite_hir_and_vir_reject_nonowning_address_witness_types() {
+    let output = accepted(include_str!(
+        "../spec/cases/verify/predicate-existential.nera"
+    ));
+    let mut tables = hir_tables(output.hir().unwrap());
+    let body = tables.predicates[0]
+        .representation
+        .as_mut()
+        .and_then(|body| body.as_finite_mut())
+        .unwrap();
+    body.logic.existentials[0].ty = predicate_logic::LogicType::Address(body.resources[0].pointee);
+    assert!(HirProgram::from_tables(tables).is_err());
+    let mut unit = output.vir().unwrap().as_unit().clone();
+    let body = unit.specs.predicates_mut()[0]
+        .representation
+        .as_mut()
+        .and_then(|body| body.as_finite_mut())
+        .unwrap();
+    body.logic.existentials[0].ty = predicate_logic::LogicType::Address(body.resources[0].pointee);
+    assert!(unit.into_validated().is_err());
+}
+
+#[test]
 fn ordinary_call_boundaries_require_folded_state_and_preserve_the_frame() {
     let source = format!("fn ping() -> u64 {{ return 0; }}\n{SOURCE}");
     checked(&source.replace("assert true;", "let ignored = ping();"));
@@ -351,11 +374,20 @@ fn vir_validation_rejects_forged_effects_and_representation_tables() {
                 tables.predicates[0]
                     .representation
                     .as_mut()
+                    .and_then(|body| body.as_finite_mut())
                     .unwrap()
                     .resources[0]
                     .initialized = vec![(0, 65)]
             }
-            3 => tables.predicates[0].representation.as_mut().unwrap().bounds[0].offset = 64,
+            3 => {
+                tables.predicates[0]
+                    .representation
+                    .as_mut()
+                    .and_then(|body| body.as_finite_mut())
+                    .unwrap()
+                    .bounds[0]
+                    .offset = 64
+            }
             4 => {
                 tables.predicate_actions[0].location = VirLocation::BlockEntry {
                     function: VirFunctionId::new(0),
@@ -460,7 +492,15 @@ fn hir_validation_rechecks_effect_identity_types_and_statement_anchors() {
                 .specs
                 .predicate_actions
                 .push(tables.specs.predicate_actions[0].clone()),
-            4 => tables.predicates[0].representation.as_mut().unwrap().bounds[0].offset = 64,
+            4 => {
+                tables.predicates[0]
+                    .representation
+                    .as_mut()
+                    .and_then(|body| body.as_finite_mut())
+                    .unwrap()
+                    .bounds[0]
+                    .offset = 64
+            }
             5 => {
                 if let HirPredicateActionKind::Fold { locals, .. } =
                     &mut tables.specs.predicate_actions[0].kind
@@ -793,7 +833,13 @@ fn opaque_arena_checks_cursor_bounds_and_local_loan_restoration() {
     let unit = output.vir().unwrap().as_unit();
     for offset in [1, 4, u64::MAX] {
         let mut specs = spec_tables(unit);
-        specs.predicates[0].representation.as_mut().unwrap().bounds[0].offset = offset;
+        specs.predicates[0]
+            .representation
+            .as_mut()
+            .and_then(|body| body.as_finite_mut())
+            .unwrap()
+            .bounds[0]
+            .offset = offset;
         let mut forged = unit.clone();
         forged.specs = VirSpecEnvironment::from_tables(specs);
         assert!(forged.validate().is_err());
@@ -1703,12 +1749,19 @@ fn nested_predicate_fields_use_canonical_offsets_and_selected_extents() {
     );
     for offset in [80, 89, 160] {
         let mut tables = hir_tables(output.hir().unwrap());
-        tables.predicates[0].representation.as_mut().unwrap().bounds[0].offset = offset;
+        tables.predicates[0]
+            .representation
+            .as_mut()
+            .and_then(|body| body.as_finite_mut())
+            .unwrap()
+            .bounds[0]
+            .offset = offset;
         assert!(HirProgram::from_tables(tables).is_err());
         let mut unit = output.vir().unwrap().as_unit().clone();
         unit.specs.predicates_mut()[0]
             .representation
             .as_mut()
+            .and_then(|body| body.as_finite_mut())
             .unwrap()
             .bounds[0]
             .offset = offset;
@@ -1844,10 +1897,16 @@ fn dynamic_prefix_geometry_is_rechecked_in_hir_and_vir() {
     for mutation in 0..5 {
         let mut hir = hir_tables(output.hir().unwrap());
         let mut unit = output.vir().unwrap().as_unit().clone();
-        let a = &mut hir.predicates[0].representation.as_mut().unwrap().prefixes[0];
+        let a = &mut hir.predicates[0]
+            .representation
+            .as_mut()
+            .and_then(|body| body.as_finite_mut())
+            .unwrap()
+            .prefixes[0];
         let b = &mut unit.specs.predicates_mut()[0]
             .representation
             .as_mut()
+            .and_then(|body| body.as_finite_mut())
             .unwrap()
             .prefixes[0];
         match mutation {
@@ -3499,11 +3558,16 @@ fn predicate_existentials_require_real_typed_witnesses_and_remain_local() {
     }
     for mutation in 0..4 {
         let mut tables = hir_tables(output.hir().unwrap());
-        let a = tables.predicates[0].representation.as_mut().unwrap();
+        let a = tables.predicates[0]
+            .representation
+            .as_mut()
+            .and_then(|body| body.as_finite_mut())
+            .unwrap();
         let mut unit = output.vir().unwrap().as_unit().clone();
         let b = unit.specs.predicates_mut()[0]
             .representation
             .as_mut()
+            .and_then(|body| body.as_finite_mut())
             .unwrap();
         match mutation {
             0 => {
@@ -3767,6 +3831,7 @@ fn predicate_logical_arguments_preserve_order_types_and_instance_parameters() {
     let body = output.vir().unwrap().as_unit().specs.predicates()[0]
         .representation
         .as_ref()
+        .and_then(|body| body.as_finite())
         .unwrap();
     assert_eq!(
         body.logic
@@ -3801,6 +3866,7 @@ fn independent_predicate_parameter_validation_rejects_forged_positions_and_actua
     unit.specs.predicates_mut()[0]
         .representation
         .as_mut()
+        .and_then(|body| body.as_finite_mut())
         .unwrap()
         .logic
         .parameters[1]
@@ -4046,7 +4112,11 @@ fn interfaces_cannot_reselect_nonprojected_existentials_from_defaults() {
         "../spec/cases/verify/predicate-existential.nera"
     ));
     let mut tables = hir_tables(output.hir().unwrap());
-    let body = tables.predicates[0].representation.as_mut().unwrap();
+    let body = tables.predicates[0]
+        .representation
+        .as_mut()
+        .and_then(|body| body.as_finite_mut())
+        .unwrap();
     body.logic.existentials[0].default.as_mut().unwrap().nodes[0].kind =
         predicate_logic::LogicNodeKind::Word(0);
     assert!(HirProgram::from_tables(tables).is_err());
@@ -4054,6 +4124,7 @@ fn interfaces_cannot_reselect_nonprojected_existentials_from_defaults() {
     let body = unit.specs.predicates_mut()[0]
         .representation
         .as_mut()
+        .and_then(|body| body.as_finite_mut())
         .unwrap();
     body.logic.existentials[0].default.as_mut().unwrap().nodes[0].kind =
         predicate_logic::LogicNodeKind::Word(0);
@@ -4141,6 +4212,7 @@ fn explicit_projected_counts_must_equal_the_real_initialized_cursor() {
     tables.predicates[0]
         .representation
         .as_mut()
+        .and_then(|body| body.as_finite_mut())
         .unwrap()
         .logic
         .existentials[0]
@@ -4154,6 +4226,7 @@ fn explicit_projected_counts_must_equal_the_real_initialized_cursor() {
     unit.specs.predicates_mut()[0]
         .representation
         .as_mut()
+        .and_then(|body| body.as_finite_mut())
         .unwrap()
         .logic
         .existentials[0]
@@ -4323,6 +4396,7 @@ fn boolean_field_witnesses_use_one_byte_and_cross_parameterized_interfaces() {
     tables.predicates[0]
         .representation
         .as_mut()
+        .and_then(|body| body.as_finite_mut())
         .unwrap()
         .witnesses[0]
         .offset = 1;
@@ -4331,6 +4405,7 @@ fn boolean_field_witnesses_use_one_byte_and_cross_parameterized_interfaces() {
     unit.specs.predicates_mut()[0]
         .representation
         .as_mut()
+        .and_then(|body| body.as_finite_mut())
         .unwrap()
         .witnesses[0]
         .offset = 1;
@@ -4691,6 +4766,7 @@ fn logical_prefix_counts_require_actual_bytes_and_keep_nominal_types() {
     let prefix = &mut unit.specs.predicates_mut()[0]
         .representation
         .as_mut()
+        .and_then(|body| body.as_finite_mut())
         .unwrap()
         .prefixes[0];
     let nera::PredicatePrefixCount::Logical(expression) = &mut prefix.count else {
@@ -7219,6 +7295,7 @@ fn resource_field_witnesses_paths_are_revalidated_without_frontend_trust() {
             let logic = &mut hir.predicates[0]
                 .representation
                 .as_mut()
+                .and_then(|body| body.as_finite_mut())
                 .unwrap()
                 .logic
                 .existentials[0]
@@ -7236,6 +7313,7 @@ fn resource_field_witnesses_paths_are_revalidated_without_frontend_trust() {
             &mut unit.specs.predicates_mut()[0]
                 .representation
                 .as_mut()
+                .and_then(|body| body.as_finite_mut())
                 .unwrap()
                 .logic
                 .existentials[0]

@@ -344,7 +344,9 @@ pub enum VirLoanKind {
     Mutable,
 }
 
-/// Canonical allocation-relative half-open range protected by a loan.
+/// Canonical allocation-relative half-open envelope for a loan selection.
+/// The actual protected range is computed from the pointer and reference type;
+/// a broad envelope never grants access beyond the source permission or domain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VirLoanRange {
     pub start_bytes: u64,

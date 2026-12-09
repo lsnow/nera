@@ -69,7 +69,7 @@ impl TransferBuilder<'_> {
                     };
                     match permission.provenance() {
                         AbstractProvenance::Known(other) if other != id => return true,
-                        AbstractProvenance::Unknown => return false,
+                        AbstractProvenance::Null | AbstractProvenance::Unknown => return false,
                         _ => {}
                     }
                     if permission.free_capability() != FreeCapability::No {

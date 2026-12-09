@@ -11,7 +11,13 @@ fn field_state_from_source(source: &str) -> (ResourceState, PredicateDefinition)
     let unit = output.vir().unwrap().as_unit();
     let predicate = &unit.specs.predicates()[0];
     let definition = PredicateDefinition::from_vir(&unit.memory, predicate, 0).unwrap();
-    let root = predicate.representation.as_ref().unwrap().resources[0].pointee;
+    let root = predicate
+        .representation
+        .as_ref()
+        .and_then(|body| body.as_finite())
+        .unwrap()
+        .resources[0]
+        .pointee;
     let field = &definition.resource_fields[0][0];
     let mut state = state();
     let storage = AbstractAllocationId::new(0);
@@ -57,9 +63,9 @@ fn field_sealing_checks_real_payloads_and_rechecks_liveness() {
     let evidence = transfer_predicate(&state, &definition, 0, &effect).unwrap();
     check_predicate_evidence(&state, &evidence).unwrap();
     assert!(
-        evidence
-            .output
-            .predicate_representation_valid(&evidence.output.predicates[&PredicateHolder(0)])
+        evidence.output.predicate_representation_valid(
+            &evidence.output.predicates.finite[&PredicateHolder(0)]
+        )
     );
     let field = &definition.resource_fields[0][0];
     let key = ResourcePayloadKey::new(field.offset, field.access);
@@ -137,9 +143,9 @@ fn field_sealing_checks_real_payloads_and_rechecks_liveness() {
             "mutation {mutation}"
         );
         let mut closed = input;
-        closed.predicates = evidence.output.predicates.clone();
+        closed.predicates.finite = evidence.output.predicates.finite.clone();
         assert!(
-            !closed.predicate_representation_valid(&closed.predicates[&PredicateHolder(0)]),
+            !closed.predicate_representation_valid(&closed.predicates.finite[&PredicateHolder(0)]),
             "mutation {mutation}"
         );
     }

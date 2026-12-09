@@ -14,7 +14,7 @@ impl ResourceState {
             return false;
         };
         storage.liveness() == LivenessState::Live
-            && self.predicates.values().any(|instance| {
+            && self.predicates.finite.values().any(|instance| {
                 instance.logical_initialization.iter().any(|fact| {
                     fact.allocation == allocation
                         && Some(fact.revision) == storage.initialization_revision
@@ -50,7 +50,7 @@ impl ResourceState {
         };
         // All candidate certificates share this budget, including failed
         // entailments. A later package cannot reset an exhausted query.
-        for instance in self.predicates.values() {
+        for instance in self.predicates.finite.values() {
             budget.charge(1).map_err(map_error)?;
             let Some(scope) = instance.logic_scope else {
                 continue;

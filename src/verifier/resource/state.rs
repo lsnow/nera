@@ -3,6 +3,12 @@ use super::*;
 /// A normalized path fact derived from program structure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PathFact {
+    /// A comparison to the literal null address; the temporary constant need
+    /// not survive a CFG edge. This is a pure fact, never access authority.
+    NullAddress {
+        value: VirValueId,
+        expected: bool,
+    },
     Boolean {
         value: VirValueId,
         expected: bool,
@@ -46,6 +52,10 @@ impl PathFact {
     #[must_use]
     pub const fn negated(self) -> Self {
         match self {
+            Self::NullAddress { value, expected } => Self::NullAddress {
+                value,
+                expected: !expected,
+            },
             Self::Boolean { value, expected } => Self::Boolean {
                 value,
                 expected: !expected,
@@ -74,7 +84,7 @@ impl PathFact {
                     | VirIntegerPredicate::LessOrEqual
                     | VirIntegerPredicate::GreaterOrEqual
             )),
-            Self::Boolean { .. } | Self::Comparison { .. } => None,
+            Self::NullAddress { .. } | Self::Boolean { .. } | Self::Comparison { .. } => None,
         }
     }
 }
@@ -167,7 +177,9 @@ impl PathCondition {
     fn forget_value(&mut self, id: VirValueId) {
         if let Self::Reachable(facts) = self {
             facts.retain(|fact| match fact {
-                PathFact::Boolean { value, .. } => *value != id,
+                PathFact::NullAddress { value, .. } | PathFact::Boolean { value, .. } => {
+                    *value != id
+                }
                 PathFact::Comparison { left, right, .. } => *left != id && *right != id,
             });
         }
@@ -203,6 +215,10 @@ impl PathCondition {
         let mut projected = Self::empty();
         for fact in facts {
             let renamed = match *fact {
+                PathFact::NullAddress { value, expected } => first_target_by_source
+                    .get(&value)
+                    .copied()
+                    .map(|value| PathFact::NullAddress { value, expected }),
                 PathFact::Boolean { value, expected } => first_target_by_source
                     .get(&value)
                     .copied()
@@ -235,7 +251,7 @@ impl Default for PathCondition {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ResourceState {
     pub(super) next_predicate_scope: u64,
-    pub(super) predicates: BTreeMap<PredicateHolder, PredicateInstance>,
+    pub(super) predicates: PredicateLedger,
     pub(super) relations: RelationState,
     pub(super) path_condition: PathCondition,
     pub(super) allocations: BTreeMap<AbstractAllocationId, AbstractAllocation>,
@@ -252,7 +268,7 @@ impl ResourceState {
     pub const fn new() -> Self {
         Self {
             next_predicate_scope: 0,
-            predicates: BTreeMap::new(),
+            predicates: PredicateLedger::new(),
             relations: RelationState::new(),
             path_condition: PathCondition::empty(),
             allocations: BTreeMap::new(),
@@ -269,7 +285,7 @@ impl ResourceState {
     pub const fn unreachable() -> Self {
         Self {
             next_predicate_scope: 0,
-            predicates: BTreeMap::new(),
+            predicates: PredicateLedger::new(),
             relations: RelationState::new(),
             path_condition: PathCondition::unreachable(),
             allocations: BTreeMap::new(),
@@ -288,6 +304,9 @@ impl ResourceState {
     }
 
     pub fn conjoin_path_fact(&mut self, fact: PathFact) {
+        if let Some(null) = self.null_comparison_fact(fact) {
+            self.path_condition.conjoin(null);
+        }
         self.path_condition.conjoin(fact);
     }
 
@@ -324,18 +343,27 @@ impl ResourceState {
         id: AbstractAllocationId,
         allocation: AbstractAllocation,
     ) -> Result<(), ResourceStateDefinitionError> {
+        // A missing allocation record is not proof that a package's resource
+        // retired. Preserve the old instance until its responsibility closes.
+        if !self.allocations.contains_key(&id) && self.predicate_references_allocation(id) {
+            return Err(ResourceStateDefinitionError::AllocationInstanceStillReferenced(id));
+        }
         if !self.allocations.contains_key(&id)
             && self.allocations.len() >= instance::MAX_ALLOCATION_SLOTS
         {
             return Err(ResourceStateDefinitionError::AllocationInstanceBudget);
         }
-        match self.allocations.entry(id) {
+        let result = match self.allocations.entry(id) {
             Entry::Vacant(entry) => {
                 entry.insert(allocation);
                 Ok(())
             }
             Entry::Occupied(_) => Err(ResourceStateDefinitionError::DuplicateAllocation(id)),
+        };
+        if result.is_ok() {
+            self.forget_inductive_predicate_addresses(id);
         }
+        result
     }
 
     pub(in crate::verifier) fn replace_allocation(
@@ -592,7 +620,9 @@ impl ResourceState {
         Self {
             next_predicate_scope: self.next_predicate_scope,
             predicates: self.project_predicates(&remapper, renames),
-            path_condition: self.path_condition.project(renames),
+            path_condition: self
+                .path_condition
+                .project(&self.address_path_renames(renames)),
             relations: self.relations.project_affine(
                 &renames
                     .iter()
@@ -715,7 +745,11 @@ impl ResourceState {
 
         let result = Self {
             next_predicate_scope: self.next_predicate_scope.max(other.next_predicate_scope),
-            predicates: predicates.instances,
+            predicates: PredicateLedger {
+                finite: predicates.instances,
+                inductive: self.predicates.inductive.clone(),
+                sealed_inductive: self.predicates.sealed_inductive.clone(),
+            },
             bool_origins: self
                 .bool_origins
                 .iter()
@@ -737,6 +771,7 @@ impl ResourceState {
             loan_precision_losses,
         };
         result.check_joined_predicates(&predicates.recheck)?;
+        result.check_joined_inductive()?;
         Ok(result)
     }
 
@@ -785,7 +820,11 @@ impl ResourceState {
 
         let result = Self {
             next_predicate_scope: self.next_predicate_scope.max(next.next_predicate_scope),
-            predicates: predicates.instances,
+            predicates: PredicateLedger {
+                finite: predicates.instances,
+                inductive: self.predicates.inductive.clone(),
+                sealed_inductive: self.predicates.sealed_inductive.clone(),
+            },
             bool_origins: self
                 .bool_origins
                 .iter()
@@ -807,6 +846,7 @@ impl ResourceState {
             loan_precision_losses,
         };
         result.check_joined_predicates(&predicates.recheck)?;
+        result.check_joined_inductive()?;
         Ok(result)
     }
 }

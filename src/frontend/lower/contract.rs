@@ -418,7 +418,15 @@ fn lower_hir_specs(
                 .representation
                 .as_ref()
                 .map(|body| {
-                    Ok(crate::PredicateRepresentation {
+                    let body = match body {
+                        crate::PredicateBody::Finite(body) => body,
+                        crate::PredicateBody::Inductive(body) => {
+                            return Ok(crate::PredicateBody::Inductive(Box::new(
+                                body.try_map_types(&mut |ty| memory.access(ty, predicate.span))?
+                            )));
+                        }
+                    };
+                    Ok(crate::PredicateBody::Finite(crate::PredicateRepresentation {
                         logic: body
                             .logic
                             .map_access(&mut |ty| {
@@ -468,7 +476,7 @@ fn lower_hir_specs(
                                 })
                             })
                             .collect::<Result<Vec<_>, FrontendFailure>>()?,
-                    })
+                    }))
                 })
                 .transpose()?,
             id: VirPredicateId::new(predicate.id.get()),
@@ -812,6 +820,22 @@ fn lower_hir_specs(
         };
         use crate::{HirPredicateActionKind as H, VirPredicateActionKind as V};
         let kind = match &action.kind {
+            H::Inductive(action) => V::Inductive(action.map(
+                |id| {
+                    local
+                        .values
+                        .get(&id)
+                        .map(|v| v.value)
+                        .ok_or_else(|| invalid_hir(span))
+                },
+                |id| {
+                    let v = local.values.get(&id).ok_or_else(|| invalid_hir(span))?;
+                    Ok(crate::VirPredicateBinding {
+                        pointer: v.value,
+                        permission: v.permission.ok_or_else(|| invalid_hir(span))?,
+                    })
+                },
+            )?),
             H::Fold { holder, locals } => V::Fold {
                 holder: *holder,
                 bindings: bindings(locals)?,
@@ -838,6 +862,7 @@ fn lower_hir_specs(
             crate::predicate_logic::LogicType::Resource(ty) => Ok(
                 crate::predicate_logic::LogicType::Resource(memory.access(ty, span)?),
             ),
+            crate::predicate_logic::LogicType::Address(_) => Err(invalid_hir(span)),
         };
         let witnesses = crate::predicate_logic::WitnessArguments {
             arguments: action

@@ -40,6 +40,9 @@ pub fn enter_predicate_call_with_scalars(
     bindings: &[PredicateCallBinding],
     scalars: &[PredicateScalarCallBinding],
 ) -> Result<(PredicateCallFrame, ResourceState), PredicateError> {
+    if !caller.predicates.inductive.is_empty() {
+        return Err(PredicateError::UnsupportedStorage);
+    }
     if !caller.path_condition().is_reachable() {
         return Err(PredicateError::InvalidBinding);
     }
@@ -48,13 +51,14 @@ pub fn enter_predicate_call_with_scalars(
     }
     // Every potentially observing call is a representation boundary, including
     // calls which receive none of the currently held predicates.
-    if caller.predicates.values().any(|p| !p.folded) {
+    if caller.predicates.finite.values().any(|p| !p.folded) {
         return Err(PredicateError::OpenBoundary);
     }
     // Suspended holders also remain live representation obligations. An empty
     // binding list must not turn a violated snapshot into a valid call frame.
     if caller
         .predicates
+        .finite
         .values()
         .any(|p| !caller.predicate_representation_valid(p))
     {
@@ -88,6 +92,7 @@ pub fn enter_predicate_call_with_scalars(
         }
         let mut instance = suspended
             .predicates
+            .finite
             .remove(&binding.caller)
             .ok_or(PredicateError::MissingHolder)?;
         for resource in &instance.resources {
@@ -116,6 +121,7 @@ pub fn enter_predicate_call_with_scalars(
                 return Err(PredicateError::UnprovedRepresentation);
             }
             let mut transferred = allocation.clone();
+            transferred.clear_address_contents();
             transferred.reduce_initialization_prefixes(&caller.values);
             transferred.project_call_initialization(
                 &remapper,
@@ -141,11 +147,11 @@ pub fn enter_predicate_call_with_scalars(
             resource.carrier = None;
         }
         definitions.push(instance.definition.clone());
-        callee.predicates.insert(binding.callee, instance);
+        callee.predicates.insert_finite(binding.callee, instance)?;
     }
     // Build the whole memory mapping before substituting any package. A saved
     // relation may mention a history carried by another resource in the group.
-    for instance in callee.predicates.values_mut() {
+    for instance in callee.predicates.finite.values_mut() {
         logic::freshen_instance(
             instance,
             &mut callee.next_predicate_scope,
@@ -157,6 +163,7 @@ pub fn enter_predicate_call_with_scalars(
     }
     if callee
         .predicates
+        .finite
         .values()
         .any(|p| !callee.predicate_representation_valid(p))
     {
@@ -224,11 +231,11 @@ impl PredicateCallFrame {
         let remapper = ExpressionRemapper::new(callee, &scalar_pairs);
         for result in results {
             if !destinations.insert(result.caller)
-                || self.caller.predicates.contains_key(&result.caller)
+                || self.caller.predicates.contains(&result.caller)
             {
                 return Err(PredicateError::HolderOccupied);
             }
-            let instance = &callee.predicates[&result.callee];
+            let instance = &callee.predicates.finite[&result.callee];
             if !self.definitions.contains(&instance.definition) {
                 return Err(PredicateError::WrongDeclaration);
             }
@@ -245,7 +252,7 @@ impl PredicateCallFrame {
             }
             self.caller
                 .predicates
-                .insert(result.caller, returned_instance);
+                .insert_finite(result.caller, returned_instance)?;
         }
         // New allocations and temporary objects must be cleaned by the actual
         // body. No postcondition can erase an outstanding callee obligation.
@@ -271,6 +278,7 @@ impl PredicateCallFrame {
                 return Err(PredicateError::OutstandingCleanup);
             }
             let mut transferred = allocation.clone();
+            transferred.clear_address_contents();
             transferred.reduce_initialization_prefixes(&callee.values);
             transferred.project_call_initialization(
                 &remapper,
@@ -290,6 +298,7 @@ impl PredicateCallFrame {
             let instance = self
                 .caller
                 .predicates
+                .finite
                 .get_mut(&result.caller)
                 .ok_or(PredicateError::MissingHolder)?;
             logic::freshen_instance(
@@ -304,6 +313,7 @@ impl PredicateCallFrame {
         if self
             .caller
             .predicates
+            .finite
             .values()
             .any(|instance| !self.caller.predicate_representation_valid(instance))
         {

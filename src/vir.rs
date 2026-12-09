@@ -18,6 +18,8 @@ mod interpreter;
 mod memory;
 mod object_shape;
 pub(crate) use drop_plan::ObjectDropPlan;
+pub(crate) mod inductive_interface;
+pub(crate) mod inductive_schema;
 mod provenance;
 mod resolve;
 mod semantics;
@@ -79,19 +81,21 @@ pub use source_map::{
 };
 pub(crate) use spec::validate_predicate_logic;
 pub use spec::{
-    PredicateInitializedPrefix, PredicateInterface, PredicatePrefixCount, PredicateRepresentation,
-    PredicateStorage, PredicateWitness, PredicateWordBound, VirContract, VirContractAccess,
-    VirContractBinder, VirContractBinderId, VirContractFree, VirContractInitialization,
-    VirContractLiveness, VirContractOwnership, VirContractPermission, VirContractPointer,
-    VirContractPosition, VirContractResource, VirContractResourceId, VirContractResourceSummary,
-    VirLoopBinding, VirLoopBoundary, VirLoopEdge, VirPredicate, VirPredicateAction,
-    VirPredicateActionKind, VirPredicateBinding, VirPredicateId, VirPredicateInterface,
-    VirPredicateRepresentation, VirSpecAssertion, VirSpecAssertionId, VirSpecAssertionKind,
-    VirSpecBinder, VirSpecBinderId, VirSpecBinderOwner, VirSpecClause, VirSpecClauseId,
-    VirSpecClauseKind, VirSpecClauseOrigin, VirSpecClauseOwner, VirSpecEnvironment,
-    VirSpecLocation, VirSpecLoopInvariant, VirSpecLoopInvariantId, VirSpecProve, VirSpecProveId,
-    VirSpecSnapshot, VirSpecTables, VirSpecTerm, VirSpecTermId, VirSpecTermKind, VirSpecType,
-    VirTrustEntry, VirTrustEntryId, VirTrustPolicyKind, VirTrustScope,
+    InductiveOpenedInput, InductivePredicateAction, InductivePredicateActionKind,
+    InductivePredicateCarrier, PredicateBody, PredicateInitializedPrefix, PredicateInterface,
+    PredicatePrefixCount, PredicateRepresentation, PredicateStorage, PredicateWitness,
+    PredicateWordBound, VirContract, VirContractAccess, VirContractBinder, VirContractBinderId,
+    VirContractFree, VirContractInitialization, VirContractLiveness, VirContractOwnership,
+    VirContractPermission, VirContractPointer, VirContractPosition, VirContractResource,
+    VirContractResourceId, VirContractResourceSummary, VirLoopBinding, VirLoopBoundary,
+    VirLoopEdge, VirPredicate, VirPredicateAction, VirPredicateActionKind, VirPredicateBinding,
+    VirPredicateId, VirPredicateInterface, VirPredicateRepresentation, VirSpecAssertion,
+    VirSpecAssertionId, VirSpecAssertionKind, VirSpecBinder, VirSpecBinderId, VirSpecBinderOwner,
+    VirSpecClause, VirSpecClauseId, VirSpecClauseKind, VirSpecClauseOrigin, VirSpecClauseOwner,
+    VirSpecEnvironment, VirSpecLocation, VirSpecLoopInvariant, VirSpecLoopInvariantId,
+    VirSpecProve, VirSpecProveId, VirSpecSnapshot, VirSpecTables, VirSpecTerm, VirSpecTermId,
+    VirSpecTermKind, VirSpecType, VirTrustEntry, VirTrustEntryId, VirTrustPolicyKind,
+    VirTrustScope,
 };
 pub(crate) use spec::{
     PredicateResourceField, ResourceLoopAtom, ScalarLoopAtom, ScalarOperand,
@@ -203,6 +207,26 @@ pub enum VirUnitVersion {
     V53,
     /// Finite predicate field payloads and pointee parameter field binders.
     V54,
+    /// Explicit finite/inductive predicate definition variants.
+    V55,
+    /// Typed recursive action parameters, witnesses and head/tail carriers.
+    V56,
+    /// Same-opening inductive ghost witness inputs.
+    V57,
+    /// Opaque nonempty head read-only opening and exact refold.
+    V58,
+    /// Opaque actions name an optional independent, anchored tail holder.
+    V59,
+    /// Checked read-only loans authorized by held resource packages.
+    V60,
+    /// Checked mutable child loans require complete historical value restoration.
+    V61,
+    /// Explicit child unfolding through checked mutable local references.
+    V62,
+    /// Checked descendant loans and live-opening transport into returning branches.
+    V63,
+    /// Stable opaque responsibilities at explicit loop induction cuts.
+    V64,
 }
 
 /// Stable identifier of a function within one VIR unit.
@@ -335,7 +359,7 @@ impl VirUnit {
         assign_loan_effect_origins(&mut runtime, &source_map);
         let specs = VirSpecEnvironment::implicit(&runtime);
         Self {
-            version: VirUnitVersion::V54,
+            version: VirUnitVersion::V64,
             memory,
             borrows: VirBorrowEnvironment::empty(),
             runtime,
@@ -404,6 +428,7 @@ fn assign_loan_effect_origins(runtime: &mut RuntimeVirProgram, source_map: &VirS
                 if let Some(origin) = source_map.origin_at(location) {
                     match &mut spanned.instruction {
                         VirInstruction::LoanBegin { effect, .. }
+                        | VirInstruction::LoanBeginChecked { effect, .. }
                         | VirInstruction::LoanAliasShared { effect, .. }
                         | VirInstruction::LoanReborrow { effect, .. }
                         | VirInstruction::LoanEnd { effect } => effect.origin = origin.id,
@@ -548,6 +573,35 @@ pub struct VirBasicBlock {
     pub instructions: Vec<SpannedVirInstruction>,
     pub terminator: SpannedVirTerminator,
     pub source_span: ByteSpan,
+}
+
+impl VirBasicBlock {
+    /// Type of an SSA definition available after `boundary` instructions.
+    /// Cross-block inputs must appear as explicit block parameters.
+    pub(crate) fn value_type_at_boundary(
+        &self,
+        boundary: usize,
+        id: VirValueId,
+    ) -> Option<VirType> {
+        if boundary > self.instructions.len() {
+            return None;
+        }
+        if let Some(parameter) = self.parameters.iter().find(|p| p.id == id) {
+            return Some(parameter.ty);
+        }
+        for instruction in self.instructions.iter().take(boundary) {
+            let mut ty = None;
+            instruction.instruction.visit_results(|value| {
+                if value.id == id {
+                    ty = Some(value.ty);
+                }
+            });
+            if ty.is_some() {
+                return ty;
+            }
+        }
+        None
+    }
 }
 
 /// One instruction and the exact source construct responsible for it.
@@ -885,6 +939,14 @@ pub enum VirInstruction {
         reference_result: VirValue,
         permission_result: VirValue,
     },
+    /// Local access whose authority is established by a held resource.
+    /// `source_permission` names the pinned carrier, not the target allocation.
+    /// This instruction cannot establish an owner or free capability.
+    LoanBeginChecked {
+        effect: VirLoanEffect,
+        reference_result: VirValue,
+        permission_result: VirValue,
+    },
     /// Creates another authority for an existing shared loan.
     LoanAliasShared {
         effect: VirLoanEffect,
@@ -996,6 +1058,11 @@ impl VirInstruction {
                 visit(*right_result);
             }
             Self::LoanBegin {
+                reference_result,
+                permission_result,
+                ..
+            }
+            | Self::LoanBeginChecked {
                 reference_result,
                 permission_result,
                 ..
@@ -1239,6 +1306,7 @@ impl VirInstruction {
             }
             Self::PermissionMove { source, .. } => visit(*source),
             Self::LoanBegin { effect, .. }
+            | Self::LoanBeginChecked { effect, .. }
             | Self::LoanAliasShared { effect, .. }
             | Self::LoanReborrow { effect, .. }
             | Self::LoanEnd { effect } => {

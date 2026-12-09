@@ -104,7 +104,7 @@ fn logical_prefix_access_rejects_stale_observations_and_storage_revisions() {
                     AbstractValue::U64(U64Interval::new(0, 1).unwrap());
             }
             3 => bad.seed_parameter_origins(crate::VirFunctionId::new(99), &[COUNT]),
-            _ => bad.predicates.clear(),
+            _ => bad.predicates.finite.clear(),
         }
         assert!(
             !bad.logical_initialized_prefix_covers(
@@ -125,8 +125,8 @@ fn hidden_prefix_abstraction_preserves_the_package_without_materializing_its_upp
     let repacked = BTreeSet::from([PredicateHolder(0)]);
     input.abstract_loop_predicates(&repacked).unwrap();
     assert_ne!(
-        input.predicates[&PredicateHolder(0)].logic_scope,
-        before.predicates[&PredicateHolder(0)].logic_scope
+        input.predicates.finite[&PredicateHolder(0)].logic_scope,
+        before.predicates.finite[&PredicateHolder(0)].logic_scope
     );
     assert_eq!(input.values, before.values);
     assert_eq!(input.allocations, before.allocations);
@@ -192,6 +192,7 @@ fn hidden_prefix_abstraction_cannot_revive_invalid_storage_or_missing_carriers()
             }
             5 => {
                 bad.predicates
+                    .finite
                     .get_mut(&PredicateHolder(0))
                     .unwrap()
                     .definition
@@ -296,8 +297,8 @@ fn ghost_endpoints_follow_the_same_scope_transport_as_their_package() {
         vec![(PredicateHolder(0), true)]
     );
     assert_ne!(
-        returned.predicates[&PredicateHolder(0)].logic_scope,
-        input.predicates[&PredicateHolder(0)].logic_scope
+        returned.predicates.finite[&PredicateHolder(0)].logic_scope,
+        input.predicates.finite[&PredicateHolder(0)].logic_scope
     );
 }
 
@@ -307,6 +308,7 @@ fn ghost_storage_evidence_does_not_match_another_array_geometry() {
     import(&mut input, &def, &WitnessArguments::default()).unwrap();
     input
         .predicates
+        .finite
         .get_mut(&PredicateHolder(0))
         .unwrap()
         .definition

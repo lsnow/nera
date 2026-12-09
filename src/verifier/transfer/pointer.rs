@@ -299,7 +299,7 @@ impl<'environment> TransferBuilder<'environment> {
 
         let allocation_id = match base.provenance() {
             AbstractProvenance::Known(id) => Some(id),
-            AbstractProvenance::Unknown => None,
+            AbstractProvenance::Null | AbstractProvenance::Unknown => None,
         };
         let allocation = allocation_id.and_then(|id| self.state.allocation(id).cloned());
         if let Some(id) = allocation_id {
@@ -537,7 +537,7 @@ impl<'environment> TransferBuilder<'environment> {
 
         let allocation_id = match base.provenance() {
             AbstractProvenance::Known(id) => Some(id),
-            AbstractProvenance::Unknown => None,
+            AbstractProvenance::Null | AbstractProvenance::Unknown => None,
         };
         let allocation = allocation_id.and_then(|id| self.state.allocation(id).cloned());
         if let Some(id) = allocation_id {
@@ -779,7 +779,7 @@ impl<'environment> TransferBuilder<'environment> {
         let envelope = access_envelope(pointer.offset_bytes(), access_bytes);
         let allocation_id = match pointer.provenance() {
             AbstractProvenance::Known(id) => Some(id),
-            AbstractProvenance::Unknown => None,
+            AbstractProvenance::Null | AbstractProvenance::Unknown => None,
         };
         let allocation = allocation_id.and_then(|id| self.state.allocation(id).cloned());
 

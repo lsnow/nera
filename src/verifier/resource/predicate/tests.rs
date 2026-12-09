@@ -47,7 +47,12 @@ fn open_internal_named(
     .unwrap();
     check_predicate_evidence(input, &evidence).unwrap();
     let mut opened = evidence.output;
-    opened.predicates.get_mut(&holder).unwrap().opening_action = Some(action);
+    opened
+        .predicates
+        .finite
+        .get_mut(&holder)
+        .unwrap()
+        .opening_action = Some(action);
     opened
 }
 
@@ -262,7 +267,7 @@ fn branch_join_widen_and_guard_collapse_cannot_discard_a_holder() {
     assert_eq!(closed.join(&closed).unwrap(), closed);
     assert_eq!(closed.join(&ResourceState::unreachable()).unwrap(), closed);
     let projected = closed.project_cfg_edge(&[]);
-    let mut expected = closed.predicates.clone();
+    let mut expected = closed.predicates.finite.clone();
     expected.get_mut(&PredicateHolder(0)).unwrap().resources[0].carrier = None;
     assert_eq!(projected.predicate_instances(), &expected);
     assert_eq!(
@@ -271,9 +276,9 @@ fn branch_join_widen_and_guard_collapse_cannot_discard_a_holder() {
     );
     let mut loop_state = ResourceState::new();
     assert!(loop_state.inherit_loop_resources(&closed, &BTreeSet::new()));
-    assert_eq!(loop_state.predicates, closed.predicates);
+    assert_eq!(loop_state.predicates.finite, closed.predicates.finite);
     let mut rejected_frame = ResourceState::new();
-    let allocation = closed.predicates[&PredicateHolder(0)].resources[0].allocation;
+    let allocation = closed.predicates.finite[&PredicateHolder(0)].resources[0].allocation;
     assert!(!rejected_frame.inherit_loop_resources(&closed, &BTreeSet::from([allocation])));
     assert_eq!(rejected_frame, ResourceState::new());
 }
@@ -282,7 +287,7 @@ fn branch_join_widen_and_guard_collapse_cannot_discard_a_holder() {
 fn invariant_must_be_reestablished_from_real_memory_and_mutated_evidence_fails() {
     let input = state();
     let mut evidence = fold(&input, 0, 0).unwrap();
-    evidence.output.predicates.clear();
+    evidence.output.predicates.finite.clear();
     assert_eq!(
         check_predicate_evidence(&input, &evidence),
         Err(PredicateError::InvalidEvidence)
@@ -794,11 +799,12 @@ fn permission_moves_preserve_sealing_and_retire_the_old_carrier() {
     );
     let mut reopened = reopen_carrier(moved.state(), 9, 0, 11).unwrap();
     check_predicate_evidence(moved.state(), &reopened).unwrap();
-    assert!(!reopened.output.predicates.contains_key(&PredicateHolder(0)));
-    assert!(reopened.output.predicates.contains_key(&PredicateHolder(9)));
+    assert!(!reopened.output.predicates.contains(&PredicateHolder(0)));
+    assert!(reopened.output.predicates.contains(&PredicateHolder(9)));
     reopened
         .output
         .predicates
+        .finite
         .get_mut(&PredicateHolder(9))
         .unwrap()
         .resources[0]
@@ -1199,7 +1205,7 @@ fn borrowed_finish_observes_contents_without_ending_loans_or_creating_ownership(
         released.output.value(binding(0).permission),
         Some(&AbstractValue::Permission(permission))
     );
-    assert!(released.output.predicates.is_empty());
+    assert!(released.output.predicates.finite.is_empty());
     let mut bad = opened.output.clone();
     bad.allocation_mut(id).unwrap().record_scalar_content(
         ByteRange::new(0, 8).unwrap(),
@@ -1633,7 +1639,7 @@ fn scoped_owner_handoff_preserves_cleanup_and_requires_the_real_ended_loan() {
     let leaf = chain.last().unwrap().2;
     for missing in [chain[1].0, chain[2].0] {
         let mut broken = nested.clone();
-        broken.predicates.remove(&missing);
+        broken.predicates.finite.remove(&missing);
         assert!(
             broken
                 .export_predicate_interface(&definition(), &[leaf])
@@ -1665,13 +1671,20 @@ fn scoped_owner_handoff_preserves_cleanup_and_requires_the_real_ended_loan() {
         }
         nested.restore_predicate_lender(holder, child_loan).unwrap();
     }
-    assert_eq!(nested.predicates, original.predicates);
+    assert_eq!(nested.predicates.finite, original.predicates.finite);
     assert_eq!(nested.allocations, original.allocations);
     let suspended = state.clone();
     assert_eq!(state.join(&suspended).unwrap(), state);
     let mut relabeled = suspended.clone();
-    let parent = relabeled.predicates.remove(&PredicateHolder(0)).unwrap();
-    relabeled.predicates.insert(PredicateHolder(99), parent);
+    let parent = relabeled
+        .predicates
+        .finite
+        .remove(&PredicateHolder(0))
+        .unwrap();
+    relabeled
+        .predicates
+        .finite
+        .insert(PredicateHolder(99), parent);
     assert_eq!(
         state.join(&relabeled),
         Err(ResourceJoinError::PredicateStateMismatch)
@@ -1708,6 +1721,7 @@ fn scoped_owner_handoff_preserves_cleanup_and_requires_the_real_ended_loan() {
     );
     let child = *state
         .predicates
+        .finite
         .keys()
         .find(|h| **h != PredicateHolder(0))
         .unwrap();
@@ -1762,7 +1776,7 @@ fn scoped_owner_handoff_preserves_cleanup_and_requires_the_real_ended_loan() {
     state
         .restore_predicate_lender(PredicateHolder(0), loan)
         .unwrap();
-    assert_eq!(state.predicates, original.predicates);
+    assert_eq!(state.predicates.finite, original.predicates.finite);
     assert_eq!(state.allocations, original.allocations);
     assert!(
         state
@@ -1775,7 +1789,7 @@ fn scoped_owner_handoff_preserves_cleanup_and_requires_the_real_ended_loan() {
 fn stored_predicate_tokens_require_the_exact_payload_and_actual_destruction() {
     let mut s = fold(&state(), 0, 0).unwrap().output;
     let holder = PredicateHolder(0);
-    let resource = s.predicates[&holder].resources[0].clone();
+    let resource = s.predicates.finite[&holder].resources[0].clone();
     let storage = AbstractAllocationId::new(1);
     let key = ResourcePayloadKey::new(0, VirMemoryAccess::core_u64());
     s.define_allocation(storage, AbstractAllocation::new_local(8, 8).unwrap())
@@ -1791,12 +1805,12 @@ fn stored_predicate_tokens_require_the_exact_payload_and_actual_destruction() {
         Some((holder, resource.permission))
     );
     assert!(s.store_predicate_carrier(binding(0).permission, storage, key));
-    assert!(!s.predicate_representation_valid(&s.predicates[&holder]));
+    assert!(!s.predicate_representation_valid(&s.predicates.finite[&holder]));
     s.allocation_mut(storage)
         .unwrap()
         .set_resource_payload(key, MovePathState::available(payload))
         .unwrap();
-    assert!(s.predicate_representation_valid(&s.predicates[&holder]));
+    assert!(s.predicate_representation_valid(&s.predicates.finite[&holder]));
     assert!(!s.finish_dropped_predicate(holder));
     assert_eq!(
         transfer_predicate(
@@ -1844,7 +1858,7 @@ fn stored_predicate_tokens_require_the_exact_payload_and_actual_destruction() {
             .unwrap()
     );
     assert_eq!(
-        taken.predicates[&holder].resources[0].carrier,
+        taken.predicates.finite[&holder].resources[0].carrier,
         Some(binding(2).permission)
     );
     assert!(
@@ -1858,7 +1872,7 @@ fn stored_predicate_tokens_require_the_exact_payload_and_actual_destruction() {
         .set_resource_payload(key, MovePathState::Moved)
         .unwrap();
     assert!(s.finish_dropped_predicate(holder));
-    assert!(s.predicates.is_empty());
+    assert!(s.predicates.finite.is_empty());
 }
 
 #[test]
@@ -1907,7 +1921,7 @@ fn grouped_drop_checks_all_members_and_retires_only_after_every_release() {
     .unwrap();
     check_predicate_evidence(&s, &evidence).unwrap();
     s = evidence.output;
-    let resources = s.predicates[&PredicateHolder(0)].resources.clone();
+    let resources = s.predicates.finite[&PredicateHolder(0)].resources.clone();
     let storage = AbstractAllocationId::new(2);
     s.define_allocation(storage, AbstractAllocation::new_local(16, 8).unwrap())
         .unwrap();
@@ -2002,7 +2016,7 @@ fn grouped_drop_checks_all_members_and_retires_only_after_every_release() {
             .unwrap();
         assert_eq!(s.finish_dropped_predicate(PredicateHolder(0)), i == 1);
     }
-    assert!(s.predicates.is_empty());
+    assert!(s.predicates.finite.is_empty());
 }
 
 #[test]
@@ -2075,7 +2089,7 @@ fn object_drop_rejects_damaged_groups_and_checks_complete_groups() {
             folded = true;
         }
         if let VirInstruction::ObjectDrop { pointer, .. } = instruction.instruction
-            && let Some(instance) = state.predicates.get(&PredicateHolder(0))
+            && let Some(instance) = state.predicates.finite.get(&PredicateHolder(0))
             && instance.resources.iter().all(|r| r.storage.is_some())
             && matches!(state.value(pointer),Some(AbstractValue::Pointer(p)) if p.provenance()==AbstractProvenance::Known(instance.resources[0].storage.unwrap().0))
         {
@@ -2185,7 +2199,7 @@ fn stored_predicate_abi_adapters_are_atomic_and_erase_scratch_values() {
             assert_eq!(fold(&missing, 0, 0), Err(PredicateError::MissingAuthority));
         }
         let mut s = fold(&entry, 0, 0).unwrap().output;
-        let r = s.predicates[&PredicateHolder(0)].resources[0].clone();
+        let r = s.predicates.finite[&PredicateHolder(0)].resources[0].clone();
         let storage = AbstractAllocationId::new(1);
         let key = ResourcePayloadKey::new(0, VirMemoryAccess::core_u64());
         s.define_allocation(storage, AbstractAllocation::new_local(8, 8).unwrap())
@@ -2245,7 +2259,7 @@ fn stored_predicate_abi_adapters_are_atomic_and_erase_scratch_values() {
         let projection = [Some((0, VirMemoryAccess::core_u64()))];
         s.predicate_storage_interface(&definition(), &[binding(4)], &projection, None)
             .unwrap();
-        assert!(s.predicates.is_empty());
+        assert!(s.predicates.finite.is_empty());
         assert_eq!(
             s.values.keys().collect::<Vec<_>>(),
             before.values.keys().collect::<Vec<_>>()
@@ -2306,7 +2320,7 @@ fn stored_predicate_abi_adapters_are_atomic_and_erase_scratch_values() {
             before.values.keys().collect::<Vec<_>>()
         );
         assert_eq!(s.loans, before.loans);
-        let imported = &s.predicates[&PredicateHolder(12)];
+        let imported = &s.predicates.finite[&PredicateHolder(12)];
         assert_eq!(imported.resources[0].storage, Some((storage, key)));
         assert_eq!(imported.resources[0].carrier, None);
         assert!(s.predicate_representation_valid(imported));
@@ -2343,7 +2357,7 @@ fn predicate_observation_views_are_disposable_and_check_real_closed_tokens() {
     assert!(
         matches!(view.value(binding(0).permission), Some(AbstractValue::Permission(p)) if p.availability() == PermissionAvailability::Available)
     );
-    assert!(view.predicates.is_empty());
+    assert!(view.predicates.finite.is_empty());
     assert_eq!(
         view.allocation(AbstractAllocationId::new(0)),
         closed.allocation(AbstractAllocationId::new(0))
@@ -2354,6 +2368,7 @@ fn predicate_observation_views_are_disposable_and_check_real_closed_tokens() {
     let mut malformed = closed.clone();
     malformed
         .predicates
+        .finite
         .get_mut(&PredicateHolder(0))
         .unwrap()
         .borrowed_by
@@ -2574,6 +2589,7 @@ fn multi_resource_handoff_is_incremental_and_restoration_is_atomic() {
     let mut stored = input.clone();
     let child = *stored
         .predicates
+        .finite
         .keys()
         .find(|h| **h != PredicateHolder(0))
         .unwrap();
@@ -2588,7 +2604,7 @@ fn multi_resource_handoff_is_incremental_and_restoration_is_atomic() {
     let mut payloads = Vec::new();
     for index in 0..2u32 {
         let source = binding(4 + index * 2);
-        let r = stored.predicates[&child].resources[index as usize].clone();
+        let r = stored.predicates.finite[&child].resources[index as usize].clone();
         assert!(
             stored
                 .predicate_carrier_to_store(source.permission, r.pointer)
@@ -2661,7 +2677,7 @@ fn multi_resource_handoff_is_incremental_and_restoration_is_atomic() {
         .unwrap();
     assert_eq!(adapted.loans, original.loans);
     assert_eq!(adapted.values, original.values);
-    assert!(!adapted.predicates.contains_key(&child));
+    assert!(!adapted.predicates.contains(&child));
     let exported = adapted.clone();
     let mut broken = exported.clone();
     assert!(
@@ -2682,8 +2698,8 @@ fn multi_resource_handoff_is_incremental_and_restoration_is_atomic() {
         .unwrap();
     assert_eq!(adapted.loans, original.loans);
     assert_eq!(adapted.values, original.values);
-    assert_eq!(adapted.predicates, original.predicates);
-    assert!(adapted.predicate_representation_valid(&adapted.predicates[&child]));
+    assert_eq!(adapted.predicates.finite, original.predicates.finite);
+    assert!(adapted.predicate_representation_valid(&adapted.predicates.finite[&child]));
     let scope = BTreeSet::from([(storage, keys[0]), (storage, keys[1])]);
     for index in 0..2 {
         assert_eq!(
@@ -2720,7 +2736,7 @@ fn multi_resource_handoff_is_incremental_and_restoration_is_atomic() {
             .unwrap()
             .move_authority_from_storage(storage, keys[0], output.permission)
     );
-    assert!(!detached.predicate_representation_valid(&detached.predicates[&child]));
+    assert!(!detached.predicate_representation_valid(&detached.predicates.finite[&child]));
     let before = detached.clone();
     assert!(
         detached
@@ -2775,7 +2791,7 @@ fn multi_resource_handoff_is_incremental_and_restoration_is_atomic() {
     assert!(stored.restore_ended_predicate_lenders(&ended).is_err());
     assert_eq!(stored, original);
     let mut exported = stored.clone();
-    exported.predicates.remove(&child);
+    exported.predicates.finite.remove(&child);
     for index in 0..2 {
         let mut broken = exported.clone();
         broken
@@ -2799,9 +2815,9 @@ fn multi_resource_handoff_is_incremental_and_restoration_is_atomic() {
     assert!(stale.restore_ended_predicate_lenders(&ended).is_err());
     assert_eq!(stale, before);
     exported.restore_ended_predicate_lenders(&ended).unwrap();
-    assert_eq!(exported.predicates, sealed.predicates);
+    assert_eq!(exported.predicates.finite, sealed.predicates.finite);
     assert!(stored.finish_dropped_predicate(child));
-    assert_eq!(stored.predicates, sealed.predicates);
+    assert_eq!(stored.predicates.finite, sealed.predicates.finite);
 
     for order in [[0u32, 1u32], [1u32, 0u32]] {
         let mut returned = input.clone();
@@ -2837,7 +2853,7 @@ fn multi_resource_handoff_is_incremental_and_restoration_is_atomic() {
                 .restore_predicate_lender(PredicateHolder(0), loan)
                 .unwrap();
         }
-        assert_eq!(returned.predicates, sealed.predicates);
+        assert_eq!(returned.predicates.finite, sealed.predicates.finite);
         returned
             .check_predicate_boundary(&[PredicateHolder(0)])
             .unwrap();
@@ -2898,7 +2914,12 @@ fn checked_witnesses_are_saved_and_replayed_not_accepted_as_assumptions() {
     let definition = logical_definition();
     let evidence = transfer_predicate(&input, &definition, 7, &explicit_effect(6)).unwrap();
     check_predicate_evidence(&input, &evidence).unwrap();
-    let instance = evidence.output.predicates.get(&PredicateHolder(0)).unwrap();
+    let instance = evidence
+        .output
+        .predicates
+        .finite
+        .get(&PredicateHolder(0))
+        .unwrap();
     assert_eq!(instance.logical_witnesses.len(), 1);
     assert_eq!(instance.logic_scope.unwrap().instance, 0);
     assert_eq!(evidence.output.next_predicate_scope, 1);
@@ -2906,7 +2927,7 @@ fn checked_witnesses_are_saved_and_replayed_not_accepted_as_assumptions() {
     forged.effect = explicit_effect(8);
     assert!(check_predicate_evidence(&input, &forged).is_err());
     assert_eq!(input.next_predicate_scope, 0);
-    assert!(input.predicates.is_empty());
+    assert!(input.predicates.finite.is_empty());
     assert!(transfer_predicate(&input, &definition, 7, &explicit_effect(8)).is_err());
 }
 #[test]
@@ -2915,7 +2936,9 @@ fn equal_witness_values_do_not_reuse_refolded_instance_identity() {
     let first = transfer_predicate(&state(), &definition, 7, &explicit_effect(6))
         .unwrap()
         .output;
-    let first_scope = first.predicates[&PredicateHolder(0)].logic_scope.unwrap();
+    let first_scope = first.predicates.finite[&PredicateHolder(0)]
+        .logic_scope
+        .unwrap();
     let open = transfer_predicate(
         &first,
         &definition,
@@ -2928,7 +2951,7 @@ fn equal_witness_values_do_not_reuse_refolded_instance_identity() {
     .unwrap()
     .output;
     assert_eq!(
-        open.predicates[&PredicateHolder(0)]
+        open.predicates.finite[&PredicateHolder(0)]
             .logic_scope
             .unwrap()
             .opening,
@@ -2937,11 +2960,13 @@ fn equal_witness_values_do_not_reuse_refolded_instance_identity() {
     let next = transfer_predicate(&open, &definition, 7, &explicit_effect(6))
         .unwrap()
         .output;
-    let next_scope = next.predicates[&PredicateHolder(0)].logic_scope.unwrap();
+    let next_scope = next.predicates.finite[&PredicateHolder(0)]
+        .logic_scope
+        .unwrap();
     assert_ne!(first_scope.instance, next_scope.instance);
     assert_eq!(
-        first.predicates[&PredicateHolder(0)].logical_witnesses,
-        next.predicates[&PredicateHolder(0)].logical_witnesses
+        first.predicates.finite[&PredicateHolder(0)].logical_witnesses,
+        next.predicates.finite[&PredicateHolder(0)].logical_witnesses
     );
 }
 #[test]
@@ -2984,6 +3009,7 @@ fn exhausted_opening_scope_cannot_restore_consumed_permissions() {
         .output;
     input
         .predicates
+        .finite
         .get_mut(&PredicateHolder(0))
         .unwrap()
         .logic_scope
@@ -3066,7 +3092,7 @@ fn opened_input_is_consumed_by_refold_and_cannot_cross_instances() {
         assert!(transfer_predicate(&open, &definition, 7, &bad).is_err());
     }
     assert_eq!(
-        open.predicates[&PredicateHolder(0)].opening_action,
+        open.predicates.finite[&PredicateHolder(0)].opening_action,
         Some(20)
     );
 }
@@ -3107,7 +3133,7 @@ fn finish_retires_opened_witness_access_with_the_instance() {
     )
     .unwrap()
     .output;
-    assert!(!retired.predicates.contains_key(&PredicateHolder(0)));
+    assert!(!retired.predicates.contains(&PredicateHolder(0)));
     let mut replacement = state();
     replacement.next_predicate_scope = retired.next_predicate_scope;
     let mut effect = explicit_effect(6);
@@ -3164,8 +3190,8 @@ fn call_boundaries_freshen_hidden_symbols_without_losing_correlations() {
         callee: PredicateHolder(7),
     };
     let (frame, callee) = enter_predicate_call(&caller, &[mapping]).unwrap();
-    let before = &caller.predicates[&PredicateHolder(0)];
-    let inside = &callee.predicates[&PredicateHolder(7)];
+    let before = &caller.predicates.finite[&PredicateHolder(0)];
+    let inside = &callee.predicates.finite[&PredicateHolder(7)];
     assert_ne!(before.logic_scope, inside.logic_scope);
     assert_ne!(before.logical_witnesses[0], inside.logical_witnesses[0]);
     assert_eq!(inside.logical_witnesses[0], inside.logical_witnesses[1]);
@@ -3178,7 +3204,7 @@ fn call_boundaries_freshen_hidden_symbols_without_losing_correlations() {
         inside.resources[0].permission
     );
     let returned = frame.resume(&callee, &[mapping]).unwrap();
-    let after = &returned.predicates[&PredicateHolder(0)];
+    let after = &returned.predicates.finite[&PredicateHolder(0)];
     assert_ne!(after.logic_scope, inside.logic_scope);
     assert_ne!(after.logic_scope, before.logic_scope);
     assert_eq!(after.logical_witnesses[0], after.logical_witnesses[1]);
@@ -3193,7 +3219,7 @@ fn call_boundaries_freshen_hidden_symbols_without_losing_correlations() {
         Err(PredicateError::Budget)
     ));
     assert_eq!(
-        exhausted.predicates[&PredicateHolder(0)].logic_scope,
+        exhausted.predicates.finite[&PredicateHolder(0)].logic_scope,
         before.logic_scope
     );
 }
@@ -3288,8 +3314,8 @@ fn logical_argument_check_follows_the_actual_carrier_when_unfold_renames_holder(
     };
     let evidence = transfer_predicate(&sealed, &definition, 7, &effect).unwrap();
     check_predicate_evidence(&sealed, &evidence).unwrap();
-    assert!(!evidence.output.predicates.contains_key(&PredicateHolder(0)));
-    assert!(!evidence.output.predicates[&PredicateHolder(9)].is_folded());
+    assert!(!evidence.output.predicates.contains(&PredicateHolder(0)));
+    assert!(!evidence.output.predicates.finite[&PredicateHolder(9)].is_folded());
 }
 
 // This invariant cannot be represented by the legacy single-field bounds:
@@ -3419,8 +3445,8 @@ fn sealed_logic_is_rechecked_without_recomputing_default_witnesses() {
     ) && o.status()
         == crate::ObligationStatus::Unknown));
     assert_eq!(
-        changed.predicates[&PredicateHolder(0)].logical_witnesses,
-        sealed.predicates[&PredicateHolder(0)].logical_witnesses
+        changed.predicates.finite[&PredicateHolder(0)].logical_witnesses,
+        sealed.predicates.finite[&PredicateHolder(0)].logical_witnesses
     );
 }
 
@@ -3577,8 +3603,8 @@ fn cfg_edges_preserve_logical_snapshots_only_through_actual_value_aliases() {
         .check_predicate_arguments(&def, PredicateHolder(0), &arguments)
         .unwrap();
     assert_eq!(
-        renamed.predicates[&PredicateHolder(0)].logical_parameters,
-        sealed.predicates[&PredicateHolder(0)].logical_parameters
+        renamed.predicates.finite[&PredicateHolder(0)].logical_parameters,
+        sealed.predicates.finite[&PredicateHolder(0)].logical_parameters
     );
     renamed = project(&renamed, 100, 101);
     arguments.inputs[0].1 = WitnessInput::Scalar(VirValueId::new(101));
@@ -3596,8 +3622,8 @@ fn cfg_edges_preserve_logical_snapshots_only_through_actual_value_aliases() {
             .is_err()
     );
     assert_eq!(
-        reused.predicates[&PredicateHolder(0)].logical_parameters,
-        sealed.predicates[&PredicateHolder(0)].logical_parameters
+        reused.predicates.finite[&PredicateHolder(0)].logical_parameters,
+        sealed.predicates.finite[&PredicateHolder(0)].logical_parameters
     );
 
     // Dropping an alias cannot regain it on a later edge by reusing its name.
@@ -3878,8 +3904,8 @@ fn local_refold_rebinds_opened_historical_values_without_recapturing_memory() {
         let evidence = transfer_predicate(&opened, &def, 7, &refold).unwrap();
         check_predicate_evidence(&opened, &evidence).unwrap();
         assert_ne!(
-            evidence.output.predicates[&PredicateHolder(0)].logic_scope,
-            folded.predicates[&PredicateHolder(0)].logic_scope
+            evidence.output.predicates.finite[&PredicateHolder(0)].logic_scope,
+            folded.predicates.finite[&PredicateHolder(0)].logic_scope
         );
         assert_eq!(
             evidence.output.closed_predicate_checks(),
@@ -3977,7 +4003,7 @@ fn logical_precondition_export_checks_parameters_before_exposing_permissions() {
     sealed
         .predicate_storage_interface_with_arguments(&def, &[binding(0)], &[None], None, &args(7))
         .unwrap();
-    assert!(sealed.predicates.is_empty());
+    assert!(sealed.predicates.finite.is_empty());
     sealed
         .predicate_storage_interface_with_arguments(
             &def,
@@ -4078,7 +4104,7 @@ fn postcondition_snapshots_ignore_reused_ssa_numbers_and_leave_no_scratch_values
         &[original],
         &metadata,
         |candidate, _, _| {
-            candidate.predicates.clear();
+            candidate.predicates.finite.clear();
             Err(PredicateError::InvalidBinding)
         },
     );
@@ -4153,8 +4179,8 @@ fn boolean_snapshots_follow_cfg_aliases_and_remain_foreign_after_calls() {
         .check_predicate_arguments(&def, PredicateHolder(0), &arguments)
         .unwrap();
     assert_eq!(
-        renamed.predicates[&PredicateHolder(0)].logical_parameters,
-        sealed.predicates[&PredicateHolder(0)].logical_parameters
+        renamed.predicates.finite[&PredicateHolder(0)].logical_parameters,
+        sealed.predicates.finite[&PredicateHolder(0)].logical_parameters
     );
     renamed = project(&renamed, 100, 101);
     arguments.inputs[0].1 = WitnessInput::Scalar(VirValueId::new(101));
@@ -4172,8 +4198,8 @@ fn boolean_snapshots_follow_cfg_aliases_and_remain_foreign_after_calls() {
             .is_err()
     );
     assert_eq!(
-        reused.predicates[&PredicateHolder(0)].logical_parameters,
-        sealed.predicates[&PredicateHolder(0)].logical_parameters
+        reused.predicates.finite[&PredicateHolder(0)].logical_parameters,
+        sealed.predicates.finite[&PredicateHolder(0)].logical_parameters
     );
 
     // Dropping an alias cannot regain it on a later edge by reusing its name.
@@ -4287,7 +4313,7 @@ fn boolean_postcondition_snapshots_keep_entry_identity_and_clean_up() {
         &[original],
         &metadata,
         |candidate, _, _| {
-            candidate.predicates.clear();
+            candidate.predicates.finite.clear();
             Err(PredicateError::InvalidBinding)
         },
     );
@@ -4357,7 +4383,7 @@ fn boolean_postcondition_snapshots_keep_entry_identity_and_clean_up() {
     for expected in [false, true] {
         let mut narrowed = closed.clone();
         assert!(narrowed.narrow_bool_value(original, expected));
-        let frozen = narrowed.predicates[&PredicateHolder(0)]
+        let frozen = narrowed.predicates.finite[&PredicateHolder(0)]
             .logical_parameters
             .clone();
         narrowed
@@ -4378,7 +4404,7 @@ fn boolean_postcondition_snapshots_keep_entry_identity_and_clean_up() {
             .unwrap();
         assert_eq!(narrowed, before);
         assert_eq!(
-            narrowed.predicates[&PredicateHolder(0)].logical_parameters,
+            narrowed.predicates.finite[&PredicateHolder(0)].logical_parameters,
             frozen
         );
         assert!(!narrowed.narrow_bool_value(original, !expected));
@@ -4633,7 +4659,7 @@ fn boolean_memory_coordinates_require_actual_same_source_writes() {
     .unwrap();
     path.set_bool_origin(loaded, origin);
     assert!(path.narrow_bool_value(loaded, true));
-    let snapshots = path.predicates[&PredicateHolder(0)]
+    let snapshots = path.predicates.finite[&PredicateHolder(0)]
         .logical_witnesses
         .clone();
     // A concrete write is equal to the old snapshot only on the path where
@@ -4650,7 +4676,7 @@ fn boolean_memory_coordinates_require_actual_same_source_writes() {
         vec![(PredicateHolder(0), true)]
     );
     assert_eq!(
-        path.predicates[&PredicateHolder(0)].logical_witnesses,
+        path.predicates.finite[&PredicateHolder(0)].logical_witnesses,
         snapshots
     );
     *path.value_mut(loaded).unwrap() = AbstractValue::Bool(crate::verifier::AbstractBool::True);
@@ -4686,7 +4712,7 @@ fn interface_import_cannot_rechoose_pure_existential_defaults() {
             false,
         )
         .unwrap();
-    let first = input.predicates[&PredicateHolder(0)].logical_witnesses[0].clone();
+    let first = input.predicates.finite[&PredicateHolder(0)].logical_witnesses[0].clone();
     let LogicValue::Word(word) = &first.value else {
         panic!("typed hidden word");
     };
@@ -4710,7 +4736,7 @@ fn interface_import_cannot_rechoose_pure_existential_defaults() {
         .unwrap();
     assert_ne!(
         first,
-        input.predicates[&PredicateHolder(1)].logical_witnesses[0]
+        input.predicates.finite[&PredicateHolder(1)].logical_witnesses[0]
     );
     let mut missing = state();
     let Some(AbstractValue::Permission(permission)) = missing.value_mut(binding(0).permission)
@@ -5117,8 +5143,8 @@ fn logical_cfg_aliases_fan_out_intersect_and_never_reappear() {
         assert!(matches(&fanout, 100));
         assert!(matches(&fanout, 101));
         assert_eq!(
-            fanout.predicates[&PredicateHolder(0)].logical_parameters,
-            sealed.predicates[&PredicateHolder(0)].logical_parameters
+            fanout.predicates.finite[&PredicateHolder(0)].logical_parameters,
+            sealed.predicates.finite[&PredicateHolder(0)].logical_parameters
         );
         // Even if edge admission rejects duplicate targets, the projection
         // primitive itself must never choose one input's identity arbitrarily.
@@ -5152,8 +5178,8 @@ fn logical_cfg_aliases_fan_out_intersect_and_never_reappear() {
         assert!(matches(&joined, 100));
         assert!(!matches(&joined, 101));
         assert_eq!(
-            joined.predicates[&PredicateHolder(0)].resources,
-            fanout.predicates[&PredicateHolder(0)].resources
+            joined.predicates.finite[&PredicateHolder(0)].resources,
+            fanout.predicates.finite[&PredicateHolder(0)].resources
         );
         assert!(joined.covers_cfg_case(&fanout));
         assert!(!fanout.covers_cfg_case(&joined));
@@ -5166,6 +5192,7 @@ fn logical_cfg_aliases_fan_out_intersect_and_never_reappear() {
         let mut renamed = joined.clone();
         renamed
             .predicates
+            .finite
             .get_mut(&PredicateHolder(0))
             .unwrap()
             .logic_scope
@@ -5181,6 +5208,7 @@ fn logical_cfg_aliases_fan_out_intersect_and_never_reappear() {
             let mut incompatible = joined.clone();
             let instance = incompatible
                 .predicates
+                .finite
                 .get_mut(&PredicateHolder(0))
                 .unwrap();
             match change {
@@ -5203,14 +5231,14 @@ fn logical_cfg_aliases_fan_out_intersect_and_never_reappear() {
             .collect::<Vec<_>>();
         let overflow = project(&sealed, &pairs);
         assert!(
-            overflow.predicates[&PredicateHolder(0)]
+            overflow.predicates.finite[&PredicateHolder(0)]
                 .logical_local_aliases
                 .is_empty()
         );
         assert!(!matches(&overflow, 1000));
         assert_eq!(
-            overflow.predicates[&PredicateHolder(0)].resources,
-            fanout.predicates[&PredicateHolder(0)].resources
+            overflow.predicates.finite[&PredicateHolder(0)].resources,
+            fanout.predicates.finite[&PredicateHolder(0)].resources
         );
     }
 }
@@ -5253,7 +5281,7 @@ fn word_replacement_retires_snapshot_identity_but_narrowing_preserves_it() {
         let mut actual = witnesses.clone();
         actual.values.clear();
         let sealed = transfer_predicate(&input, &def, 7, &effect).unwrap().output;
-        let saved = sealed.predicates[&PredicateHolder(0)]
+        let saved = sealed.predicates.finite[&PredicateHolder(0)]
             .logical_parameters
             .clone();
         let mut narrowed = sealed.clone();
@@ -5264,7 +5292,7 @@ fn word_replacement_retires_snapshot_identity_but_narrowing_preserves_it() {
             .check_predicate_arguments(&def, PredicateHolder(0), &actual)
             .unwrap();
         assert_eq!(
-            narrowed.predicates[&PredicateHolder(0)].logical_parameters,
+            narrowed.predicates.finite[&PredicateHolder(0)].logical_parameters,
             saved
         );
         let mut changed = sealed.clone();
@@ -5277,12 +5305,12 @@ fn word_replacement_retires_snapshot_identity_but_narrowing_preserves_it() {
                 .is_err()
         );
         assert_eq!(
-            changed.predicates[&PredicateHolder(0)].logical_parameters,
+            changed.predicates.finite[&PredicateHolder(0)].logical_parameters,
             saved
         );
         assert_eq!(
-            changed.predicates[&PredicateHolder(0)].resources,
-            sealed.predicates[&PredicateHolder(0)].resources
+            changed.predicates.finite[&PredicateHolder(0)].resources,
+            sealed.predicates.finite[&PredicateHolder(0)].resources
         );
         if historical {
             let target = VirValueId::new(100);
@@ -5465,7 +5493,7 @@ fn comparison_witnesses_rebind_locally_and_freshen_across_internal_calls() {
     };
     let evidence = transfer_predicate(&open, &def, 7, &refold).unwrap();
     check_predicate_evidence(&open, &evidence).unwrap();
-    let local = &evidence.output.predicates[&PredicateHolder(0)];
+    let local = &evidence.output.predicates.finite[&PredicateHolder(0)];
     let LogicValue::BoolComparison { left, right, .. } = &local.logical_witnesses[0].value else {
         panic!("comparison witness");
     };
@@ -5480,7 +5508,7 @@ fn comparison_witnesses_rebind_locally_and_freshen_across_internal_calls() {
         callee: PredicateHolder(8),
     };
     let (frame, callee) = enter_predicate_call(&evidence.output, &[binding]).unwrap();
-    let foreign = &callee.predicates[&PredicateHolder(8)].logical_witnesses[0].value;
+    let foreign = &callee.predicates.finite[&PredicateHolder(8)].logical_witnesses[0].value;
     let LogicValue::BoolComparison { left, right, .. } = foreign else {
         panic!("comparison witness");
     };
@@ -5493,7 +5521,7 @@ fn comparison_witnesses_rebind_locally_and_freshen_across_internal_calls() {
     assert_eq!(foreign.bool_equal(&local.logical_witnesses[0].value), None);
     let returned = frame.resume(&callee, &[binding]).unwrap();
     assert_eq!(
-        returned.predicates[&PredicateHolder(0)].logical_witnesses[0]
+        returned.predicates.finite[&PredicateHolder(0)].logical_witnesses[0]
             .value
             .bool_equal(&local.logical_witnesses[0].value),
         None
@@ -5569,7 +5597,7 @@ fn comparison_parameters_use_consistent_local_path_bounds_without_mutating_snaps
             .check_predicate_arguments(&def, PredicateHolder(0), &constant(true))
             .is_err()
     );
-    let saved = sealed.predicates[&PredicateHolder(0)]
+    let saved = sealed.predicates.finite[&PredicateHolder(0)]
         .logical_parameters
         .clone();
     for (a, b, expected) in [(1, 2, true), (7, 2, false)] {
@@ -5583,7 +5611,7 @@ fn comparison_parameters_use_consistent_local_path_bounds_without_mutating_snaps
                 .is_err()
         );
         assert_eq!(
-            path.predicates[&PredicateHolder(0)].logical_parameters,
+            path.predicates.finite[&PredicateHolder(0)].logical_parameters,
             saved
         );
         let mut lost = path.clone();
@@ -5652,7 +5680,7 @@ fn comparison_parameters_use_consistent_local_path_bounds_without_mutating_snaps
             )
             .unwrap()
             .output;
-            let saved = path.predicates[&PredicateHolder(0)]
+            let saved = path.predicates.finite[&PredicateHolder(0)]
                 .logical_parameters
                 .clone();
             path.learn_relations(
@@ -5672,7 +5700,7 @@ fn comparison_parameters_use_consistent_local_path_bounds_without_mutating_snaps
                 );
             }
             assert_eq!(
-                path.predicates[&PredicateHolder(0)].logical_parameters,
+                path.predicates.finite[&PredicateHolder(0)].logical_parameters,
                 saved
             );
             // Replacement loses both relational facts and the snapshot alias.
@@ -5794,16 +5822,17 @@ fn abstract_packages_keep_constraint_facts_scoped_through_open_refold_and_calls(
         vec![(PredicateHolder(0), true)]
     );
     assert_ne!(
-        sealed.predicates[&PredicateHolder(0)].logical_witnesses,
-        returned.predicates[&PredicateHolder(0)].logical_witnesses
+        sealed.predicates.finite[&PredicateHolder(0)].logical_witnesses,
+        returned.predicates.finite[&PredicateHolder(0)].logical_witnesses
     );
     // Copying a witness from another invocation cannot reuse this package's fact.
     let mut foreign = returned.clone();
     foreign
         .predicates
+        .finite
         .get_mut(&PredicateHolder(0))
         .unwrap()
-        .logical_witnesses = sealed.predicates[&PredicateHolder(0)]
+        .logical_witnesses = sealed.predicates.finite[&PredicateHolder(0)]
         .logical_witnesses
         .clone();
     assert_eq!(
@@ -6094,7 +6123,7 @@ fn borrowed_packages_preserve_hidden_choices_and_return_updated_logical_paramete
             false,
         )
         .unwrap();
-    let saved = state.predicates[&PredicateHolder(0)]
+    let saved = state.predicates.finite[&PredicateHolder(0)]
         .logical_witnesses
         .clone();
     let loan = crate::VirLoanId::new(9);
@@ -6160,10 +6189,11 @@ fn borrowed_packages_preserve_hidden_choices_and_return_updated_logical_paramete
         .unwrap();
     let child = *state
         .predicates
+        .finite
         .keys()
         .find(|holder| **holder != PredicateHolder(0))
         .unwrap();
-    assert_ne!(state.predicates[&child].logical_witnesses, saved);
+    assert_ne!(state.predicates.finite[&child].logical_witnesses, saved);
     state
         .check_predicate_arguments(&def, child, &actual(4))
         .unwrap();
@@ -6695,6 +6725,7 @@ fn opened_spec_observations_preserve_hidden_bounds_and_expire_with_the_opening()
     let mut foreign = opened.clone();
     let value = &mut foreign
         .predicates
+        .finite
         .get_mut(&PredicateHolder(0))
         .unwrap()
         .logical_witnesses[0];
@@ -6723,6 +6754,7 @@ fn opened_spec_observations_preserve_hidden_bounds_and_expire_with_the_opening()
     );
     assert!(head.loop_resources_match(&opened, &[]));
     head.predicates
+        .finite
         .get_mut(&PredicateHolder(0))
         .unwrap()
         .opening_action = Some(42);
@@ -7286,7 +7318,7 @@ fn refold_retains_local_aliases_not_repeated_in_explicit_inputs() {
         let mut current = transfer_predicate(&input, &def, 7, &effect(witnesses))
             .unwrap()
             .output;
-        let saved = current.predicates[&PredicateHolder(0)]
+        let saved = current.predicates.finite[&PredicateHolder(0)]
             .logical_local_aliases
             .clone();
         for action in [10, 11, 12] {
@@ -7323,7 +7355,7 @@ fn refold_retains_local_aliases_not_repeated_in_explicit_inputs() {
                 .unwrap()
                 .output;
             assert_eq!(
-                current.predicates[&PredicateHolder(0)].logical_local_aliases,
+                current.predicates.finite[&PredicateHolder(0)].logical_local_aliases,
                 saved
             );
             current
@@ -7335,7 +7367,11 @@ fn refold_retains_local_aliases_not_repeated_in_explicit_inputs() {
         // scope consistently. Foreign calls instead retire all local aliases.
         let mut renamed = current.clone();
         logic::freshen_local_instance(
-            renamed.predicates.get_mut(&PredicateHolder(0)).unwrap(),
+            renamed
+                .predicates
+                .finite
+                .get_mut(&PredicateHolder(0))
+                .unwrap(),
             &mut renamed.next_predicate_scope,
         )
         .unwrap();
@@ -7343,12 +7379,12 @@ fn refold_retains_local_aliases_not_repeated_in_explicit_inputs() {
             .check_predicate_arguments(&def, PredicateHolder(0), &actuals)
             .unwrap();
         assert_ne!(
-            renamed.predicates[&PredicateHolder(0)].logical_local_aliases,
+            renamed.predicates.finite[&PredicateHolder(0)].logical_local_aliases,
             saved
         );
         assert_eq!(
-            renamed.predicates[&PredicateHolder(0)].resources,
-            current.predicates[&PredicateHolder(0)].resources
+            renamed.predicates.finite[&PredicateHolder(0)].resources,
+            current.predicates.finite[&PredicateHolder(0)].resources
         );
         let mapping = PredicateCallBinding {
             caller: PredicateHolder(0),
@@ -7356,7 +7392,7 @@ fn refold_retains_local_aliases_not_repeated_in_explicit_inputs() {
         };
         let (frame, callee) = enter_predicate_call(&current, &[mapping]).unwrap();
         assert!(
-            callee.predicates[&PredicateHolder(7)]
+            callee.predicates.finite[&PredicateHolder(7)]
                 .logical_local_aliases
                 .is_empty()
         );
@@ -7374,8 +7410,8 @@ fn refold_retains_local_aliases_not_repeated_in_explicit_inputs() {
                 .is_err()
         );
         assert_eq!(
-            replaced.predicates[&PredicateHolder(0)].logical_parameters,
-            current.predicates[&PredicateHolder(0)].logical_parameters
+            replaced.predicates.finite[&PredicateHolder(0)].logical_parameters,
+            current.predicates.finite[&PredicateHolder(0)].logical_parameters
         );
     }
 }
@@ -7472,7 +7508,7 @@ fn hidden_prefix_contracts_keep_logical_evidence_without_inventing_ssa_or_upper_
 /// Exercise real storage/loan identity across two separate destruction steps.
 fn check_split_group_cleanup(input: &ResourceState, holder: PredicateHolder) {
     let mut state = input.clone();
-    let resources = state.predicates[&holder].resources.clone();
+    let resources = state.predicates.finite[&holder].resources.clone();
     assert_eq!(resources.len(), 2);
     let (old_storage, old_key) = resources[1].storage.unwrap();
     let new_storage = AbstractAllocationId::new(5000);
@@ -7503,7 +7539,7 @@ fn check_split_group_cleanup(input: &ResourceState, holder: PredicateHolder) {
             new_key
         ));
     }
-    let resources = state.predicates[&holder].resources.clone();
+    let resources = state.predicates.finite[&holder].resources.clone();
     for (index, r) in resources.iter().enumerate() {
         let (storage, key) = r.storage.unwrap();
         let MovePathState::Available(payload) =
@@ -7539,15 +7575,15 @@ fn check_split_group_cleanup(input: &ResourceState, holder: PredicateHolder) {
             .unwrap();
         assert!(state.advance_dropped_predicate(holder));
         if index == 0 {
-            let pending = &state.predicates[&holder];
+            let pending = &state.predicates.finite[&holder];
             assert!(pending.dropping && !pending.folded);
             assert!(state.predicate_cleanup_valid(pending));
             assert!(!state.predicate_representation_valid(pending));
             assert!(pending.logical_facts.is_empty() && pending.logic_scope.is_none());
             assert!(state.check_predicate_boundary(&[holder]).is_err());
-            for (parent, before) in &input.predicates {
+            for (parent, before) in &input.predicates.finite {
                 if *parent != holder {
-                    assert_eq!(&state.predicates[parent], before);
+                    assert_eq!(&state.predicates.finite[parent], before);
                 }
             }
             assert!(state.join(input).is_err());
@@ -7577,11 +7613,11 @@ fn check_split_group_cleanup(input: &ResourceState, holder: PredicateHolder) {
             );
         }
     }
-    assert!(!state.predicates.contains_key(&holder));
-    for (parent, before) in &input.predicates {
+    assert!(!state.predicates.contains(&holder));
+    for (parent, before) in &input.predicates.finite {
         if *parent != holder && !before.borrowed_by.is_empty() {
-            assert!(state.predicates[parent].borrowed_by.is_empty());
-            assert!(state.predicate_representation_valid(&state.predicates[parent]));
+            assert!(state.predicates.finite[parent].borrowed_by.is_empty());
+            assert!(state.predicate_representation_valid(&state.predicates.finite[parent]));
         }
     }
 }

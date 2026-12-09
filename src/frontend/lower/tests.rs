@@ -1,5 +1,7 @@
 use super::FrontendFailure;
 mod contract_snapshots;
+mod inductive;
+mod inductive_interface;
 mod loop_schema;
 mod spec_arithmetic;
 mod spec_assertions;

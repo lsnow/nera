@@ -235,6 +235,7 @@ impl Projector {
             | VirInstruction::PermissionJoin { .. }
             | VirInstruction::PermissionMove { .. }
             | VirInstruction::LoanBegin { .. }
+            | VirInstruction::LoanBeginChecked { .. }
             | VirInstruction::LoanAliasShared { .. }
             | VirInstruction::LoanReborrow { .. }
             | VirInstruction::LoanEnd { .. }

@@ -430,6 +430,14 @@ struct Binding {
 }
 
 struct ScopeFrame {
+    inductive_ghost_bindings: BTreeMap<
+        String,
+        (
+            crate::predicate_logic::LogicType<HirTypeId>,
+            crate::InductiveOpenedInput,
+        ),
+    >,
+    inductive_bindings: predicate::inductive_source::Bindings,
     id: HirScopeId,
     bindings: BTreeMap<String, Binding>,
     ghost_bindings: BTreeMap<
@@ -634,6 +642,28 @@ impl Elaborator {
         self.graph.declared_key(self.current_module, name)
     }
     fn elaborate(&mut self, files: &[&AstFile]) -> Result<HirProgram, FrontendFailure> {
+        let program = self.elaborate_candidate(files)?;
+        if let Some(predicate) = program.predicates().iter().find(|p| {
+            matches!(p.representation, Some(crate::PredicateBody::Inductive(_)))
+                && !program
+                    .specs()
+                    .predicate_actions
+                    .iter()
+                    .any(|a| a.predicate == p.id)
+        }) {
+            let mut failure = FrontendFailure::unsupported(
+                predicate.span,
+                "inductive predicate definitions require recursive resource validation; unused definitions remain outside the local action profile",
+            );
+            failure.source = Some(crate::VirSourceId::new(predicate.module.get()));
+            return Err(failure);
+        }
+        Ok(program)
+    }
+
+    // Internal typed candidate, used by the production path above. Structural
+    // HIR validity is independent of source admission and executable VIR.
+    fn elaborate_candidate(&mut self, files: &[&AstFile]) -> Result<HirProgram, FrontendFailure> {
         let mut declared = Vec::new();
         for (module, ast) in files.iter().enumerate() {
             self.current_module = module;
@@ -1801,6 +1831,8 @@ impl Elaborator {
         clauses: &[super::AstFunctionClause],
     ) -> Result<(HirBlock, Vec<HirLocalId>), FrontendFailure> {
         self.scopes.push(ScopeFrame {
+            inductive_ghost_bindings: Default::default(),
+            inductive_bindings: Default::default(),
             id: ROOT_SCOPE,
             bindings: BTreeMap::new(),
             ghost_bindings: BTreeMap::new(),
@@ -1868,6 +1900,7 @@ impl Elaborator {
             }
         }
         self.elaborate_function_clauses(clauses)?;
+        self.seed_inductive_parameters()?;
         let result = self.elaborate_statements(&block.statements);
         let frame = self.scopes.pop().expect("root scope was pushed");
         let statements = result?;
@@ -1887,6 +1920,16 @@ impl Elaborator {
         block: &AstBlock,
         fixed_scope: Option<HirScopeId>,
     ) -> Result<HirBlock, FrontendFailure> {
+        self.elaborate_block_with_inductive(block, fixed_scope, Default::default())
+            .map(|(block, _)| block)
+    }
+
+    fn elaborate_block_with_inductive(
+        &mut self,
+        block: &AstBlock,
+        fixed_scope: Option<HirScopeId>,
+        candidates: predicate::inductive_source::Bindings,
+    ) -> Result<(HirBlock, predicate::inductive_source::Bindings), FrontendFailure> {
         let scope = match fixed_scope {
             Some(scope) => scope,
             None => {
@@ -1898,6 +1941,8 @@ impl Elaborator {
             }
         };
         self.scopes.push(ScopeFrame {
+            inductive_ghost_bindings: Default::default(),
+            inductive_bindings: candidates,
             id: scope,
             bindings: BTreeMap::new(),
             ghost_bindings: BTreeMap::new(),
@@ -1913,12 +1958,15 @@ impl Elaborator {
                 "lexical scope stack is inconsistent",
             ));
         }
-        Ok(HirBlock {
-            scope,
-            locals: frame.locals,
-            statements,
-            span: block.span,
-        })
+        Ok((
+            HirBlock {
+                scope,
+                locals: frame.locals,
+                statements,
+                span: block.span,
+            },
+            frame.inductive_bindings,
+        ))
     }
 
     /// Keep recursive block traversal out of iterator adapter/Result collection
@@ -1938,6 +1986,32 @@ impl Elaborator {
         &mut self,
         statement: &AstStatement,
     ) -> Result<HirStatement, FrontendFailure> {
+        // Source package selection follows straight-line regions and sealed if branches.
+        // Reassigning an Own local retains only its candidate holder: lowering
+        // reads the new SSA carrier, and resources must check the same package.
+        // Rebinding a package parameter or unsupported control flow ends this region.
+        // Unrelated counter updates retain closed opaque requests. Branches and
+        // loop bodies must return the same candidates; resources recheck them.
+        let rebinds_local = matches!(&statement.kind,
+        AstStatementKind::Assign { destination, .. } if destination.projections.is_empty()
+            && !self.lookup(&destination.base, destination.span).is_ok_and(|binding| {
+                matches!(self.types[binding.value.ty.index()].kind, HirTypeKind::Own { .. })
+                    || self.scopes.last().unwrap().inductive_bindings.retains_after_rebinding(binding.local)
+            }));
+        if (rebinds_local
+            || matches!(
+                statement.kind,
+                AstStatementKind::Block { .. }
+                    | AstStatementKind::For { .. }
+                    | AstStatementKind::Match { .. }
+                    | AstStatementKind::Return { .. }
+                    | AstStatementKind::Break
+                    | AstStatementKind::Continue
+            ))
+            && let Some(scope) = self.scopes.last_mut()
+        {
+            scope.inductive_bindings = Default::default();
+        }
         // Lexical nesting must not reserve the temporaries for every other
         // statement kind at each level (notably match/return/let elaboration).
         if let AstStatementKind::Block { block } = &statement.kind {
@@ -2036,6 +2110,10 @@ impl Elaborator {
                         "a binding cannot be defined twice in the same lexical scope",
                     ));
                 }
+                let candidates = self
+                    .scopes
+                    .last_mut()
+                    .map(|scope| std::mem::take(&mut scope.inductive_bindings));
                 let (value, semantic_value) = self.elaborate_expression(value)?;
                 if let Some(annotation) = annotation {
                     let annotation_matches = match annotation {
@@ -2121,12 +2199,27 @@ impl Elaborator {
                 if let Some(regions) = regions {
                     self.local_reference_regions.insert(local, regions);
                 }
+                if let Some(candidates) = candidates {
+                    self.restore_inductive_binding(Some(local), &value, candidates);
+                }
                 HirStatementKind::Let { local, value }
             }
             AstStatementKind::Assign { destination, value } => {
                 let (destination, destination_value) =
                     self.elaborate_place(destination, true, false)?;
+                let candidates = self
+                    .scopes
+                    .last_mut()
+                    .map(|scope| std::mem::take(&mut scope.inductive_bindings));
                 let (value, semantic) = self.elaborate_expression(value)?;
+                if let Some(candidates) = candidates {
+                    let HirPlaceBase::Local(local) = destination.base;
+                    self.restore_inductive_binding(
+                        destination.projections.is_empty().then_some(local),
+                        &value,
+                        candidates,
+                    );
+                }
                 // Owner assignment moves the RHS capability and retires any
                 // still-present destination through ordinary cleanup effects.
                 let owning_destination = matches!(
@@ -2310,13 +2403,27 @@ impl Elaborator {
                         "`if` condition must have type `bool`",
                     ));
                 }
+                let incoming = self
+                    .scopes
+                    .last()
+                    .unwrap()
+                    .inductive_bindings
+                    .branch_input();
+                let (then_block, then_candidates) =
+                    self.elaborate_block_with_inductive(then_block, None, incoming.clone())?;
+                let (else_block, else_candidates) = if let Some(block) = else_block {
+                    let (block, candidates) =
+                        self.elaborate_block_with_inductive(block, None, incoming.clone())?;
+                    (Some(block), candidates)
+                } else {
+                    (None, incoming.clone())
+                };
+                self.scopes.last_mut().unwrap().inductive_bindings =
+                    incoming.merge_branches(&then_candidates, &else_candidates);
                 HirStatementKind::If {
                     condition,
-                    then_block: self.elaborate_block(then_block, None)?,
-                    else_block: else_block
-                        .as_ref()
-                        .map(|block| self.elaborate_block(block, None))
-                        .transpose()?,
+                    then_block,
+                    else_block,
                 }
             }
             AstStatementKind::While {
@@ -2337,17 +2444,21 @@ impl Elaborator {
                 }
                 self.active_loops.push(loop_id);
                 self.elaborate_loop_invariants(loop_id, invariants)?;
-                let body = self.elaborate_block(body, None);
+                let incoming = self.scopes.last().unwrap().inductive_bindings.loop_input();
+                let body = self.elaborate_block_with_inductive(body, None, incoming.clone());
                 if self.active_loops.pop() != Some(loop_id) {
                     return Err(FrontendFailure::elaboration(
                         statement.span,
                         "loop target stack is inconsistent",
                     ));
                 }
+                let (body, outgoing) = body?;
+                self.scopes.last_mut().unwrap().inductive_bindings =
+                    incoming.merge_branches(&incoming, &outgoing);
                 HirStatementKind::While {
                     loop_id,
                     condition,
-                    body: body?,
+                    body,
                 }
             }
             AstStatementKind::For {
@@ -2455,6 +2566,8 @@ impl Elaborator {
                         FrontendFailure::elaboration(arm.span, "too many lexical scopes")
                     })?;
                     self.scopes.push(ScopeFrame {
+                        inductive_ghost_bindings: Default::default(),
+                        inductive_bindings: Default::default(),
                         id: scope,
                         bindings: BTreeMap::new(),
                         ghost_bindings: BTreeMap::new(),
@@ -2577,6 +2690,8 @@ impl Elaborator {
             .checked_add(1)
             .ok_or_else(|| FrontendFailure::elaboration(block.span, "too many lexical scopes"))?;
         self.scopes.push(ScopeFrame {
+            inductive_ghost_bindings: Default::default(),
+            inductive_bindings: Default::default(),
             id: scope,
             bindings: BTreeMap::new(),
             ghost_bindings: BTreeMap::new(),
@@ -3504,6 +3619,12 @@ impl Elaborator {
         arguments: &[AstExpression],
         source_span: ByteSpan,
     ) -> Result<(HirExpression, SemanticValue), FrontendFailure> {
+        // Calls invalidate selection by default. Binding a direct owner result
+        // may restore requests with the original holder and a new carrier local;
+        // no candidate package is imported from an ensures declaration.
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.inductive_bindings = Default::default();
+        }
         if callee == "ptr_byte_distance" && !self.function_names.contains_key(&self.key(callee)) {
             if self
                 .scopes
@@ -4033,10 +4154,15 @@ impl Elaborator {
                     "borrowing a reference binding itself is distinct from reborrowing its dereference and remains unsupported",
                 ));
             }
-            Some(HirTypeKind::RawPointer { .. }) => {
+            Some(HirTypeKind::RawPointer { .. })
+                if !matches!(
+                    place.projections.as_slice(),
+                    [AstPlaceProjection::Dereference { .. }]
+                ) =>
+            {
                 return Err(FrontendFailure::unsupported(
                     source_span,
-                    "recovering a safe reference from a raw pointer remains gated to the explicit system/trusted boundary in stages 10.1/10.3",
+                    "checked raw borrowing currently requires a whole named-pointer dereference",
                 ));
             }
             _ => None,
@@ -4775,11 +4901,9 @@ impl Elaborator {
         value: SemanticValue,
         declaration_span: ByteSpan,
     ) -> Result<HirLocalId, FrontendFailure> {
-        if self
-            .scopes
-            .iter()
-            .any(|s| s.ghost_bindings.contains_key(name))
-        {
+        if self.scopes.iter().any(|s| {
+            s.ghost_bindings.contains_key(name) || s.inductive_ghost_bindings.contains_key(name)
+        }) {
             return Err(FrontendFailure::elaboration(
                 declaration_span,
                 "runtime binding cannot shadow an opened predicate name",

@@ -23,6 +23,7 @@ pub(super) fn lower(
         LogicType::U64 => LogicType::U64,
         LogicType::Usize => LogicType::Usize,
         LogicType::Bool => LogicType::Bool,
+        LogicType::Address(pointee) => LogicType::Address(memory.access(pointee, span)?),
         _ => return Err(invalid_hir(span)),
     };
     let input = match input {
@@ -61,10 +62,7 @@ pub(super) fn lower(
                 .get(local.get() as usize)
                 .ok_or_else(|| invalid_hir(span))?
                 .parameter_slots();
-            let [slot] = slots else {
-                return Err(invalid_hir(span));
-            };
-            WitnessInput::Scalar(*slot)
+            WitnessInput::Scalar(direct_slot(slots, ty, span)?)
         }
         WitnessInput::Result(index) if ensures && index.get() == 0 => {
             let slots = abi
@@ -72,14 +70,26 @@ pub(super) fn lower(
                 .first()
                 .ok_or_else(|| invalid_hir(span))?
                 .result_slots();
-            let [slot] = slots else {
-                return Err(invalid_hir(span));
-            };
-            WitnessInput::Result(*slot)
+            WitnessInput::Result(direct_slot(slots, ty, span)?)
         }
         _ => return Err(invalid_hir(span)),
     };
     Ok((ty, input))
+}
+
+// HIR validation restricts address inputs to direct raw pointers and the owned
+// root. An owner has pointer + permission slots; only the pointer is logical.
+// VIR independently checks both nominal pointee and the paired owner binding.
+fn direct_slot(
+    slots: &[u32],
+    ty: LogicType<VirMemoryAccess>,
+    span: ByteSpan,
+) -> Result<u32, FrontendFailure> {
+    match slots {
+        [slot] => Ok(*slot),
+        [pointer, _permission] if matches!(ty, LogicType::Address(_)) => Ok(*pointer),
+        _ => Err(invalid_hir(span)),
+    }
 }
 
 /// A direct aggregate's scalar leaf is an immutable by-value parameter, so

@@ -1,4 +1,4 @@
-vir-unit-v54
+vir-unit-v64
 memory {
 target little pointer 8/8 usize 8/8
 type type0 = bool layout layout0 capabilities copy/trivial-drop/resource-free/sized
@@ -101,8 +101,8 @@ fn fn0 "main" () -> (u64) contract contract0 entry bb0 @0..562 {
   bb9(%111: ptr<type5/layout5>, %112: permission, %113: ptr<type1/layout1>, %114: u64, %115: permission, %116: ptr<type1/layout1>, %117: ptr<type1/layout1>, %118: ptr<type5/layout5>, %119: permission, %120: bool) @416..546:
     jump bb10(%111, %112, %113, %114, %115, %118, %119) @416..546
   bb10(%121: ptr<type5/layout5>, %122: permission, %123: ptr<type1/layout1>, %124: u64, %125: permission, %126: ptr<type5/layout5>, %127: permission) @17..562:
-    %168: u64 = const.u64 0 @558..559
     loan.end loan0 shared region bregion2 parent none from %123 using %125 reference type4/layout4 range [8,24) origin origin104 @551..560
+    %168: u64 = const.u64 0 @558..559
     return (%168) @551..560
   bb11(%131: ptr<type5/layout5>, %132: permission, %133: ptr<type1/layout1>, %134: u64, %135: permission, %136: ptr<type5/layout5>, %137: permission, %138: bool, %139: u64, %140: u64, %141: bool) @495..540:
     %164: ptr<type1/layout1>, %165: permission = loan.alias-shared loan0 shared region bregion2 parent none from %133 using %135 reference type4/layout4 range [8,24) origin origin103 @524..528
@@ -555,8 +555,8 @@ location fn0/bb6:instruction12 -> origin37
 location fn0/bb8:instruction0 -> origin40
 location fn0/bb8:instruction1 -> origin42
 location fn0/bb8:instruction2 -> origin41
-location fn0/bb10:instruction0 -> origin48
-location fn0/bb10:instruction1 -> origin104
+location fn0/bb10:instruction0 -> origin104
+location fn0/bb10:instruction1 -> origin48
 location fn0/bb11:instruction0 -> origin103
 location fn0/bb11:instruction1 -> origin45
 location fn0/bb11:instruction2 -> origin102

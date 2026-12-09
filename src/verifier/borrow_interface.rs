@@ -71,13 +71,21 @@ pub(super) fn install_entry(
         // The checked predicate entry import below installs that minimum.
         let predicate_value = !slice
             && binding.interface().transfer == VirInterfaceTransfer::BorrowMutable
-            && contract.predicates.iter().any(|interface| {
+            && (contract.inductive.as_ref().is_some_and(|interface| {
+                interface.is_borrowed()
+                    && interface
+                        .metadata()
+                        .0
+                        .bindings
+                        .iter()
+                        .any(|(p, q)| binding.parameter_slots() == [*p, *q])
+            }) || contract.predicates.iter().any(|interface| {
                 !interface.metadata.ensures
                     && interface.metadata.bindings.iter().any(|(p, q)| {
                         binding.parameter_slots().first() == Some(p)
                             && binding.parameter_slots().last() == Some(q)
                     })
-            });
+            }));
         if predicate_value && size != 0 {
             // Undeclared bytes are unknown, not definitely uninitialized.
             // Otherwise the summary would reject a caller with extra contents
@@ -400,7 +408,7 @@ pub(super) fn export_value_obligations(
             .loan(loan_id)
             .and_then(|loan| match loan.provenance() {
                 AbstractProvenance::Known(id) => Some(id),
-                AbstractProvenance::Unknown => None,
+                AbstractProvenance::Null | AbstractProvenance::Unknown => None,
             });
         let allocation = id.and_then(|id| state.allocation(id));
         let shape = memory.object_shape(*pointee).ok();

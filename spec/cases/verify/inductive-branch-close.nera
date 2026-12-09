@@ -1,0 +1,73 @@
+struct Node { value:u64, next:ptr<Node>, }
+predicate Chain(root:ptr<Node>,end:ptr<Node>,limit:u64) {
+    if (root == null<Node>()) { }
+    else { exists next:ptr<Node>=root.next; owns(root);
+        initialized(root,0usize..1usize); Chain(next,end,limit); }
+}
+fn main()->u64 {
+    let end=null<Node>(); let n=42;
+    let last=alloc<Node>(1); last.value=77; last.next=end;
+    fold Chain(end,end,n);
+    fold Chain(last,end,n);
+    let node=alloc<Node>(1); node.value=n; node.next=&raw mut *last;
+    fold Chain(node,end,n);
+    let mut outer=alloc<Node>(1); outer.value=0; outer.next=&raw mut *node;
+    fold Chain(outer,end,n);
+    let choose=true;
+    outer=branch_restore(outer,end,n,choose);
+    unfold Chain(outer,end,n);
+    free(outer);
+    unfold Chain(node,end,n);
+    let answer=node.value;
+    free(node);
+    unfold Chain(last,end,n);
+    assert last.value == 77;
+    free(last);
+    finish Chain(last,end,n);
+    unfold Chain(end,end,n); finish Chain(end,end,n);
+    finish Chain(node,end,n);
+    finish Chain(outer,end,n);
+    return answer;
+}
+
+fn branch_restore(tail:Own<Node>,end:ptr<Node>,limit:u64,choose:bool)->Own<Node>
+    requires Chain(tail,end,limit); ensures Chain(result,end,limit);
+{
+    let address=&raw mut *tail;
+    if (address != null<Node>()) {
+        unfold Chain(tail,end,limit);
+        let next=tail.next;
+        if (next != null<Node>()) {
+            if (choose) {
+                let view=&mut *next;
+                unfold Chain(view,end,limit);
+                let saved=view.value;
+                view.value=9;
+                assert view.value == 9;
+                view.value=saved;
+                fold Chain(view,end,limit);
+                fold Chain(tail,end,limit);
+            } else {
+                let other=&mut *next;
+                unfold Chain(other,end,limit);
+                let saved=other.next;
+                other.next=next;
+                assert other.next == next;
+                other.next=saved;
+                fold Chain(other,end,limit);
+                fold Chain(tail,end,limit);
+            }
+        } else {
+            fold Chain(tail,end,limit);
+        }
+        // Both paths have returned every child and closed the same package.
+        unfold Chain(tail,end,limit);
+        let saved_head=tail.value;
+        tail.value=7;
+        tail.value=saved_head;
+        fold Chain(tail,end,limit);
+    }
+    let after=&raw mut *tail;
+    assert after == address;
+    return tail;
+}

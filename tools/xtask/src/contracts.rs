@@ -9,6 +9,7 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         "verifier::summary",
         "verifier::verify",
         "verifier::transfer::call",
+        "verifier::resource::inductive",
         "frontend::hir::validation::spec",
         "vir::validate::spec",
     ]);
@@ -34,6 +35,31 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         "summary_baseline",
         "module_program",
         "predicate_source",
+        "inductive_predicate",
+        "inductive_definition",
+        "inductive_local",
+        "inductive_guards",
+        "inductive_call",
+        "inductive_segment",
+        "inductive_move",
+        "inductive_borrow",
+        "inductive_borrow_call",
+        "inductive_branch",
+        "inductive_open",
+        "inductive_empty_call",
+        "inductive_write_restore",
+        "inductive_tail",
+        "inductive_raw_borrow",
+        "inductive_tail_read",
+        "inductive_tail_write",
+        "inductive_child_open",
+        "inductive_deep_borrow",
+        "inductive_branch_close",
+        "inductive_loop",
+        "raw_field_observation",
+        "raw_address",
+        "pointer_domain",
+        "provenance_baseline",
         "resource_export",
         "opaque_arena",
         "borrow_interface_mapping",
@@ -56,6 +82,21 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         "frame_contracts_are_erased_before_native_execution",
         "resource_contracts_preserve_interpreter_and_native_execution",
         "opaque_arena_modules_preserve_native_results_and_real_cleanup",
+        "local_inductive_packages_preserve_native_result_and_real_cleanup",
+        "inductive_unknown_tail_call_preserves_native_result_and_real_cleanup",
+        "inductive_segment_preserves_native_links_and_real_cleanup",
+        "inductive_moves_preserve_native_result_and_all_hidden_cleanup",
+        "inductive_borrows_preserve_native_result_and_all_hidden_cleanup",
+        "inductive_borrow_calls_preserve_native_result_and_all_hidden_cleanup",
+        "inductive_branches_preserve_native_result_and_all_hidden_cleanup",
+        "inductive_opaque_head_reads_preserve_native_result_and_hidden_cleanup",
+        "inductive_empty_calls_preserve_uninitialized_endpoint_and_real_cleanup",
+        "inductive_head_write_restore_preserves_values_and_real_cleanup",
+        "inductive_independent_tail_preserves_native_links_and_complete_cleanup",
+        "inductive_checked_raw_borrow_preserves_native_access_and_cleanup",
+        "inductive_deep_borrow_preserves_native_result_and_three_allocation_cleanup",
+        "inductive_branch_close_preserves_both_native_paths_and_complete_cleanup",
+        "inductive_loop_preserves_native_iterations_and_complete_cleanup",
     ]);
     commands
 }
@@ -102,6 +143,67 @@ mod tests {
         assert!(targets.contains(&"contract_arena"));
         assert!(targets.contains(&"opaque_arena"));
         assert!(targets.contains(&"predicate_source"));
+        assert!(targets.contains(&"inductive_predicate"));
+        assert!(targets.contains(&"inductive_definition"));
+        for target in ["raw_address", "pointer_domain", "provenance_baseline"] {
+            assert!(
+                targets.contains(&target),
+                "checked raw access consumer {target}"
+            );
+        }
+        for target in [
+            "inductive_call",
+            "inductive_segment",
+            "inductive_move",
+            "inductive_borrow",
+            "inductive_borrow_call",
+            "inductive_branch",
+            "inductive_open",
+            "inductive_empty_call",
+            "inductive_write_restore",
+            "inductive_tail",
+            "inductive_raw_borrow",
+            "inductive_tail_read",
+            "inductive_tail_write",
+            "inductive_child_open",
+            "inductive_deep_borrow",
+            "inductive_branch_close",
+            "inductive_loop",
+        ] {
+            assert!(targets.contains(&target), "missing {target}");
+        }
+        assert!(
+            commands[2].contains(
+                &"inductive_empty_calls_preserve_uninitialized_endpoint_and_real_cleanup"
+            )
+        );
+        assert!(
+            commands[2].contains(&"inductive_head_write_restore_preserves_values_and_real_cleanup")
+        );
+        assert!(
+            commands[2].contains(
+                &"inductive_independent_tail_preserves_native_links_and_complete_cleanup"
+            )
+        );
+        assert!(targets.contains(&"raw_field_observation"));
+        assert!(
+            commands[2]
+                .contains(&"inductive_checked_raw_borrow_preserves_native_access_and_cleanup")
+        );
+        assert!(commands[2].contains(
+            &"inductive_deep_borrow_preserves_native_result_and_three_allocation_cleanup"
+        ));
+        assert!(
+            commands[2].contains(
+                &"inductive_branch_close_preserves_both_native_paths_and_complete_cleanup"
+            )
+        );
+        assert!(targets.contains(&"inductive_loop"));
+        assert!(
+            commands[2]
+                .contains(&"inductive_loop_preserves_native_iterations_and_complete_cleanup")
+        );
+        assert!(commands[0].contains(&"verifier::resource::inductive"));
         assert!(targets.contains(&"resource_export"));
         assert!(targets.contains(&"spec_diagnostics"));
         assert!(

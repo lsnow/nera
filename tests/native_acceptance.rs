@@ -73,6 +73,299 @@ fn opaque_arena_modules_preserve_native_results_and_real_cleanup() {
 }
 
 #[test]
+fn local_inductive_packages_preserve_native_result_and_real_cleanup() {
+    for (name, source, allocations) in [
+        (
+            "inductive-local",
+            include_str!("../spec/cases/verify/inductive-local.nera"),
+            1,
+        ),
+        (
+            "inductive-null-endpoint",
+            include_str!("../spec/cases/verify/inductive-null-endpoint.nera"),
+            1,
+        ),
+        (
+            "inductive-owner-carrier",
+            include_str!("../spec/cases/verify/inductive-owner-carrier.nera"),
+            4,
+        ),
+    ] {
+        let output = analyze(&SourceFile::from_text(name, source));
+        let unit = output.vir().expect("local inductive profile is admitted");
+        assert_interpreter_matches_native(name, unit);
+        assert_program_resource_ledger(unit, allocations, None);
+    }
+}
+
+#[test]
+fn inductive_unknown_tail_call_preserves_native_result_and_real_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-call.nera");
+    let output = analyze(&SourceFile::from_text("inductive-call.nera", source));
+    let unit = output.vir().expect("unknown-tail call profile is admitted");
+    let program = unit.resolve().unwrap();
+    assert!(
+        nera::verify_program(&program, Default::default())
+            .unwrap()
+            .is_memory_checked_core0()
+    );
+    assert_interpreter_matches_native("inductive-call", unit);
+    assert_program_resource_ledger(unit, 2, None);
+}
+
+#[test]
+fn inductive_segment_preserves_native_links_and_real_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-segment.nera");
+    let output = analyze(&SourceFile::from_text("inductive-segment.nera", source));
+    let unit = output.vir().expect("segment call profile is admitted");
+    assert!(
+        nera::verify_program(&unit.resolve().unwrap(), Default::default())
+            .unwrap()
+            .is_memory_checked_core0()
+    );
+    assert_interpreter_matches_native("inductive-segment", unit);
+    assert_program_resource_ledger(unit, 2, None);
+}
+
+#[test]
+fn inductive_moves_preserve_native_result_and_all_hidden_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-move.nera");
+    let output = analyze(&SourceFile::from_text("inductive-move.nera", source));
+    let unit = output.vir().expect("closed package moves are admitted");
+    assert!(
+        nera::verify_program(&unit.resolve().unwrap(), Default::default())
+            .unwrap()
+            .is_memory_checked_core0()
+    );
+    assert_interpreter_matches_native("inductive-move", unit);
+    assert_program_resource_ledger(unit, 3, None);
+}
+
+#[test]
+fn inductive_borrows_preserve_native_result_and_all_hidden_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-borrow.nera");
+    let output = analyze(&SourceFile::from_text("inductive-borrow.nera", source));
+    let unit = output.vir().expect("closed package borrows are admitted");
+    assert!(
+        nera::verify_program(&unit.resolve().unwrap(), Default::default())
+            .unwrap()
+            .is_memory_checked_core0()
+    );
+    assert_interpreter_matches_native("inductive-borrow", unit);
+    assert_program_resource_ledger(unit, 3, None);
+}
+
+#[test]
+fn inductive_borrow_calls_preserve_native_result_and_all_hidden_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-borrow-call.nera");
+    let output = analyze(&SourceFile::from_text("inductive-borrow-call.nera", source));
+    let unit = output.vir().expect("closed package borrows are admitted");
+    assert!(
+        nera::verify_program(&unit.resolve().unwrap(), Default::default())
+            .unwrap()
+            .is_memory_checked_core0()
+    );
+    assert_interpreter_matches_native("inductive-borrow-call", unit);
+    assert_program_resource_ledger(unit, 2, None);
+}
+
+#[test]
+fn inductive_checked_child_read_preserves_native_result_and_two_allocation_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-tail-read.nera");
+    let output = analyze(&SourceFile::from_text("inductive-tail-read.nera", source));
+    let unit = output.vir().expect("checked child borrow is admitted");
+    assert!(
+        nera::verify_program(&unit.resolve().unwrap(), Default::default())
+            .unwrap()
+            .is_memory_checked_core0()
+    );
+    assert_interpreter_matches_native("inductive-tail-read", unit);
+    assert_program_resource_ledger(unit, 2, None);
+}
+
+#[test]
+fn inductive_checked_child_write_preserves_native_result_and_two_allocation_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-tail-write.nera");
+    let output = analyze(&SourceFile::from_text("inductive-tail-write.nera", source));
+    let unit = output.vir().expect("checked child borrow is admitted");
+    assert!(
+        nera::verify_program(&unit.resolve().unwrap(), Default::default())
+            .unwrap()
+            .is_memory_checked_core0()
+    );
+    assert_interpreter_matches_native("inductive-tail-write", unit);
+    assert_program_resource_ledger(unit, 2, None);
+}
+
+#[test]
+fn inductive_checked_child_open_preserves_native_result_and_four_allocation_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-child-open.nera");
+    let output = analyze(&SourceFile::from_text("inductive-child-open.nera", source));
+    let unit = output.vir().expect("checked child borrow is admitted");
+    assert!(
+        nera::verify_program(&unit.resolve().unwrap(), Default::default())
+            .unwrap()
+            .is_memory_checked_core0()
+    );
+    assert_interpreter_matches_native("inductive-child-open", unit);
+    assert_program_resource_ledger(unit, 4, None);
+}
+
+#[test]
+fn inductive_branch_close_preserves_both_native_paths_and_complete_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-branch-close.nera");
+    for source in [
+        source.to_owned(),
+        source.replace("let choose=true;", "let choose=false;"),
+    ] {
+        let output = analyze(&SourceFile::from_text(
+            "inductive-branch-close.nera",
+            &source,
+        ));
+        let unit = output.vir().expect("closed branches are admitted");
+        assert!(
+            nera::verify_program(&unit.resolve().unwrap(), Default::default())
+                .unwrap()
+                .is_memory_checked_core0()
+        );
+        assert_interpreter_matches_native("inductive-branch-close", unit);
+        assert_program_resource_ledger(unit, 3, None);
+    }
+}
+
+#[test]
+fn inductive_deep_borrow_preserves_native_result_and_three_allocation_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-deep-borrow.nera");
+    let output = analyze(&SourceFile::from_text("inductive-deep-borrow.nera", source));
+    let unit = output.vir().expect("deep checked borrow is admitted");
+    assert!(
+        nera::verify_program(&unit.resolve().unwrap(), Default::default())
+            .unwrap()
+            .is_memory_checked_core0()
+    );
+    assert_interpreter_matches_native("inductive-deep-borrow", unit);
+    assert_program_resource_ledger(unit, 3, None);
+}
+
+#[test]
+fn inductive_checked_raw_borrow_preserves_native_access_and_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-raw-borrow.nera");
+    let output = analyze(&SourceFile::from_text("inductive-raw-borrow.nera", source));
+    let unit = output.vir().expect("checked raw borrow is admitted");
+    assert!(
+        nera::verify_program(&unit.resolve().unwrap(), Default::default())
+            .unwrap()
+            .is_memory_checked_core0()
+    );
+    assert_interpreter_matches_native("inductive-raw-borrow", unit);
+    assert_program_resource_ledger(unit, 3, None);
+}
+
+#[test]
+fn inductive_independent_tail_preserves_native_links_and_complete_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-tail.nera");
+    let output = analyze(&SourceFile::from_text("inductive-tail.nera", source));
+    let unit = output.vir().expect("anchored tail transfer is admitted");
+    assert!(
+        nera::verify_program(&unit.resolve().unwrap(), Default::default())
+            .unwrap()
+            .is_memory_checked_core0()
+    );
+    assert_interpreter_matches_native("inductive-tail", unit);
+    assert_program_resource_ledger(unit, 3, None);
+}
+
+#[test]
+fn inductive_head_write_restore_preserves_values_and_real_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-write-restore.nera");
+    let output = analyze(&SourceFile::from_text(
+        "inductive-write-restore.nera",
+        source,
+    ));
+    let unit = output.vir().expect("restored head writes are admitted");
+    assert!(
+        nera::verify_program(&unit.resolve().unwrap(), Default::default())
+            .unwrap()
+            .is_memory_checked_core0()
+    );
+    assert_interpreter_matches_native("inductive-write-restore", unit);
+    assert_program_resource_ledger(unit, 3, None);
+}
+
+#[test]
+fn inductive_empty_calls_preserve_uninitialized_endpoint_and_real_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-empty-call.nera");
+    let output = analyze(&SourceFile::from_text("inductive-empty-call.nera", source));
+    let unit = output
+        .vir()
+        .expect("empty and nonempty owner calls are admitted");
+    assert!(
+        nera::verify_program(&unit.resolve().unwrap(), Default::default())
+            .unwrap()
+            .is_memory_checked_core0()
+    );
+    assert_interpreter_matches_native("inductive-empty-call", unit);
+    assert_program_resource_ledger(unit, 3, None);
+}
+
+#[test]
+fn inductive_opaque_head_reads_preserve_native_result_and_hidden_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-open.nera");
+    let output = analyze(&SourceFile::from_text("inductive-open.nera", source));
+    let unit = output
+        .vir()
+        .expect("guarded opaque head reads are admitted");
+    assert!(
+        nera::verify_program(&unit.resolve().unwrap(), Default::default())
+            .unwrap()
+            .is_memory_checked_core0()
+    );
+    assert_interpreter_matches_native("inductive-open", unit);
+    assert_program_resource_ledger(unit, 2, None);
+}
+
+#[test]
+fn inductive_branches_preserve_native_result_and_all_hidden_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-branch.nera");
+    let output = analyze(&SourceFile::from_text("inductive-branch.nera", source));
+    let unit = output.vir().expect("closed package branches are admitted");
+    assert!(
+        nera::verify_program(&unit.resolve().unwrap(), Default::default())
+            .unwrap()
+            .is_memory_checked_core0()
+    );
+    assert_interpreter_matches_native("inductive-branch", unit);
+    assert_program_resource_ledger(unit, 3, None);
+}
+
+#[test]
+fn own_node_carriers_preserve_native_cleanup_without_following_raw_links() {
+    assert_resource_ledger(
+        include_str!("../spec/cases/verify/own-node-carrier.nera"),
+        4,
+        None,
+    );
+    for (body, allocations) in [
+        (
+            "let a=alloc<Node>(1); let b=alloc<Node>(1); a.value=20; b.value=42; a.next=&raw mut *b; b.next=&raw mut *a; let box=alloc<Box>(1); box.item=a; free(box); let answer=b.value; free(b); return answer;",
+            3,
+        ),
+        (
+            "let node=alloc<Node>(1); let box=alloc<Box>(1); box.item=node; free(box); return 42;",
+            2,
+        ),
+    ] {
+        assert_resource_ledger(
+            &format!(
+                "struct Node {{ value:u64,next:ptr<Node>, }} struct Box {{ item:Own<Node>, }} fn main()->u64 {{ {body} }}"
+            ),
+            allocations,
+            None,
+        );
+    }
+}
+
+#[test]
 fn resource_exports_and_raw_nodes_preserve_native_execution_and_cleanup() {
     for (name, source, allocations) in [
         (
@@ -1407,6 +1700,30 @@ fn two_live_dynamic_element_loans_match_native_and_interpreter() {
 }
 
 #[test]
+fn checked_raw_borrow_offsets_and_field_loads_match_native() {
+    for source in [
+        "fn main()->u64 { let p=alloc<u64>(2); let address=p+8; *address=42; let r=&mut *address; let n=*r; free(p); return n; }",
+        "struct Holder { address:ptr<u64>, } fn main()->u64 { let p=alloc<u64>(1); *p=42; let h=Holder { address:&raw mut *p }; let address=h.address; let r=&mut *address; let n=*r; free(p); return n; }",
+    ] {
+        let output = analyze(&SourceFile::from_text("checked-raw-borrow.nera", source));
+        let unit = output.vir().unwrap();
+        assert!(
+            verify_program(&unit.resolve().unwrap(), Default::default())
+                .unwrap()
+                .is_memory_checked_core0()
+        );
+        assert_eq!(
+            interpret(unit.resolve().unwrap().runtime())
+                .unwrap()
+                .values(),
+            [VirRuntimeValue::U64(42)]
+        );
+        assert_interpreter_matches_native("checked-raw-borrow", unit);
+        assert_program_resource_ledger(unit, 1, None);
+    }
+}
+
+#[test]
 fn spec_arena_source_baseline_preserves_native_storage_and_release_ledger() {
     assert_resource_ledger(
         include_str!("../spec/cases/verify/spec-arena-baseline.nera"),
@@ -2218,6 +2535,7 @@ fn assert_complete_runtime_coverage(program: &VirUnit) {
             VirInstruction::PermissionJoin { .. } => "permission-join",
             VirInstruction::PermissionMove { .. } => "permission-move",
             VirInstruction::LoanBegin { .. } => "loan-begin",
+            VirInstruction::LoanBeginChecked { .. } => "loan-begin-checked",
             VirInstruction::LoanAliasShared { .. } => "loan-alias-shared",
             VirInstruction::LoanReborrow { .. } => "loan-reborrow",
             VirInstruction::LoanReborrowAuthority { .. } => "loan-reborrow-authority",
@@ -3372,5 +3690,24 @@ fn predicate_resource_fields_preserve_native_result_and_cleanup() {
         );
         assert_interpreter_matches_native(name, unit);
         assert_program_resource_ledger(unit, allocations, None);
+    }
+}
+
+#[test]
+fn inductive_loop_preserves_native_iterations_and_complete_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-loop.nera");
+    for count in [0, 3] {
+        let source = source
+            .replace("i<3", &format!("i<{count}"))
+            .replace("i<=3", &format!("i<={count}"));
+        let output = analyze(&SourceFile::from_text("inductive-loop.nera", &source));
+        let unit = output.vir().unwrap();
+        assert!(
+            nera::verify_program(&unit.resolve().unwrap(), Default::default())
+                .unwrap()
+                .is_memory_checked_core0()
+        );
+        assert_interpreter_matches_native("inductive-loop", unit);
+        assert_program_resource_ledger(unit, 3, None);
     }
 }

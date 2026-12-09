@@ -1,0 +1,50 @@
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+predicate Segment(root:ptr<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>) {
+    if (root == end) { before == last; }
+    else {
+        exists next:ptr<Node>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Segment(next,end,root,last);
+    }
+}
+fn main()->u64 {
+    let end=null<Node>();
+    let mut first=alloc<Node>(1); let second=alloc<Node>(1);
+    let start=&raw mut *first; let last=&raw mut *second;
+    first.value=20; first.prev=end; first.next=last;
+    second.value=22; second.prev=start; second.next=end;
+    fold Segment(end,end,last,last);
+    fold Segment(second,end,start,last);
+    fold Segment(first,end,end,last);
+    first=relay(first,end,end,last);
+    unfold Segment(first,end,end,last);
+    unfold Segment(second,end,start,last) as(saved_next);
+    // Changing a link invalidates its observation. Restoring the actual field
+    // permits refolding; an old witness alone must not do so.
+    second.prev=end;
+    second.prev=start;
+    second.next=start;
+    second.next=end;
+    fold Segment(second,end,start,last) with(next=saved_next);
+    fold Segment(first,end,end,last);
+    first=relay(first,end,end,last);
+    unfold Segment(first,end,end,last);
+    unfold Segment(second,end,start,last);
+    assert first.next == last;
+    assert first.next != end;
+    assert second.prev == start;
+    assert second.next == end;
+    let answer=first.value+second.value;
+    free(first); free(second);
+    unfold Segment(end,end,last,last);
+    finish Segment(end,end,last,last);
+    finish Segment(second,end,start,last);
+    finish Segment(first,end,end,last);
+    return answer;
+}
+fn relay(root:Own<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>)->Own<Node>
+    requires Segment(root,end,before,last); ensures Segment(result,end,before,last);
+{
+    return root;
+}

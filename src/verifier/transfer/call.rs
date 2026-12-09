@@ -16,6 +16,7 @@ use super::{
     permission_availability_status, permission_fact, pointer_fact, subtract_intervals,
     unknown_value, word, word_expression,
 };
+mod inductive;
 
 #[derive(Clone, Copy)]
 pub(in crate::verifier) struct ContractTransferContext<'environment> {
@@ -51,7 +52,23 @@ impl TransferBuilder<'_> {
         target: &VirCallTarget,
         arguments: &[VirValueId],
     ) -> Result<(), TransferError> {
+        if let Some(contract) = self
+            .contract_context
+            .and_then(|c| c.contracts.get(target.contract))
+            && let Some(interface) = &contract.inductive
+        {
+            return self.call_inductive(results, target, arguments, contract, interface);
+        }
         let original = self.state.clone();
+        for holder in original.inductive_predicate_holders() {
+            self.require(
+                ResourceObligationKind::PredicateBoundaryRestored {
+                    holder: holder.0,
+                    function_exit: false,
+                },
+                ObligationStatus::Refuted,
+            );
+        }
         for (holder, instance) in original.predicate_instances() {
             self.require(
                 ResourceObligationKind::PredicateBoundaryRestored {
@@ -1254,7 +1271,9 @@ impl TransferBuilder<'_> {
             }
             let ids = match permission.provenance() {
                 AbstractProvenance::Known(id) => vec![id],
-                AbstractProvenance::Unknown => before.allocations().keys().copied().collect(),
+                AbstractProvenance::Null | AbstractProvenance::Unknown => {
+                    before.allocations().keys().copied().collect()
+                }
             };
             for id in ids {
                 let Some(allocation) = before.allocation(id) else {

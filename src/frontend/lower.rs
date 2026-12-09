@@ -21,6 +21,7 @@ mod loop_spec;
 mod memory;
 mod place;
 mod post_cfg;
+mod raw_borrow;
 mod refill;
 mod unit;
 
@@ -122,6 +123,16 @@ fn lower_sources(
             );
             if modules {
                 failure.source = invariant_module;
+            }
+            failure
+        } else if let crate::VirValidationErrorKind::PredicateBodyFeatureGated(id) = error.kind() {
+            let declaration = hir.predicate(crate::HirPredicateId::new(id.get()));
+            let mut failure = FrontendFailure::unsupported(
+                declaration.map_or(hir.entry_function().span, |p| p.span),
+                "inductive predicate definitions require recursive resource validation; program is outside the bounded acyclic action profile or unchanged-package leaf-call profile",
+            );
+            if modules {
+                failure.source = declaration.map(|p| VirSourceId::new(p.module.get()));
             }
             failure
         } else {
@@ -256,7 +267,7 @@ fn lower_raw_sources(
     )?;
     loop_spec::infer(&runtime, &source_map, &loop_specs, &mut specs);
     Ok(VirUnit {
-        version: VirUnitVersion::V54,
+        version: VirUnitVersion::V64,
         memory: memory.into_schema(),
         borrows,
         runtime,
@@ -283,6 +294,7 @@ fn patch_lowered_loan_origins(
             for (ordinal, instruction) in block.instructions.iter_mut().enumerate() {
                 let origin = match &mut instruction.instruction {
                     VirInstruction::LoanBegin { effect, .. }
+                    | VirInstruction::LoanBeginChecked { effect, .. }
                     | VirInstruction::LoanAliasShared { effect, .. }
                     | VirInstruction::LoanReborrow { effect, .. }
                     | VirInstruction::LoanEnd { effect } => &mut effect.origin,
@@ -383,6 +395,7 @@ fn lower_borrow_environment(
                 }
                 let effect = match &instruction.instruction {
                     VirInstruction::LoanBegin { effect, .. }
+                    | VirInstruction::LoanBeginChecked { effect, .. }
                     | VirInstruction::LoanAliasShared { effect, .. }
                     | VirInstruction::LoanReborrow { effect, .. }
                     | VirInstruction::LoanEnd { effect } => effect,
@@ -394,7 +407,9 @@ fn lower_borrow_environment(
                     }
                     if matches!(
                         instruction.instruction,
-                        VirInstruction::LoanBegin { .. } | VirInstruction::LoanReborrow { .. }
+                        VirInstruction::LoanBegin { .. }
+                            | VirInstruction::LoanBeginChecked { .. }
+                            | VirInstruction::LoanReborrow { .. }
                     ) {
                         source_origin.get_or_insert(effect.origin);
                     }
@@ -3967,7 +3982,7 @@ impl<'hir> Lowerer<'hir> {
             .layout(pointee.layout)
             .map(|layout| layout.size_bytes)
             .ok_or_else(|| invalid_hir(source_span))?;
-        let range = VirLoanRange {
+        let mut range = VirLoanRange {
             start_bytes,
             end_bytes: match parent {
                 Some(parent) => parent.range.start_bytes.checked_add(relative_last_start),
@@ -3976,10 +3991,30 @@ impl<'hir> Lowerer<'hir> {
             .and_then(|last_start| last_start.checked_add(size_bytes))
             .ok_or_else(|| invalid_hir(source_span))?,
         };
+        // A raw address (including one loaded from a field) has no static
+        // allocation-relative offset in HIR. This is only an envelope: both
+        // consumers derive the actual selection from the pointer and pointee,
+        // and check that selection against the real permission and domain.
+        // Reborrows must retain an unknown parent offset for the same reason.
+        if matches!(
+            self.hir.type_kind(resolved.base_type),
+            Some(HirTypeKind::RawPointer { .. })
+        ) || parent.is_some_and(|p| p.range.end_bytes == u64::MAX)
+        {
+            range = VirLoanRange {
+                start_bytes: 0,
+                end_bytes: u64::MAX,
+            };
+        }
         if parent.is_some_and(|parent| !parent.range.contains(range)) {
             return Err(invalid_hir(source_span));
         }
-        let address = if resolved.projections.is_empty() {
+        let address = if matches!(
+            self.hir.type_kind(resolved.base_type),
+            Some(HirTypeKind::RawPointer { .. })
+        ) {
+            self.raw_borrow_candidate(&resolved, source_span)?
+        } else if resolved.projections.is_empty() {
             let HirPlaceBase::Local(local) = resolved.base;
             let storage = self.storage_object(local, source_span)?;
             LoweredAddress {
@@ -4027,6 +4062,15 @@ impl<'hir> Lowerer<'hir> {
         self.emit_generated(
             if parent.is_some() {
                 VirInstruction::LoanReborrow {
+                    effect: loan_effect(metadata, address.pointer, address.permission),
+                    reference_result,
+                    permission_result,
+                }
+            } else if matches!(
+                self.hir.type_kind(resolved.base_type),
+                Some(HirTypeKind::RawPointer { .. })
+            ) {
+                VirInstruction::LoanBeginChecked {
                     effect: loan_effect(metadata, address.pointer, address.permission),
                     reference_result,
                     permission_result,

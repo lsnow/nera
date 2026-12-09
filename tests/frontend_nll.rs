@@ -201,3 +201,28 @@ fn reference_return_escape_remains_fail_closed() {
     );
     assert!(output.vir().is_none());
 }
+
+#[test]
+fn static_reference_passed_to_returning_branches_ends_after_its_last_local_use() {
+    let output = accepted(
+        "returning-branch",
+        "fn main()->u64 {
+        let mut value=1;
+        let view=&mut value;
+        if (*view == 1) { *view=2; value=42; return value; }
+        else { *view=3; value=42; return value; }
+    }",
+    );
+    let unit = output.vir().unwrap();
+    let program = unit.resolve().unwrap();
+    let report = verify_program(&program, Default::default()).unwrap();
+    assert!(
+        report.is_memory_checked_core0(),
+        "{:?}",
+        report.diagnostics()
+    );
+    assert_eq!(
+        interpret(program.runtime()).unwrap().values(),
+        [VirRuntimeValue::U64(42)]
+    );
+}

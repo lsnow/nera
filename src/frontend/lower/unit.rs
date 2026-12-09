@@ -67,7 +67,9 @@ fn canonicalize_loan_ids(blocks: &mut [VirBasicBlock]) {
     for block in blocks.iter() {
         for instruction in &block.instructions {
             let old = match instruction.instruction {
-                I::LoanBegin { effect, .. } | I::LoanReborrow { effect, .. } => effect.loan,
+                I::LoanBegin { effect, .. }
+                | I::LoanBeginChecked { effect, .. }
+                | I::LoanReborrow { effect, .. } => effect.loan,
                 I::LoanReborrowAuthority { loan, .. } => loan,
                 _ => continue,
             };
@@ -80,6 +82,7 @@ fn canonicalize_loan_ids(blocks: &mut [VirBasicBlock]) {
         for instruction in &mut block.instructions {
             match &mut instruction.instruction {
                 I::LoanBegin { effect, .. }
+                | I::LoanBeginChecked { effect, .. }
                 | I::LoanReborrow { effect, .. }
                 | I::LoanAliasShared { effect, .. }
                 | I::LoanEnd { effect } => {

@@ -82,6 +82,10 @@ pub(crate) fn candidate_bytes(summary: &FunctionSummary) -> usize {
 }
 
 pub(crate) fn seed(summary: &FunctionSummary) -> Option<FunctionSummary> {
+    // SCC owner-only hypotheses do not carry opaque package dispositions.
+    if summary.inductive.is_some() {
+        return None;
+    }
     let mut retained = Vec::new();
     for original in worlds(summary)? {
         // Baseline skeleton failures may leave unknown owner results. Do not
@@ -226,7 +230,9 @@ fn world_covers(a: &ReturnWorld, b: &ReturnWorld) -> bool {
             .all(|(a, b)| a.coordinate == b.coordinate && value_covers(&a.value, &b.value))
 }
 pub(crate) fn covers(candidate: &FunctionSummary, observed: &FunctionSummary) -> bool {
-    if candidate.binding != observed.binding
+    if candidate.inductive.is_some()
+        || observed.inductive.is_some()
+        || candidate.binding != observed.binding
         || candidate.parameters != observed.parameters
         || candidate.results != observed.results
         || candidate.inputs != observed.inputs

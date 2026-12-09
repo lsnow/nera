@@ -1,4 +1,4 @@
-vir-unit-v54
+vir-unit-v64
 memory {
 target little pointer 8/8 usize 8/8
 type type0 = bool layout layout0 capabilities copy/trivial-drop/resource-free/sized
@@ -162,8 +162,8 @@ fn fn0 "main" () -> (u64) contract contract0 entry bb0 @76..786 {
     %231: bool = cmp.ne %227, %230 @630..632
     branch %231 then bb18(%214, %215, %226, %227, %228, %216, %217, %218, %227, %230, %231) else bb19(%214, %215, %226, %227, %228, %216, %217, %218, %227, %230, %231) @616..653
   bb18(%232: ptr<type8/layout8>, %233: permission, %234: ptr<type1/layout1>, %235: u64, %236: permission, %237: ptr<type8/layout8>, %238: permission, %239: bool, %240: u64, %241: u64, %242: bool) @640..653:
-    %265: u64 = const.u64 0 @649..650
     loan.end loan0 shared region bregion9 parent none from %234 using %236 reference type5/layout5 range [64,64) origin origin152 @642..651
+    %265: u64 = const.u64 0 @649..650
     return (%265) @642..651
   bb19(%243: ptr<type8/layout8>, %244: permission, %245: ptr<type1/layout1>, %246: u64, %247: permission, %248: ptr<type8/layout8>, %249: permission, %250: bool, %251: u64, %252: u64, %253: bool) @616..653:
     jump bb20(%243, %244, %245, %246, %247, %248, %249, %250, %251, %252, %253) @616..653
@@ -853,8 +853,8 @@ location fn0/bb17:instruction4 -> origin48
 location fn0/bb17:instruction5 -> origin145
 location fn0/bb17:instruction6 -> origin55
 location fn0/bb17:instruction7 -> origin54
-location fn0/bb18:instruction0 -> origin58
-location fn0/bb18:instruction1 -> origin152
+location fn0/bb18:instruction0 -> origin152
+location fn0/bb18:instruction1 -> origin58
 location fn0/bb20:instruction0 -> origin62
 location fn0/bb20:instruction1 -> origin62
 location fn0/bb20:instruction2 -> origin155

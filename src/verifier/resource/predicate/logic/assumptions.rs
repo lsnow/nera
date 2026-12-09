@@ -163,6 +163,7 @@ impl ResourceState {
                         known: None,
                     },
                     LogicType::Resource(_) => LogicValue::ResourceAtom { atom },
+                    LogicType::Address(_) => return Err(PredicateError::InvalidDefinition),
                 };
                 TypedLogicValue {
                     ty: declaration.ty,

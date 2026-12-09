@@ -126,7 +126,7 @@ fn dependent_full_slots_remain_separately_usable_through_join_widen_and_refold()
         assert_eq!(joined.join(&a).unwrap(), joined);
         let wide = a.widen(&joined).unwrap();
         assert!(wide.covers_cfg_case(&joined));
-        let instance = &joined.predicates[&PredicateHolder(0)];
+        let instance = &joined.predicates.finite[&PredicateHolder(0)];
         assert_ne!(
             instance.logical_local_aliases[&VirValueId::new(100)],
             instance.logical_local_aliases[&VirValueId::new(101)]
@@ -224,7 +224,7 @@ fn complete_matching_does_not_bypass_actual_sources_or_public_scope_checks() {
                 bad.set_word_origin(VirValueId::new(102), origin);
             }
             _ => {
-                let instance = bad.predicates.get_mut(&PredicateHolder(0)).unwrap();
+                let instance = bad.predicates.finite.get_mut(&PredicateHolder(0)).unwrap();
                 let LogicValue::Word(word) = &mut instance.logical_parameters[1].value else {
                     panic!()
                 };

@@ -57,6 +57,7 @@ impl ResourceState {
             }
         }
         for stored in self.allocations.values_mut() {
+            stored.scalar_contents.4.forget_instance(id);
             for payload in stored.object_state.resource_payloads.values_mut() {
                 if let MovePathState::Available(payload) = payload {
                     forget_pointer(&mut payload.pointer, provenance);
@@ -64,6 +65,7 @@ impl ResourceState {
                 }
             }
         }
+        self.forget_inductive_predicate_addresses(id);
         // Ended records have no remaining authority; discard them so a later
         // loan at the same site cannot attach to an old parent instance.
         self.loans.retain(|_, loan| loan.provenance != provenance);
@@ -76,6 +78,7 @@ fn forget_pointer(pointer: &mut AbstractPointer, provenance: AbstractProvenance)
     if pointer.provenance != provenance {
         return false;
     }
+    pointer.address_origin = None;
     pointer.provenance = AbstractProvenance::Unknown;
     pointer.slice_footprint = None;
     pointer.domain = crate::VirPointerDomain::Unknown;

@@ -406,6 +406,11 @@ fn infer_views(
                     reference_result,
                     ..
                 }
+                | VirInstruction::LoanBeginChecked {
+                    effect,
+                    reference_result,
+                    ..
+                }
                 | VirInstruction::LoanReborrow {
                     effect,
                     reference_result,

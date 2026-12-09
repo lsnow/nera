@@ -16,7 +16,9 @@ impl ResourceState {
             .into_iter()
             .flatten()
             .any(|fact| match fact {
-                PathFact::Boolean { value, .. } => !carried.contains(value),
+                PathFact::NullAddress { value, .. } | PathFact::Boolean { value, .. } => {
+                    !carried.contains(value)
+                }
                 PathFact::Comparison { left, right, .. } => {
                     !carried.contains(left) || !carried.contains(right)
                 }

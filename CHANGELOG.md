@@ -4,6 +4,16 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Added bounded linear inductive predicates, single-step fold/unfold, historical
+  field bindings, and independent definition/action/interface validation.
+- Added sealed owner and mutable-borrow leaf-call interfaces, closed-package
+  branches, and stable opaque-package loops with explicit invariants.
+- Added resource-authorized raw-address borrows and nested child access with
+  checked restoration. Fixed interior borrow ranges and preserved sanitized
+  pointer facts across raw-field storage without creating permissions.
+- Updated regression cases and public documentation; resource summary profile
+  is now v164. General list algorithms and auxiliary lemmas remain unsupported.
+
 - Added typed raw-pointer links and null values, node storage and call support.
 - Added finite, nonrecursive resource predicates with typed logical parameters,
   scoped existential witnesses, and opaque module representations.

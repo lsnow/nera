@@ -548,7 +548,8 @@ fn mixed_parameters_preserve_fixed_capture_across_head_refold_and_backedge() {
                 let repacked = BTreeSet::from([holder]);
                 assert!(plan.expression(holder, 0).is_some());
                 assert!(plan.expression(holder, 1).is_none());
-                let fixed = entry.predicates[&holder].logical_local_aliases[&VirValueId::new(92)];
+                let fixed =
+                    entry.predicates.finite[&holder].logical_local_aliases[&VirValueId::new(92)];
                 let mut head = mixed_frame(&entry, form);
                 head.abstract_loop_predicates_after_havoc_with_parameters(
                     &entry,
@@ -558,13 +559,13 @@ fn mixed_parameters_preserve_fixed_capture_across_head_refold_and_backedge() {
                 )
                 .unwrap();
                 assert_eq!(
-                    head.predicates[&holder].logical_local_aliases[&VirValueId::new(92)],
+                    head.predicates.finite[&holder].logical_local_aliases[&VirValueId::new(92)],
                     fixed
                 );
                 if matches!(form, Form::SumAndFixed) && !historical {
                     assert_eq!(
-                        head.predicates[&holder].logical_parameters[1],
-                        entry.predicates[&holder].logical_parameters[1]
+                        head.predicates.finite[&holder].logical_parameters[1],
+                        entry.predicates.finite[&holder].logical_parameters[1]
                     );
                 }
                 head.check_predicate_arguments(&def, holder, &form.arguments(90, 92))
@@ -645,7 +646,7 @@ fn mixed_parameters_preserve_fixed_capture_across_head_refold_and_backedge() {
                 budget.charge(MAX_SUBSTITUTION_NODES).unwrap();
                 assert_eq!(
                     head.loop_parameter_actual(
-                        &head.predicates[&holder],
+                        &head.predicates.finite[&holder],
                         plan.expression(holder, 0).unwrap(),
                         &mut budget,
                     ),
@@ -684,8 +685,8 @@ fn mixed_parameter_selection_requires_explicit_retained_identity() {
         LoopPredicateParameters::default()
     );
     let mut ambiguous = entry.clone();
-    let alias =
-        ambiguous.predicates[&PredicateHolder(0)].logical_local_aliases[&VirValueId::new(92)];
+    let alias = ambiguous.predicates.finite[&PredicateHolder(0)].logical_local_aliases
+        [&VirValueId::new(92)];
     ambiguous
         .define_value(
             VirValueId::new(94),
@@ -694,6 +695,7 @@ fn mixed_parameter_selection_requires_explicit_retained_identity() {
         .unwrap();
     ambiguous
         .predicates
+        .finite
         .get_mut(&PredicateHolder(0))
         .unwrap()
         .logical_local_aliases
@@ -717,7 +719,7 @@ fn mixed_parameter_selection_requires_explicit_retained_identity() {
     assert!(
         ambiguous
             .loop_parameter_actual(
-                &ambiguous.predicates[&PredicateHolder(0)],
+                &ambiguous.predicates.finite[&PredicateHolder(0)],
                 fanout_plan.expression(PredicateHolder(0), 0).unwrap(),
                 &mut LogicBudget::default()
             )
@@ -732,7 +734,7 @@ fn lost_or_replaced_fixed_identity_rolls_back_head_abstraction() {
     let plan = mixed_plan(&entry);
     for replaced in [false, true] {
         let mut head = mixed_frame(&entry, form);
-        let instance = head.predicates.get_mut(&PredicateHolder(0)).unwrap();
+        let instance = head.predicates.finite.get_mut(&PredicateHolder(0)).unwrap();
         let alias = instance
             .logical_local_aliases
             .remove(&VirValueId::new(92))
@@ -990,6 +992,7 @@ fn history_binding_requires_exact_or_integrally_rebased_sources() {
                 2 => {
                     let value = &mut bad
                         .predicates
+                        .finite
                         .get_mut(&PredicateHolder(0))
                         .unwrap()
                         .logical_parameters[0]
@@ -1119,7 +1122,7 @@ fn historical_boolean_reader_rejects_conflicting_aliases_types_and_budget() {
     copy_scalar_history(&mut entry, 90, 94);
     let slot = VirValueId::new(90);
     let capture = logic::ScalarCapture::Bool(entry.bool_origin(slot).unwrap());
-    let instance = &entry.predicates[&PredicateHolder(0)];
+    let instance = &entry.predicates.finite[&PredicateHolder(0)];
     assert!(
         entry
             .read_predicate_capture(
@@ -1158,7 +1161,7 @@ fn historical_boolean_reader_rejects_conflicting_aliases_types_and_budget() {
     let before = entry.clone();
     assert_eq!(
         entry.read_predicate_capture(
-            &entry.predicates[&PredicateHolder(0)],
+            &entry.predicates.finite[&PredicateHolder(0)],
             capture,
             slot,
             LogicType::Bool,
@@ -1307,7 +1310,7 @@ fn retained_composite_capture_reconciles_copies_and_rechecks_complete_origin() {
         budget.charge(MAX_SUBSTITUTION_NODES).unwrap();
         assert_eq!(
             head.read_predicate_capture(
-                &head.predicates[&PredicateHolder(0)],
+                &head.predicates.finite[&PredicateHolder(0)],
                 capture,
                 VirValueId::new(92),
                 LogicType::Usize,
@@ -1435,7 +1438,7 @@ fn known_entry_comparisons_select_numeric_induction_and_check_changed_truth() {
     for historical in [false, true] {
         for shape in 0..=if historical { 4 } else { 0 } {
             let (entry, def, plan) = entry_with_ranges(form, historical, shape, 0, true);
-            let captured = &entry.predicates[&holder].logical_parameters[0].value;
+            let captured = &entry.predicates.finite[&holder].logical_parameters[0].value;
             assert!(matches!(
                 captured,
                 LogicValue::BoolComparison {
@@ -1453,13 +1456,13 @@ fn known_entry_comparisons_select_numeric_induction_and_check_changed_truth() {
             )
             .unwrap();
             assert_eq!(
-                head.predicates[&holder].logical_parameters[0]
+                head.predicates.finite[&holder].logical_parameters[0]
                     .value
                     .known_boolean(),
                 None
             );
             assert!(matches!(
-                head.predicates[&holder].logical_parameters[0].value,
+                head.predicates.finite[&holder].logical_parameters[0].value,
                 LogicValue::BoolComparison {
                     word_type: WordType::Usize,
                     ..
@@ -1545,7 +1548,7 @@ fn known_boolean_captures_select_induction_without_pinning_entry_truth() {
         for historical in [false, true] {
             let (entry, def, plan) = entry_with_ranges(form, historical, 0, 0, true);
             let expected = matches!(form, Form::Boolean);
-            let value = &entry.predicates[&holder].logical_parameters[0].value;
+            let value = &entry.predicates.finite[&holder].logical_parameters[0].value;
             assert!(matches!(
                 value,
                 LogicValue::BoolAtom {
@@ -1563,7 +1566,7 @@ fn known_boolean_captures_select_induction_without_pinning_entry_truth() {
             )
             .unwrap();
             assert!(matches!(
-                head.predicates[&holder].logical_parameters[0].value,
+                head.predicates.finite[&holder].logical_parameters[0].value,
                 LogicValue::BoolAtom { known: None, .. }
             ));
             head.check_predicate_arguments(&def, holder, &form.arguments(90, 92))
@@ -1676,8 +1679,8 @@ fn known_boolean_captures_select_induction_without_pinning_entry_truth() {
             };
             assert_eq!(
                 widened.predicate_argument_equality(
-                    &widened.predicates[&holder],
-                    entry.predicates[&holder].logical_parameters[0].clone(),
+                    &widened.predicates.finite[&holder],
+                    entry.predicates.finite[&holder].logical_parameters[0].clone(),
                     literal.clone(),
                     &mut LogicBudget::default()
                 ),
@@ -1687,8 +1690,8 @@ fn known_boolean_captures_select_induction_without_pinning_entry_truth() {
             exhausted.charge(MAX_SUBSTITUTION_NODES).unwrap();
             assert_eq!(
                 widened.predicate_argument_equality(
-                    &widened.predicates[&holder],
-                    entry.predicates[&holder].logical_parameters[0].clone(),
+                    &widened.predicates.finite[&holder],
+                    entry.predicates.finite[&holder].logical_parameters[0].clone(),
                     literal,
                     &mut exhausted
                 ),

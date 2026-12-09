@@ -1,9 +1,15 @@
 //! Typed, erased resource effects. They name locals, never runtime expressions.
 use super::*;
+mod inductive;
+mod inductive_action;
+mod inductive_interface;
+mod inductive_schema;
+pub(super) mod inductive_source;
 mod logic;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HirPredicateActionKind {
+    Inductive(crate::InductivePredicateAction<HirLocalId, HirLocalId>),
     Fold {
         holder: u32,
         locals: Vec<HirLocalId>,
@@ -37,7 +43,17 @@ pub(super) fn validate_predicate_actions(
 ) -> Result<(), HirProgramValidationError> {
     use super::program::require;
     for predicate in program.predicates() {
-        if let Some(body) = &predicate.representation {
+        if let Some(crate::PredicateBody::Inductive(body)) = &predicate.representation {
+            require(
+                predicate.body.is_none()
+                    && predicate.binders.is_empty()
+                    && inductive_schema::validate(program, predicate.module, body),
+                "predicate",
+                predicate.id.index(),
+                "invalid inductive predicate representation",
+            )?;
+        }
+        if let Some(crate::PredicateBody::Finite(body)) = &predicate.representation {
             let valid = predicate.body.is_none()
                 && predicate.binders.is_empty()
                 && valid_representation(program, body, predicate.module)
@@ -63,10 +79,31 @@ pub(super) fn validate_predicate_actions(
         "interface budget exceeded",
     )?;
     for (index, interface) in program.specs().predicate_interfaces.iter().enumerate() {
+        if let Some(crate::PredicateBody::Inductive(body)) = program
+            .predicate(interface.predicate)
+            .and_then(|p| p.representation.as_ref())
+        {
+            require(
+                inductive_interface::valid(program, interface, body)
+                    && interface.parameters.iter().all(|parameter| {
+                        interface_bindings.insert((
+                            interface.function,
+                            interface.ensures,
+                            false,
+                            *parameter,
+                            vec![],
+                        ))
+                    }),
+                "predicate interface",
+                index,
+                "invalid or overlapping inductive interface",
+            )?;
+            continue;
+        }
         let f = program.function_by_id(interface.function);
         let representation = program
             .predicate(interface.predicate)
-            .and_then(|p| p.representation.as_ref());
+            .and_then(|p| p.representation.as_ref().and_then(|body| body.as_finite()));
         let valid = f.zip(representation).is_some_and(|(f, r)| {
             r.has_supported_interface_witnesses()
                 && interface.arguments.values.is_empty()
@@ -156,14 +193,17 @@ pub(super) fn validate_predicate_actions(
     for (index, action) in program.specs().predicate_actions.iter().enumerate() {
         let function = program.function_by_id(action.function);
         let declaration = program.predicate(action.predicate);
-        let body = declaration.and_then(|p| p.representation.as_ref());
+        let body =
+            declaration.and_then(|p| p.representation.as_ref().and_then(|body| body.as_finite()));
         let locals = function.and_then(|f| f.body()).map(|b| &b.locals);
+        let recursive = matches!(action.kind, HirPredicateActionKind::Inductive(_));
         let valid = action.id as usize == index
-            && valid_action_witnesses(program, action)
+            && (if recursive { inductive_action::valid(program, action) } else { valid_action_witnesses(program, action) })
             && seen.remove(&action.id) == Some(vec![(action.function, action.span)])
             && function.zip(declaration).is_some_and(|(f,p)| f.module == p.module)
-            && body.is_some()
+            && (recursive || body.is_some())
             && match &action.kind {
+                HirPredicateActionKind::Inductive(_) => true,
                 HirPredicateActionKind::Fold { locals: bindings, .. } | HirPredicateActionKind::Unfold { locals: bindings, .. } => {
                     body.zip(locals).is_some_and(|(body, locals)| {
                         bindings.len() == body.resources.len() && bindings.iter().collect::<BTreeSet<_>>().len() == bindings.len() && bindings.iter().zip(&body.resources).all(|(id, resource)| {
@@ -198,13 +238,32 @@ impl Elaborator {
         for (module, file) in files.iter().enumerate() {
             self.current_module = module;
             for declaration in &file.predicates {
+                let super::super::AstPredicateBody::Finite(body) = &declaration.body else {
+                    let body = self.elaborate_inductive_definition(declaration)?;
+                    let id = HirPredicateId::new(self.predicates.len() as u32);
+                    self.predicate_names
+                        .insert(self.declaration_key(&declaration.name), id);
+                    self.predicates.push(HirPredicate {
+                        id,
+                        module: HirModuleId::new(module as u32),
+                        name: self.declaration_key(&declaration.name),
+                        binders: Vec::new(),
+                        body: None,
+                        representation: Some(crate::PredicateBody::Inductive(Box::new(body))),
+                        span: declaration.span,
+                    });
+                    continue;
+                };
                 let bad = || {
                     FrontendFailure::unsupported(
                         declaration.span,
                         "predicate bodies require finite owned storage, validated initialization ranges and 64-bit word bounds",
                     )
                 };
-                if declaration.parameters.is_empty() || declaration.parameters.len() > 64 {
+                if declaration.parameters.is_empty()
+                    || declaration.parameters.len()
+                        > crate::predicate_logic::MAX_PREDICATE_PARAMETERS
+                {
                     return Err(bad());
                 }
                 let mut resources = Vec::new();
@@ -258,7 +317,7 @@ impl Elaborator {
                 let mut witnesses = Vec::new();
                 let mut witness_names = BTreeSet::new();
                 let mut aliases = BTreeMap::new();
-                for witness in &declaration.witnesses {
+                for witness in &body.witnesses {
                     if witness.name.is_empty()
                         || parameter_names.contains(&witness.name)
                         || !witness_names.insert(witness.name.clone())
@@ -336,7 +395,7 @@ impl Elaborator {
                 let mut owned = BTreeSet::new();
                 let mut bounds = Vec::new();
                 let mut prefixes = Vec::new();
-                for source_clause in &declaration.clauses {
+                for source_clause in &body.clauses {
                     let mut clause = source_clause.clone();
                     substitute_predicate_witnesses(&mut clause, &aliases);
                     match &clause.kind {
@@ -504,13 +563,15 @@ impl Elaborator {
                     name: self.declaration_key(&declaration.name),
                     binders: Vec::new(),
                     body: None,
-                    representation: Some(crate::PredicateRepresentation {
-                        logic,
-                        resources,
-                        bounds,
-                        prefixes,
-                        witnesses,
-                    }),
+                    representation: Some(crate::PredicateBody::Finite(
+                        crate::PredicateRepresentation {
+                            logic,
+                            resources,
+                            bounds,
+                            prefixes,
+                            witnesses,
+                        },
+                    )),
                     span: declaration.span,
                 });
             }
@@ -630,7 +691,23 @@ impl Elaborator {
                 "predicate representation is private to its defining module",
             ));
         }
-        let representation = declaration.representation.as_ref().unwrap().clone();
+        if let Some(crate::PredicateBody::Inductive(body)) = &declaration.representation {
+            return self.elaborate_inductive_action(
+                predicate,
+                &body.clone(),
+                operation,
+                arguments,
+                explicit,
+                opened,
+                span,
+            );
+        }
+        let representation = declaration
+            .representation
+            .as_ref()
+            .and_then(|body| body.as_finite())
+            .unwrap()
+            .clone();
         let resources = &representation.resources;
         if arguments.len() != resources.len() + representation.logic.parameters.len() {
             return Err(FrontendFailure::elaboration(
@@ -712,7 +789,9 @@ impl Elaborator {
             for name in opened {
                 if !seen.insert(name)
                     || self.scopes.iter().any(|s| {
-                        s.bindings.contains_key(name) || s.ghost_bindings.contains_key(name)
+                        s.bindings.contains_key(name)
+                            || s.ghost_bindings.contains_key(name)
+                            || s.inductive_ghost_bindings.contains_key(name)
                     })
                 {
                     return Err(FrontendFailure::elaboration(
@@ -1217,6 +1296,8 @@ pub struct HirPredicateInterface {
     /// Parameter indices, or `[0]` for an ordinary result postcondition.
     pub parameters: Vec<u32>,
     pub fields: Vec<Vec<HirFieldId>>,
+    /// Finite: scalar expressions. Inductive: direct typed inputs in predicate
+    /// parameter order, with empty values/arguments and a unique owner root.
     pub arguments: crate::predicate_logic::WitnessArguments<HirTypeId, HirLocalId>,
     pub span: ByteSpan,
 }
@@ -1247,10 +1328,23 @@ impl Elaborator {
         let Some(id) = self.predicate_names.get(&self.key(callee)).copied() else {
             return Ok(false);
         };
+        if let Some(crate::PredicateBody::Inductive(body)) =
+            &self.predicates[id.index()].representation
+        {
+            let body = body.clone();
+            self.inductive_contract(clause, id, &body, &arguments)?;
+            return Ok(true);
+        }
         let body = self.predicates[id.index()]
             .representation
             .as_ref()
-            .unwrap()
+            .and_then(|body| body.as_finite())
+            .ok_or_else(|| {
+                FrontendFailure::unsupported(
+                    clause.span,
+                    "predicate interface requires a resource representation",
+                )
+            })?
             .clone();
         if !body.has_supported_interface_witnesses() {
             return Err(FrontendFailure::unsupported(
@@ -1479,7 +1573,7 @@ fn valid_action_witnesses(program: &HirProgram, action: &HirPredicateAction) -> 
     };
     let Some(body) = program
         .predicate(action.predicate)
-        .and_then(|p| p.representation.as_ref())
+        .and_then(|p| p.representation.as_ref().and_then(|body| body.as_finite()))
     else {
         return false;
     };

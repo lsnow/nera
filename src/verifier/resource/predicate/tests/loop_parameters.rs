@@ -164,8 +164,15 @@ fn changing_public_parameters_require_the_current_header_actual_on_every_backedg
         *overwritten.value_mut(SLOT).unwrap() = value;
         assert!(!overwritten.loop_resources_match_with_parameters(&entry, &[], &repacked, &plan));
         let mut relabeled = good;
-        let package = relabeled.predicates.remove(&PredicateHolder(0)).unwrap();
-        relabeled.predicates.insert(PredicateHolder(99), package);
+        let package = relabeled
+            .predicates
+            .finite
+            .remove(&PredicateHolder(0))
+            .unwrap();
+        relabeled
+            .predicates
+            .finite
+            .insert(PredicateHolder(99), package);
         assert!(relabeled.loop_resources_match_with_parameters(&entry, &[], &repacked, &plan));
     }
 }
@@ -250,6 +257,7 @@ fn affine_captures_select_templates_but_foreign_captures_do_not() {
     let mut affine = entry.clone();
     let parameter = &mut affine
         .predicates
+        .finite
         .get_mut(&PredicateHolder(0))
         .unwrap()
         .logical_parameters[0];

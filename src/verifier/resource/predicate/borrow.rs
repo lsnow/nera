@@ -149,6 +149,7 @@ impl ResourceState {
     /// Observations only. Never import facts from the predicate declaration.
     pub(in crate::verifier) fn closed_predicate_checks(&self) -> Vec<(PredicateHolder, bool)> {
         self.predicates
+            .finite
             .iter()
             .filter(|(_, p)| p.folded && p.borrowed_by.is_empty())
             .map(|(holder, p)| (*holder, self.predicate_representation_valid(p)))
@@ -271,7 +272,7 @@ impl ResourceState {
     /// this state must never replace the execution state or grant runtime access.
     pub(in crate::verifier) fn predicate_observation_view(&self) -> Self {
         let mut view = self.clone();
-        for holder in self.predicates.keys() {
+        for holder in self.predicates.finite.keys() {
             // This adapter checks the actual closed representation and exact
             // consumed carriers. It neither opens logical binders nor ends a
             // child loan; each observation must separately prove disjointness.

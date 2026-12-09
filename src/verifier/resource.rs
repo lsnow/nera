@@ -7,9 +7,13 @@ use crate::{
     VirValueId, VirVariantId,
 };
 
+mod address_contents;
+mod address_origin;
+pub(crate) use address_origin::AddressOrigin;
 mod bytes;
 mod cfg_projection;
 mod contents;
+pub mod inductive;
 mod initialization;
 mod instance;
 mod loan;

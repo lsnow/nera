@@ -9,9 +9,11 @@ mod call;
 mod cleanup;
 mod handoff;
 mod join;
+mod ledger;
 mod logic;
 mod loop_parameters;
 mod loops;
+pub(super) use ledger::PredicateLedger;
 pub(in crate::verifier) use loop_parameters::LoopPredicateParameters;
 mod fields;
 mod matching;
@@ -32,6 +34,14 @@ const MAX_PREDICATE_LOCAL_ALIASES: usize = 256;
 /// A ghost carrier, distinct from all runtime pointer/value identities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PredicateHolder(pub u32);
+
+/// How a checked runtime move must treat the destination permission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::verifier) enum PredicateCarrierMove {
+    Untracked,
+    Sealed,
+    Opened,
+}
 
 /// Pure operands used by the specification adapter; none denotes authority.
 #[derive(Clone, Copy)]
@@ -127,6 +137,7 @@ impl PredicateDefinition {
         let body = predicate
             .representation
             .as_ref()
+            .and_then(|body| body.as_finite())
             .ok_or(PredicateError::InvalidDefinition)?;
         if !body.has_valid_projected_witnesses() {
             return Err(PredicateError::InvalidDefinition);
@@ -418,27 +429,50 @@ pub struct PredicateEvidence {
 
 impl ResourceState {
     pub(in crate::verifier) fn predicate_references_loan(&self, id: crate::VirLoanId) -> bool {
-        self.predicates.values().any(|p| {
-            p.borrowed_by.values().any(|loan| *loan == id)
-                || p.resources
-                    .iter()
-                    .any(|r| r.permission.authority() == PermissionAuthority::Loan(id))
-        })
+        self.inductive_references_loan(id)
+            || self.predicates.finite.values().any(|p| {
+                p.borrowed_by.values().any(|loan| *loan == id)
+                    || p.resources
+                        .iter()
+                        .any(|r| r.permission.authority() == PermissionAuthority::Loan(id))
+            })
     }
 
     pub(in crate::verifier) fn predicate_references_allocation(
         &self,
         id: AbstractAllocationId,
     ) -> bool {
-        self.predicates.values().any(|p| {
+        self.inductive_references_allocation(id) || self.finite_references_allocation(id)
+    }
+
+    pub(super) fn finite_references_allocation(&self, id: AbstractAllocationId) -> bool {
+        self.predicates.finite.values().any(|p| {
             p.resources
                 .iter()
                 .any(|r| r.allocation == id || r.storage.is_some_and(|(storage, _)| storage == id))
         })
     }
 
+    pub(super) fn finite_references_allocation_budgeted(
+        &self,
+        id: AbstractAllocationId,
+        budget: &mut crate::predicate_logic::LogicBudget,
+    ) -> Result<bool, crate::predicate_logic::LogicError> {
+        for p in self.predicates.finite.values() {
+            budget.charge(1)?;
+            budget.charge(p.resources.len())?;
+            if p.resources
+                .iter()
+                .any(|r| r.allocation == id || r.storage.is_some_and(|(storage, _)| storage == id))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) fn forget_predicate_local_alias(&mut self, id: VirValueId) {
-        for instance in self.predicates.values_mut() {
+        for instance in self.predicates.finite.values_mut() {
             instance.logical_local_aliases.remove(&id);
         }
     }
@@ -447,9 +481,10 @@ impl ResourceState {
         &self,
         remapper: &ExpressionRemapper,
         renames: &[(VirValueId, VirValueId)],
-    ) -> BTreeMap<PredicateHolder, PredicateInstance> {
+    ) -> PredicateLedger {
         let mut result = self.predicates.clone();
-        for instance in result.values_mut() {
+        self.project_inductive_carriers(&mut result, remapper, renames);
+        for instance in result.finite.values_mut() {
             let mut aliases = BTreeMap::new();
             // A numeric input may be passed to several block parameters.
             // Inspect all actual edge arguments, including sources with no
@@ -484,22 +519,33 @@ impl ResourceState {
     }
 
     pub(super) fn inherit_predicate_scalar_aliases(&mut self, frame: &Self) {
-        for (holder, instance) in &mut self.predicates {
-            if let Some(before) = frame.predicates.get(holder) {
+        for (holder, instance) in &mut self.predicates.finite {
+            if let Some(before) = frame.predicates.finite.get(holder) {
                 instance.logical_local_aliases = before.logical_local_aliases.clone();
             }
         }
     }
 
-    /// Transfer the sealed token along an ordinary runtime permission move.
-    /// The destination remains consumed for reads, writes, loans and free.
+    /// Number of finite resource slots claiming this exact SSA carrier.
+    pub(super) fn finite_carrier_claims(&self, source: VirValueId) -> usize {
+        self.predicates
+            .finite
+            .values()
+            .flat_map(|p| &p.resources)
+            .filter(|r| r.carrier == Some(source))
+            .count()
+    }
+
+    /// Transfer a tracked carrier along an ordinary runtime permission move.
+    /// Sealed destinations remain consumed; opened heads retain usable authority.
     pub(in crate::verifier) fn move_predicate_carrier(
         &mut self,
         source: VirValueId,
         destination: VirValueId,
-    ) -> Result<bool, PredicateError> {
+    ) -> Result<PredicateCarrierMove, PredicateError> {
         let matches: Vec<_> = self
             .predicates
+            .finite
             .iter()
             .flat_map(|(holder, instance)| {
                 instance
@@ -511,14 +557,24 @@ impl ResourceState {
                     })
             })
             .collect();
+        let inductive = self.inductive_carrier_claims(source);
+        if inductive != 0 {
+            if !matches.is_empty() {
+                return Err(PredicateError::AliasedAuthority);
+            }
+            return self.move_inductive_carrier(source, destination);
+        }
+        if !matches.is_empty() && self.inductive_carrier_reserved(destination) {
+            return Err(PredicateError::HolderOccupied);
+        }
         let [(holder, index)] = matches.as_slice() else {
             return if matches.is_empty() {
-                Ok(false)
+                Ok(PredicateCarrierMove::Untracked)
             } else {
                 Err(PredicateError::AliasedAuthority)
             };
         };
-        let instance = &self.predicates[holder];
+        let instance = &self.predicates.finite[holder];
         if !instance.borrowed_by.is_empty() {
             return Err(PredicateError::Borrowed);
         }
@@ -534,8 +590,9 @@ impl ResourceState {
         if self.value(source) != Some(&AbstractValue::Permission(permission)) {
             return Err(PredicateError::MissingAuthority);
         }
-        self.predicates.get_mut(holder).unwrap().resources[*index].carrier = Some(destination);
-        Ok(true)
+        self.predicates.finite.get_mut(holder).unwrap().resources[*index].carrier =
+            Some(destination);
+        Ok(PredicateCarrierMove::Sealed)
     }
 
     fn carried_predicate_holder(
@@ -544,6 +601,7 @@ impl ResourceState {
         bindings: &[PredicateBinding],
     ) -> Result<PredicateHolder, PredicateError> {
         self.predicates
+            .finite
             .iter()
             .find_map(|(holder, instance)| {
                 (instance.definition == *definition
@@ -566,13 +624,13 @@ impl ResourceState {
         bindings: &[PredicateBinding],
     ) -> Result<(), PredicateError> {
         let source = self.carried_predicate_holder(definition, bindings)?;
-        if source != destination && self.predicates.contains_key(&destination) {
+        if source != destination && self.predicates.contains(&destination) {
             return Err(PredicateError::HolderOccupied);
         }
         self.predicate_unfold(definition, module, source, bindings, true)?;
         if source != destination {
-            let instance = self.predicates.remove(&source).unwrap();
-            self.predicates.insert(destination, instance);
+            let instance = self.predicates.finite.remove(&source).unwrap();
+            self.predicates.insert_finite(destination, instance)?;
         }
         Ok(())
     }
@@ -587,6 +645,7 @@ impl ResourceState {
     ) -> Result<(), PredicateError> {
         let holder = self
             .predicates
+            .finite
             .iter()
             .find_map(|(holder, instance)| {
                 (instance.definition == *definition
@@ -602,7 +661,7 @@ impl ResourceState {
         // Reuse the canonical unique-carrier, pointer and outstanding-loan checks.
         let mut next = self.clone();
         next.predicate_unfold(definition, definition.module, holder, bindings, true)?;
-        next.predicates.remove(&holder);
+        next.predicates.finite.remove(&holder);
         *self = next;
         Ok(())
     }
@@ -628,6 +687,7 @@ impl ResourceState {
     ) -> Result<(), PredicateError> {
         let (holder, _) = self
             .predicates
+            .finite
             .iter()
             .find(|(_, instance)| {
                 instance.folded
@@ -655,6 +715,7 @@ impl ResourceState {
     ) -> Result<(), PredicateError> {
         let instance = self
             .predicates
+            .finite
             .get(&holder)
             .ok_or(PredicateError::MissingHolder)?;
         if !instance.folded
@@ -696,7 +757,7 @@ impl ResourceState {
                 AbstractValue::Permission(resource.permission),
             );
         }
-        self.predicates.remove(&holder);
+        self.predicates.finite.remove(&holder);
         Ok(())
     }
 
@@ -705,7 +766,7 @@ impl ResourceState {
     ) -> Result<PredicateHolder, PredicateError> {
         (0..=MAX_PREDICATE_INSTANCES as u32)
             .map(|n| PredicateHolder(u32::MAX - n))
-            .find(|h| !self.predicates.contains_key(h))
+            .find(|h| !self.predicates.contains(h))
             .ok_or(PredicateError::Budget)
     }
 
@@ -738,7 +799,7 @@ impl ResourceState {
         arguments: &crate::predicate_logic::WitnessArguments<VirMemoryAccess, VirValueId>,
         entry: bool,
     ) -> Result<(), PredicateError> {
-        if self.predicates.contains_key(&holder) {
+        if self.predicates.contains(&holder) {
             return Err(PredicateError::HolderOccupied);
         }
         if !arguments.values.is_empty() {
@@ -849,10 +910,10 @@ impl ResourceState {
             true,
             None,
         )?;
-        if !candidate.predicates[&holder]
+        if !candidate.predicates.finite[&holder]
             .logical_initialization
             .is_empty()
-            && !candidate.predicate_representation_valid(&candidate.predicates[&holder])
+            && !candidate.predicate_representation_valid(&candidate.predicates.finite[&holder])
         {
             return Err(PredicateError::UnprovedRepresentation);
         }
@@ -860,8 +921,10 @@ impl ResourceState {
         Ok(())
     }
 
+    /// Finite representation view only. Boundary and capacity checks must also
+    /// account for inductive entries in the shared ledger.
     pub fn predicate_instances(&self) -> &BTreeMap<PredicateHolder, PredicateInstance> {
-        &self.predicates
+        &self.predicates.finite
     }
 
     /// Every observable module/call boundary must restore open invariants.
@@ -870,26 +933,35 @@ impl ResourceState {
         &self,
         transferred: &[PredicateHolder],
     ) -> Result<(), PredicateError> {
-        if self.predicates.values().any(|p| !p.borrowed_by.is_empty()) {
+        if !self.predicates.inductive.is_empty() {
+            return Err(PredicateError::OutstandingCleanup);
+        }
+        if self
+            .predicates
+            .finite
+            .values()
+            .any(|p| !p.borrowed_by.is_empty())
+        {
             return Err(PredicateError::Borrowed);
         }
         let selected: BTreeSet<_> = transferred.iter().copied().collect();
         if selected.len() != transferred.len()
-            || selected.iter().any(|h| !self.predicates.contains_key(h))
+            || selected.iter().any(|h| !self.predicates.contains(h))
         {
             return Err(PredicateError::InvalidBinding);
         }
-        if self.predicates.values().any(|p| !p.folded) {
+        if self.predicates.finite.values().any(|p| !p.folded) {
             return Err(PredicateError::OpenBoundary);
         }
         if self
             .predicates
+            .finite
             .values()
             .any(|p| !self.predicate_representation_valid(p))
         {
             return Err(PredicateError::UnprovedRepresentation);
         }
-        if self.predicates.keys().any(|h| !selected.contains(h)) {
+        if self.predicates.finite.keys().any(|h| !selected.contains(h)) {
             return Err(PredicateError::OutstandingCleanup);
         }
         Ok(())
@@ -939,7 +1011,10 @@ impl ResourceState {
         if module != definition.module {
             return Err(PredicateError::PrivateRepresentation);
         }
-        if let Some(old) = self.predicates.get(&holder) {
+        if self.predicates.inductive.contains_key(&holder) {
+            return Err(PredicateError::HolderOccupied);
+        }
+        if let Some(old) = self.predicates.finite.get(&holder) {
             if old.definition != *definition {
                 return Err(PredicateError::WrongDeclaration);
             }
@@ -996,15 +1071,18 @@ impl ResourceState {
             if !seen.insert(id) {
                 return Err(PredicateError::AliasedAuthority);
             }
-            if self.predicates.iter().any(|(h, p)| {
-                *h != holder
-                    && p.resources.iter().any(|r| {
-                        r.allocation == id || r.storage.is_some_and(|(storage, _)| storage == id)
-                    })
-                    && !borrowed.is_some_and(|loan| {
-                        self.predicate_handoff_ancestor(p, loan, definition, id)
-                    })
-            }) {
+            if self.inductive_references_allocation(id)
+                || self.predicates.finite.iter().any(|(h, p)| {
+                    *h != holder
+                        && p.resources.iter().any(|r| {
+                            r.allocation == id
+                                || r.storage.is_some_and(|(storage, _)| storage == id)
+                        })
+                        && !borrowed.is_some_and(|loan| {
+                            self.predicate_handoff_ancestor(p, loan, definition, id)
+                        })
+                })
+            {
                 return Err(PredicateError::AliasedAuthority);
             }
             let allocation = self
@@ -1086,7 +1164,7 @@ impl ResourceState {
                 return Err(PredicateError::UnprovedRepresentation);
             }
         }
-        if let Some(old) = self.predicates.get(&holder)
+        if let Some(old) = self.predicates.finite.get(&holder)
             && old
                 .resources
                 .iter()
@@ -1100,7 +1178,7 @@ impl ResourceState {
         // allocations do not make owner and loan capabilities interchangeable,
         // nor do they identify distinct loans. A scoped handoff must preserve
         // a separate restoration obligation; Fold cannot perform that handoff.
-        if let Some(old) = self.predicates.get(&holder)
+        if let Some(old) = self.predicates.finite.get(&holder)
             && old
                 .resources
                 .iter()
@@ -1151,7 +1229,7 @@ impl ResourceState {
             };
             p.mark_consumed();
         }
-        self.predicates.insert(
+        self.predicates.insert_finite(
             holder,
             PredicateInstance {
                 definition: definition.clone(),
@@ -1167,7 +1245,7 @@ impl ResourceState {
                 logical_local_aliases: captured.local_aliases,
                 opening_action: None,
             },
-        );
+        )?;
         Ok(())
     }
 
@@ -1184,6 +1262,7 @@ impl ResourceState {
         }
         let instance = self
             .predicates
+            .finite
             .get(&holder)
             .ok_or(PredicateError::MissingHolder)?;
         if instance.definition != *definition {
@@ -1270,10 +1349,10 @@ impl ResourceState {
                 AbstractValue::Permission(resource.permission),
             );
         }
-        if !self.predicate_representation_valid(&self.predicates[&holder]) {
+        if !self.predicate_representation_valid(&self.predicates.finite[&holder]) {
             return Err(PredicateError::UnprovedRepresentation);
         }
-        let instance = self.predicates.get_mut(&holder).unwrap();
+        let instance = self.predicates.finite.get_mut(&holder).unwrap();
         instance.folded = false;
         instance.opening_action = None;
         instance.logic_scope = opened_scope;
@@ -1360,6 +1439,7 @@ pub fn transfer_predicate(
             output.unfold_carried_predicate(definition, module, *holder, bindings)?;
             output
                 .predicates
+                .finite
                 .get_mut(holder)
                 .ok_or(PredicateError::MissingHolder)?
                 .opening_action = Some(*action);
@@ -1371,11 +1451,12 @@ pub fn transfer_predicate(
             source,
             destination,
         } => {
-            if output.predicates.contains_key(destination) {
+            if output.predicates.contains(destination) {
                 return Err(PredicateError::HolderOccupied);
             }
             let instance = output
                 .predicates
+                .finite
                 .get(source)
                 .ok_or(PredicateError::MissingHolder)?;
             if instance.definition != *definition {
@@ -1387,8 +1468,8 @@ pub fn transfer_predicate(
             if !instance.borrowed_by.is_empty() {
                 return Err(PredicateError::Borrowed);
             }
-            let instance = output.predicates.remove(source).unwrap();
-            output.predicates.insert(*destination, instance);
+            let instance = output.predicates.finite.remove(source).unwrap();
+            output.predicates.insert_finite(*destination, instance)?;
         }
         PredicateEffect::Finish { holder } => {
             if module != definition.module {
@@ -1396,6 +1477,7 @@ pub fn transfer_predicate(
             }
             let instance = output
                 .predicates
+                .finite
                 .get(holder)
                 .ok_or(PredicateError::MissingHolder)?;
             if instance.definition != *definition {
@@ -1420,7 +1502,7 @@ pub fn transfer_predicate(
             {
                 return Err(PredicateError::OutstandingCleanup);
             }
-            output.predicates.remove(holder);
+            output.predicates.finite.remove(holder);
         }
     }
     Ok(PredicateEvidence {

@@ -305,7 +305,7 @@ fn empty_resource_storage_does_not_create_a_value_and_old_schema_is_rejected() {
     let output = accepted(source);
     assert_eq!(output.hir().unwrap().version(), nera::HirVersion::CURRENT);
     let unit = output.vir().unwrap().as_unit();
-    assert_eq!(unit.version, nera::VirUnitVersion::V54);
+    assert_eq!(unit.version, nera::VirUnitVersion::V64);
     assert!(unit.stable_dump().contains("resource.storage.reset"));
     let mut old = unit.clone();
     old.version = nera::VirUnitVersion::V10;

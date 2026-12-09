@@ -357,7 +357,7 @@ fn validate_spec_snapshot(
             };
             open.id == action && open.function == function && visible
                 && matches!(open.kind, crate::HirPredicateActionKind::Unfold { holder: h, .. } if h == holder)
-                && program.predicate(open.predicate).and_then(|p|p.representation.as_ref())
+                && program.predicate(open.predicate).and_then(|p|p.representation.as_ref().and_then(|body| body.as_finite()))
                     .and_then(|r| r.logic.existentials.get(binder as usize)).is_some_and(|b|
                         matches!((b.ty, program.type_kind(term.ty)),
                             (crate::predicate_logic::LogicType::U64, Some(HirTypeKind::Integer(HirIntegerType::U64)))

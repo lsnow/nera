@@ -4,6 +4,7 @@ use super::*;
 impl ResourceState {
     pub(in crate::verifier) fn predicate_cleanup_checks(&self) -> Vec<(PredicateHolder, bool)> {
         self.predicates
+            .finite
             .iter()
             .filter(|(_, p)| p.dropping)
             .map(|(h, p)| (*h, self.predicate_cleanup_valid(p)))
@@ -107,6 +108,7 @@ impl ResourceState {
     ) -> Option<(PredicateHolder, AbstractPermission)> {
         let mut matches = self
             .predicates
+            .finite
             .iter()
             .filter(|(_, p)| p.resources.iter().any(|r| r.carrier == Some(carrier)));
         let (holder, group) = matches.next()?;
@@ -146,6 +148,7 @@ impl ResourceState {
     ) -> Option<PredicateHolder> {
         let mut matches = self
             .predicates
+            .finite
             .iter()
             .filter(|(_, p)| p.resources.iter().any(|r| r.carrier == Some(carrier)));
         let (holder, group) = matches.next()?;
@@ -203,7 +206,7 @@ impl ResourceState {
         holder: PredicateHolder,
     ) -> bool {
         let mut next = self.clone();
-        let Some(p) = next.predicates.get_mut(&holder) else {
+        let Some(p) = next.predicates.finite.get_mut(&holder) else {
             return false;
         };
         if (!p.folded && !p.dropping) || !p.borrowed_by.is_empty() {
@@ -218,10 +221,10 @@ impl ResourceState {
         p.logical_facts.clear();
         p.logical_initialization.clear();
         p.logical_local_aliases.clear();
-        if !next.predicate_cleanup_valid(&next.predicates[&holder]) {
+        if !next.predicate_cleanup_valid(&next.predicates.finite[&holder]) {
             return false;
         }
-        if next.predicates[&holder]
+        if next.predicates.finite[&holder]
             .resources
             .iter()
             .all(|r| next.predicate_resource_retired(r))
@@ -238,7 +241,7 @@ impl ResourceState {
         holder: PredicateHolder,
     ) -> bool {
         let mut next = self.clone();
-        let Some(p) = next.predicates.get(&holder) else {
+        let Some(p) = next.predicates.finite.get(&holder) else {
             return false;
         };
         if (!p.folded && !p.dropping)
@@ -258,7 +261,7 @@ impl ResourceState {
                 _ => None,
             })
             .collect();
-        next.predicates.remove(&holder);
+        next.predicates.finite.remove(&holder);
         if next.restore_ended_predicate_lenders(&ended).is_err() {
             return false;
         }

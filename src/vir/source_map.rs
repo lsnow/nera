@@ -452,6 +452,16 @@ impl VirSourceMap {
                         | VirUnitVersion::V52
                         | VirUnitVersion::V53
                         | VirUnitVersion::V54
+                        | VirUnitVersion::V55
+                        | VirUnitVersion::V56
+                        | VirUnitVersion::V57
+                        | VirUnitVersion::V58
+                        | VirUnitVersion::V59
+                        | VirUnitVersion::V60
+                        | VirUnitVersion::V61
+                        | VirUnitVersion::V62
+                        | VirUnitVersion::V63
+                        | VirUnitVersion::V64
                 )
             {
                 return Err(VirSourceMapErrorKind::GeneratedReasonRequiresV6 {
@@ -832,6 +842,7 @@ fn required_runtime_locations(runtime: &RuntimeVirProgram) -> Vec<RequiredLocati
                     generated_reason: matches!(
                         instruction.instruction,
                         VirInstruction::LoanBegin { .. }
+                            | VirInstruction::LoanBeginChecked { .. }
                             | VirInstruction::LoanAliasShared { .. }
                             | VirInstruction::LoanReborrow { .. }
                             | VirInstruction::LoanEnd { .. }
@@ -1086,6 +1097,7 @@ fn generated_reason_matches(
                     matches!(
                         instruction.instruction,
                         VirInstruction::LoanBegin { .. }
+                            | VirInstruction::LoanBeginChecked { .. }
                             | VirInstruction::LoanAliasShared { .. }
                             | VirInstruction::LoanReborrow { .. }
                             | VirInstruction::LoanEnd { .. }

@@ -511,7 +511,7 @@ impl<'environment> TransferBuilder<'environment> {
             }
             VirInstruction::Constant { result, value } => {
                 let fact = match value {
-                    VirConstant::NullPointer(_) => AbstractValue::Pointer(unknown_pointer()),
+                    VirConstant::NullPointer(_) => AbstractValue::Pointer(AbstractPointer::null()),
                     VirConstant::U64(value) => AbstractValue::U64(U64Interval::exact(*value)),
                     VirConstant::Bool(true) => AbstractValue::Bool(AbstractBool::True),
                     VirConstant::Bool(false) => AbstractValue::Bool(AbstractBool::False),
@@ -828,6 +828,22 @@ impl<'environment> TransferBuilder<'environment> {
                     .memory
                     .raw_address_pointee(*raw_type)
                     .ok_or(TransferError::InvalidValidatedMemoryAccess(*raw_type))?;
+                if let Some(pointer) = self.state.inductive_root_address(
+                    self.memory,
+                    access,
+                    super::PredicateBinding {
+                        pointer: *base,
+                        permission: *source_permission,
+                    },
+                ) {
+                    self.require(
+                        ResourceObligationKind::PredicateAddressObservable {
+                            permission: *source_permission,
+                        },
+                        ObligationStatus::Proven,
+                    );
+                    return self.define(*result, AbstractValue::Pointer(pointer));
+                }
                 let required = if mutability == crate::VirMutability::Mutable {
                     AccessPermission::Write
                 } else {
@@ -995,6 +1011,11 @@ impl<'environment> TransferBuilder<'environment> {
                 reference_result,
                 permission_result,
             } => self.loan_begin(*effect, *reference_result, *permission_result),
+            VirInstruction::LoanBeginChecked {
+                effect,
+                reference_result,
+                permission_result,
+            } => self.loan_begin_checked(*effect, *reference_result, *permission_result),
             VirInstruction::LoanAliasShared {
                 effect,
                 reference_result,
@@ -2413,6 +2434,7 @@ fn definite_write_range(offset: U64Interval, width: u64) -> Option<ByteRange> {
 const fn known_provenance_status(provenance: AbstractProvenance) -> ObligationStatus {
     match provenance {
         AbstractProvenance::Known(_) => ObligationStatus::Proven,
+        AbstractProvenance::Null => ObligationStatus::Refuted,
         AbstractProvenance::Unknown => ObligationStatus::Unknown,
     }
 }
@@ -2482,6 +2504,7 @@ fn provenance_match_status(
     match provenance {
         AbstractProvenance::Known(found) if found == allocation => ObligationStatus::Proven,
         AbstractProvenance::Known(_) => ObligationStatus::Refuted,
+        AbstractProvenance::Null => ObligationStatus::Refuted,
         AbstractProvenance::Unknown => ObligationStatus::Unknown,
     }
 }

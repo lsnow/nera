@@ -21,7 +21,7 @@ fn checked_call_imports_match_loop_packages_by_actual_carriers() {
     let original = returned.clone();
     for mutation in 0..9 {
         let mut bad = returned.clone();
-        let instance = bad.predicates.get_mut(&PredicateHolder(19)).unwrap();
+        let instance = bad.predicates.finite.get_mut(&PredicateHolder(19)).unwrap();
         match mutation {
             0 => instance.resources[0].carrier = None,
             1 => instance.resources[0].carrier = Some(VirValueId::new(99)),
@@ -46,7 +46,7 @@ fn checked_call_imports_match_loop_packages_by_actual_carriers() {
             7 => instance.opening_action = Some(7),
             _ => {
                 let copy = instance.clone();
-                bad.predicates.insert(PredicateHolder(20), copy);
+                bad.predicates.finite.insert(PredicateHolder(20), copy);
             }
         }
         assert!(
@@ -68,7 +68,7 @@ fn repacked_groups_match_bijectively_even_when_return_holder_numbers_swap() {
         .remove(&AbstractAllocationId::new(0))
         .unwrap();
     entry.define_allocation(other_id, allocation).unwrap();
-    let old = entry.predicates[&PredicateHolder(0)].resources[0].clone();
+    let old = entry.predicates.finite[&PredicateHolder(0)].resources[0].clone();
     let pointer = AbstractPointer::new(
         AbstractProvenance::Known(other_id),
         U64Interval::exact(0),
@@ -92,10 +92,18 @@ fn repacked_groups_match_bijectively_even_when_return_holder_numbers_swap() {
         .unwrap();
     entry = fold(&entry, 1, 10).unwrap().output;
     let mut returned = entry.clone();
-    let a = returned.predicates.remove(&PredicateHolder(0)).unwrap();
-    let b = returned.predicates.remove(&PredicateHolder(1)).unwrap();
-    returned.predicates.insert(PredicateHolder(0), b);
-    returned.predicates.insert(PredicateHolder(1), a);
+    let a = returned
+        .predicates
+        .finite
+        .remove(&PredicateHolder(0))
+        .unwrap();
+    let b = returned
+        .predicates
+        .finite
+        .remove(&PredicateHolder(1))
+        .unwrap();
+    returned.predicates.finite.insert(PredicateHolder(0), b);
+    returned.predicates.finite.insert(PredicateHolder(1), a);
     let repacked = BTreeSet::from([PredicateHolder(0), PredicateHolder(1)]);
     assert!(returned.loop_resources_match_with_predicates(&entry, &[], &repacked));
     assert!(!returned.loop_resources_match_with_predicates(
@@ -104,7 +112,10 @@ fn repacked_groups_match_bijectively_even_when_return_holder_numbers_swap() {
         &BTreeSet::from([PredicateHolder(0)]),
     ));
     // Keep the number of packages unchanged while duplicating one real group.
-    let duplicate = returned.predicates[&PredicateHolder(1)].clone();
-    returned.predicates.insert(PredicateHolder(0), duplicate);
+    let duplicate = returned.predicates.finite[&PredicateHolder(1)].clone();
+    returned
+        .predicates
+        .finite
+        .insert(PredicateHolder(0), duplicate);
     assert!(!returned.loop_resources_match_with_predicates(&entry, &[], &repacked));
 }

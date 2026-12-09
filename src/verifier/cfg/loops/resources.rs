@@ -226,6 +226,11 @@ pub(super) fn modified_allocations(
                     reference_result,
                     ..
                 }
+                | I::LoanBeginChecked {
+                    effect,
+                    reference_result,
+                    ..
+                }
                 | I::LoanReborrow {
                     effect,
                     reference_result,

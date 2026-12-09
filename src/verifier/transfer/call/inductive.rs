@@ -1,0 +1,205 @@
+//! Unchanged sealed-package calls use their own resource adapter. The generic
+//! owner summary mapper must never rebuild hidden children from a root owner.
+use super::*;
+use crate::predicate_logic::LogicBudget;
+use crate::verifier::contract::{InstantiatedContract, inductive::Interface};
+use crate::verifier::summary::audit::{
+    CallObservation, MappingLoss, ResourceSubstitution, WorldInstantiation,
+};
+use crate::verifier::summary::{self, CallSummaryOutcome as Outcome, Knowledge};
+
+impl TransferBuilder<'_> {
+    pub(super) fn call_inductive(
+        &mut self,
+        results: &[VirValue],
+        target: &VirCallTarget,
+        arguments: &[VirValueId],
+        contract: &InstantiatedContract,
+        interface: &Interface,
+    ) -> Result<(), TransferError> {
+        if arguments.len() != target.signature.parameters.len()
+            || results.len() != target.signature.results.len()
+        {
+            return Err(TransferError::InvalidValidatedCallShape {
+                arguments: arguments.len(),
+                parameters: target.signature.parameters.len(),
+                results: results.len(),
+                expected_results: target.signature.results.len(),
+            });
+        }
+        let original = self.state.clone();
+        let context = self.contract_context.unwrap();
+        let closed = context
+            .summary
+            .and_then(|s| s.registry)
+            .and_then(|r| r.get(target));
+        let authorized = contract.signature() == &target.signature
+            && closed.is_some_and(|s| summary::inductive::authorizes_call(s, interface))
+            && context
+                .summary
+                .and_then(|s| s.registry)
+                .is_some_and(|r| !r.is_inductive(&target.symbol));
+        self.require(
+            ResourceObligationKind::CallContractAvailable {
+                contract: target.contract,
+            },
+            if authorized {
+                ObligationStatus::Proven
+            } else {
+                ObligationStatus::Unknown
+            },
+        );
+        let mut budget = LogicBudget::default();
+        let prepared = interface.prepare_call(&original, arguments, &mut budget);
+        self.require(
+            ResourceObligationKind::PredicateInterfaceValid {
+                predicate: interface.predicate(),
+                ensures: false,
+            },
+            if prepared.is_ok() {
+                ObligationStatus::Proven
+            } else {
+                ObligationStatus::Refuted
+            },
+        );
+        let mut outcome = if authorized {
+            Outcome::Preconditions
+        } else {
+            Outcome::NotClosed
+        };
+        let mut worlds = Vec::new();
+        if let Ok(prepared) = prepared {
+            let before = prepared.abi_view();
+            let (_, checks) = check_preconditions(
+                &before,
+                arguments,
+                contract,
+                crate::CfgAnalysisConfig {
+                    relation_limits: self.relation_limits,
+                    max_region_pairs_per_instruction: self.relations.limit,
+                    ..Default::default()
+                },
+            );
+            for check in checks {
+                self.require(
+                    ResourceObligationKind::CallContractPrecondition {
+                        contract: target.contract,
+                        clause: check.clause,
+                        fact_origin: check.origin,
+                    },
+                    check.status,
+                );
+            }
+            if authorized && self.obligations.iter().all(|o| o.is_proven()) {
+                let summary = closed.unwrap();
+                let root = prepared.root();
+                // authorizes_call limits outputs to one owner pair and all
+                // worlds to the original package, allowing only bounded head reads.
+                let result = crate::verifier::PredicateBinding {
+                    pointer: results[0].id,
+                    permission: results[1].id,
+                };
+                let returned = if interface.is_borrowed() {
+                    prepared.return_borrowed(result.permission)
+                } else {
+                    prepared.return_unchanged(result, &mut budget)
+                };
+                match returned {
+                    Ok(mut returned) => {
+                        if interface.is_borrowed() {
+                            returned.define_value(
+                                results[0].id,
+                                AbstractValue::U64(
+                                    summary::inductive::borrowed_result(summary)
+                                        .expect("authorized scalar return"),
+                                ),
+                            )?;
+                        }
+                        for result in results {
+                            ensure_fact_type(&returned, result.id, result.ty)?;
+                        }
+                        let input = &summary.inductive.as_ref().unwrap().inputs[0];
+                        let values = vec![
+                            if interface.is_borrowed() {
+                                *returned.value(results[0].id).unwrap()
+                            } else {
+                                *before.value(arguments[input.pointer]).unwrap()
+                            },
+                            *before.value(arguments[input.permission]).unwrap(),
+                        ];
+                        if let Knowledge::Known(alternatives) = &summary.normal_returns {
+                            for (alternative, body) in alternatives.iter().enumerate() {
+                                for world in &body.worlds {
+                                    worlds.push(WorldInstantiation {
+                                        alternative,
+                                        return_evidence: world.return_evidence,
+                                        guard: body.guard.clone(),
+                                        resources: vec![ResourceSubstitution {
+                                            formal: summary::ResourceName::Input {
+                                                parameter: input.pointer,
+                                                payload_offsets: vec![],
+                                            },
+                                            allocation: root,
+                                            base: 0,
+                                            size: before.allocation(root).unwrap().size_bytes(),
+                                        }],
+                                        effects: world.effects.clone(),
+                                        results: values.clone(),
+                                    });
+                                }
+                            }
+                        }
+                        self.state = returned;
+                        outcome = Outcome::Applied;
+                    }
+                    Err(_) => outcome = Outcome::UnsupportedMapping,
+                }
+            }
+        }
+        self.require(
+            ResourceObligationKind::PredicateInterfaceValid {
+                predicate: interface.predicate(),
+                ensures: true,
+            },
+            if outcome == Outcome::Applied {
+                ObligationStatus::Proven
+            } else {
+                ObligationStatus::Unknown
+            },
+        );
+        if outcome != Outcome::Applied {
+            // No lost package and no available substitute owner on rejection.
+            self.state = original.clone();
+            for result in results {
+                let value = match unknown_value(result.ty) {
+                    AbstractValue::Permission(p) => AbstractValue::Permission(
+                        p.with_availability(crate::verifier::PermissionAvailability::Consumed),
+                    ),
+                    other => other,
+                };
+                self.define(*result, value)?;
+            }
+        }
+        if let Some(summary_context) = context.summary {
+            summary_context.call(
+                &target.symbol,
+                outcome,
+                CallObservation {
+                    finding: summary_context.site,
+                    case_ordinal: summary_context.case_ordinal,
+                    instance_site: context.call_site,
+                    guard: original.path_condition().clone(),
+                    dependency: closed.map(|s| s.binding.clone()),
+                    arguments: arguments
+                        .iter()
+                        .map(|id| (*id, original.value(*id).copied()))
+                        .collect(),
+                    mapping_loss: (outcome == Outcome::UnsupportedMapping)
+                        .then_some(MappingLoss::AbiOrResource),
+                    worlds,
+                },
+            );
+        }
+        Ok(())
+    }
+}

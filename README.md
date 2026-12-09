@@ -28,6 +28,8 @@ the verifier, and the direct x86_64 Linux backend, but it is not production-read
   type/const generics.
 - Finite resource predicates, scoped logical witnesses, and opaque module
   representations, including a checked arena interface.
+- Linear inductive resource predicates with checked single-step fold/unfold,
+  sealed leaf-call interfaces, and resource-authorized raw-address borrows.
 - Typed raw-pointer node links and null values without implicit ownership.
 - Closed multi-file programs with explicit module mappings.
 - An interpreter and a direct x86_64 Linux backend using the system assembler
@@ -95,6 +97,28 @@ cargo run --bin nera -- run --module arena=spec/cases/modules/arena/arena.nera -
 The interpreter returns 49. The arena initializes all slots during construction;
 its cursor tracks the allocated prefix. This example does not provide recursive
 list/tree/graph predicates or prove arbitrary allocator contracts.
+
+### Inductive resources
+
+The preview supports a bounded inductive predicate profile: an empty base case
+and one owned node with a disjoint recursive tail. A function can receive an
+abstract tail without enumerating its nodes, temporarily open authorized nodes,
+and return the same resource responsibility.
+
+See the [leaf-call example](spec/cases/verify/inductive-call.nera),
+[checked raw borrow](spec/cases/verify/inductive-raw-borrow.nera), and
+[stable-package loop](spec/cases/verify/inductive-loop.nera):
+
+```sh
+cargo run --bin nera -- verify spec/cases/verify/inductive-raw-borrow.nera
+cargo run --bin nera -- run spec/cases/verify/inductive-raw-borrow.nera
+```
+
+The interpreter returns 42. Borrowing from a raw address requires existing
+resource authority; the address alone grants no permission. This profile does
+not yet provide auxiliary lemmas, general recursive resource calls, traversal,
+dynamic list construction, or whole-chain destruction. See the
+[language reference](docs/language-spec.md#174-linear-inductive-resource-predicates).
 
 ### Ownership and explicit allocation
 
@@ -297,9 +321,9 @@ the program. `run` uses the interpreter, and `build` emits native artifacts.
   not yet supported in runtime expressions. Contract and invariant expressions
   retain their bounded logical and checked arithmetic rules.
 - Function contracts support a bounded scalar/resource/frame profile. General
-  heap relations, recursive predicates, proof blocks, ghost code, and arbitrary
-  source quantifiers are unavailable. Finite opaque predicates and bounded loop
-  invariants are supported.
+  heap relations, unrestricted recursive predicates, proof blocks, ghost code,
+  and arbitrary source quantifiers are unavailable. Finite opaque predicates,
+  bounded linear inductive predicates, and bounded loop invariants are supported.
 - Modules form one closed source set; package discovery and separate linking are
   not implemented.
 - Generic code is checked through concrete instances; traits are not available.

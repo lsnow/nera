@@ -299,11 +299,18 @@ impl InstantiatedContract {
         state: &mut ResourceState,
         parameters: &[VirValueId],
     ) -> Result<(), (crate::VirPredicateId, PredicateError)> {
+        let mut next = state.clone();
         for interface in self.predicates.iter().filter(|i| !i.metadata.ensures) {
             interface
-                .import(state, parameters, true, &[])
+                .import(&mut next, parameters, true, &[])
                 .map_err(|error| (interface.definition.id(), error))?;
         }
+        if let Some(interface) = &self.inductive {
+            interface
+                .install_entry(&mut next, parameters)
+                .map_err(|error| (interface.predicate(), error))?;
+        }
+        *state = next;
         Ok(())
     }
     /// Summary inputs describe the existing owner ABI. The call adapter separately
@@ -313,6 +320,11 @@ impl InstantiatedContract {
         state: &ResourceState,
         parameters: &[VirValueId],
     ) -> Result<ResourceState, PredicateError> {
+        // Opaque input disposition is not represented by the finite summary
+        // schema. Never publish it as an ordinary owner-only summary.
+        if self.inductive.is_some() {
+            return Err(PredicateError::InvalidBinding);
+        }
         let mut result = state.clone();
         for interface in self.predicates.iter().filter(|i| !i.metadata.ensures) {
             interface.export(&mut result, parameters, &[])?;

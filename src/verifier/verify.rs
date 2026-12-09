@@ -927,6 +927,12 @@ fn describe_obligation(obligation: ResourceObligation) -> String {
                 permission.get()
             )
         }
+        ResourceObligationKind::PredicateAddressObservable { permission } => {
+            format!(
+                "sealed predicate carrier {} permits only root address observation",
+                permission.get()
+            )
+        }
         ResourceObligationKind::PredicateActionValid { action } => {
             format!("predicate effect {action} must be established from held resources")
         }

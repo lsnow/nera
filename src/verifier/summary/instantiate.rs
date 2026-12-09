@@ -55,6 +55,10 @@ pub(crate) fn instantiate(
     summary: &FunctionSummary,
     cx: CallInstantiation<'_>,
 ) -> Result<Option<Vec<Instantiation>>, TransferError> {
+    if summary.inductive.is_some() {
+        cx.loss.set(Some(audit::MappingLoss::AbiOrResource));
+        return Ok(None);
+    }
     let Knowledge::Known(alternatives) = &summary.normal_returns else {
         return Ok(None);
     };

@@ -599,3 +599,112 @@ fn runtime_assertions_fail_run_and_remain_in_built_assembly() {
         assert!(fs::read_to_string(assembly).unwrap().contains("abort"));
     }
 }
+
+#[test]
+fn local_inductive_cli_reports_resource_failures_and_runs_erased_code() {
+    let fixture = Fixture::new();
+    let source = include_str!("../spec/cases/verify/inductive-local.nera");
+    for (text, code) in [
+        (include_str!("../spec/cases/verify/inductive-tail.nera").to_owned(), 0),
+        (include_str!("../spec/cases/verify/inductive-tail-read.nera").to_owned(), 0),
+        (include_str!("../spec/cases/verify/inductive-tail-write.nera").to_owned(), 0),
+        (include_str!("../spec/cases/verify/inductive-child-open.nera").to_owned(), 0),
+        (include_str!("../spec/cases/verify/inductive-deep-borrow.nera").to_owned(), 0),
+        (include_str!("../spec/cases/verify/inductive-loop.nera").to_owned(), 0),
+        (include_str!("../spec/cases/verify/inductive-loop.nera").replace("tail.next=next;", ""), 1),
+        (include_str!("../spec/cases/verify/inductive-branch-close.nera").to_owned(), 0),
+        (include_str!("../spec/cases/verify/inductive-branch-close.nera").replace("let choose=true;", "let choose=false;"), 0),
+        (include_str!("../spec/cases/verify/inductive-branch-close.nera").replace("other.next=saved;", ""), 1),
+        (include_str!("../spec/cases/verify/inductive-deep-borrow.nera").replace("deep.next=saved_link;", ""), 1),
+        (include_str!("../spec/cases/verify/inductive-child-open.nera").replace("view.value=value;", ""), 1),
+        (include_str!("../spec/cases/verify/inductive-tail-write.nera").replace("view.value=value;", ""), 1),
+        (include_str!("../spec/cases/verify/inductive-tail-read.nera").replace("if (next != null<Node>())", "if (limit == limit)"), 1),
+        (include_str!("../spec/cases/verify/inductive-raw-borrow.nera").to_owned(), 0),
+        (include_str!("../spec/cases/verify/inductive-raw-borrow.nera").replace("let view=&mut *address;", "let child=tail.next; let view=&mut *child;"), 1),
+        (include_str!("../spec/cases/verify/inductive-tail.nera").replace("scratch.next=next;", "scratch.next=end;"), 1),
+        (include_str!("../spec/cases/verify/inductive-write-restore.nera").to_owned(), 0),
+        (include_str!("../spec/cases/verify/inductive-write-restore.nera").replace("tail.next=next;", ""), 1),
+        (include_str!("../spec/cases/verify/inductive-empty-call.nera").to_owned(), 0),
+        (include_str!("../spec/cases/verify/inductive-empty-call.nera").replace("observe(empty,endpoint,n)", "observe(empty,end,n)"), 1),
+        (include_str!("../spec/cases/verify/inductive-open.nera").to_owned(), 0),
+        (include_str!("../spec/cases/verify/inductive-open.nera").replace("if (address != end)", "if (address == end)"), 1),
+        (include_str!("../spec/cases/verify/inductive-branch.nera").to_owned(), 0),
+        (include_str!("../spec/cases/verify/inductive-branch.nera").replace("if (address != end)", "if (address == end)"), 1),
+
+        (include_str!("../spec/cases/verify/inductive-borrow-call.nera").to_owned(), 0),
+        (include_str!("../spec/cases/verify/inductive-borrow-call.nera").replace("inspect(&mut *outer,end,n)", "inspect(&mut *outer,end,n+1)"), 1),
+
+        (include_str!("../spec/cases/verify/inductive-borrow.nera").to_owned(), 0),
+        (include_str!("../spec/cases/verify/inductive-borrow.nera").replacen(
+            "    let address=&raw mut *view;",
+            "    unfold Chain(outer,end,n); fold Chain(outer,end,n);\n    let address=&raw mut *view;", 1), 1),
+
+        (source.to_owned(), 0),
+        (
+            include_str!("../spec/cases/verify/inductive-move.nera").to_owned(),
+            0,
+        ),
+        (
+            include_str!("../spec/cases/verify/inductive-move.nera").replace(
+                "let moved=outer;",
+                "let moved=outer; let stolen=node; free(stolen);",
+            ),
+            1,
+        ),
+        (
+            include_str!("../spec/cases/verify/inductive-call.nera").to_owned(),
+            0,
+        ),
+        (
+            include_str!("../spec/cases/verify/inductive-call.nera")
+                .replace("head.next=&raw mut *tail;", "head.next=end;"),
+            1,
+        ),
+        (
+            include_str!("../spec/cases/verify/inductive-segment.nera").to_owned(),
+            0,
+        ),
+        (
+            include_str!("../spec/cases/verify/inductive-segment.nera")
+                .replace("    second.prev=start;\n", ""),
+            1,
+        ),
+        (
+            include_str!("../spec/cases/verify/inductive-owner-carrier.nera").to_owned(),
+            0,
+        ),
+        (
+            include_str!("../spec/cases/verify/inductive-owner-carrier.nera").replace(
+                "    unfold Chain(outer,end,n);",
+                "    node=second.item;\n    unfold Chain(outer,end,n);",
+            ),
+            1,
+        ),
+        (
+            include_str!("../spec/cases/verify/inductive-null-endpoint.nera").to_owned(),
+            0,
+        ),
+        (
+            source.replace("node.next=end;", "node.next=&raw mut *node;"),
+            1,
+        ),
+    ] {
+        let path = fixture.file("inductive-local.nera", text);
+        let output = run(fixture.command().arg("verify").arg("--explain").arg(&path));
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("inductive-local.nera"), "{text}");
+        assert!(
+            text.contains(if code == 0 { "Checked" } else { "predicate" }),
+            "{text}"
+        );
+        if code == 0 {
+            let output = run(fixture.command().arg("run").arg(&path));
+            assert!(output.status.success(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("42"),
+                "{output:?}"
+            );
+        }
+    }
+}

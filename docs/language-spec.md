@@ -376,6 +376,23 @@ no permission. A node's fields are initialized and modified through its owner or
 an authorized reference. Dropping a node does not free its raw-linked neighbors.
 See [`raw-node.nera`](../spec/cases/verify/raw-node.nera).
 
+Checked `&*address` and `&mut *address` are supported for a named raw pointer
+when there is a unique in-scope owner candidate with the same pointee type and
+actual resource authority. Type matching alone does not authorize access.
+Same-allocation borrows check the actual pointer offset, bounds, initialization,
+alignment, and conflicting loans; a broad static range does not enlarge the
+owner's permission. Exact known raw addresses stored in fields retain established
+type, alignment, and nonsymbolic pointer-domain facts, but never permissions.
+Null and known live interior addresses can be distinguished; unknown, dangling,
+and one-past addresses remain conservative.
+
+Cross-allocation child borrows additionally require responsibility derived from
+an opened inductive package, a proven nonempty guard, and valid ancestor
+openings and loans. Mutable child access requires a complete field snapshot and
+restoration before returning the child. Missing or ambiguous carriers, arbitrary
+raw dereferences, projected raw borrows, and escaping references remain rejected.
+See [inductive resources](#174-linear-inductive-resource-predicates).
+
 ## 14. Allocation and release
 
 The preview provides built-in allocation for scalar and supported bounded
@@ -395,6 +412,13 @@ consumes an owning pointer; freeing it twice or using it afterward is rejected.
 
 Owning values that remain live at the end of their scope are dropped. Moving an
 owner transfers that responsibility to the destination or callee.
+
+A supported single-object aggregate may contain `Own<Node>` fields. Their
+pointees are restricted to `u64` or finite structs, tuples, and fixed arrays of
+unit, Boolean, `u64`, `usize`, and raw-pointer leaves; nested owners, references,
+and tagged payloads in those pointees remain unsupported. Field transfers move
+actual ownership, and partial initialization preserves cleanup responsibility.
+See [`own-node-carrier.nera`](../spec/cases/verify/own-node-carrier.nera).
 
 ## 15. Control flow
 
@@ -549,7 +573,7 @@ components are initialized.
 ## 17. Verification behavior
 
 Verification covers memory safety, supported contracts, loop invariants, and
-finite resource predicates. It is not an unrestricted functional-correctness
+finite and bounded inductive resource predicates. It is not an unrestricted functional-correctness
 prover. The current memory checks include:
 
 - allocation liveness and single ownership;
@@ -570,7 +594,7 @@ refuted, or unknown. Only proven conditions contribute to a successful
 closed.
 
 The language does not require explicit contracts for ordinary safe code in this
-release. Runtime assertions, bounded function contracts, and finite predicates
+release. Runtime assertions, bounded function contracts, and resource predicates
 are described below. Proof blocks remain reserved and unsupported.
 
 ### 17.1 Runtime assertions
@@ -679,7 +703,8 @@ remain unverified. A `Checked` result does not formally prove the compiler.
 ### 17.3 Finite resource predicates and opaque modules
 
 A `predicate` declaration packages existing resources with bounded logical facts.
-Predicates are finite and nonrecursive. Resource parameters may be interleaved
+The flat-body predicates in this section are finite and nonrecursive; section
+17.4 describes the separate inductive profile. Resource parameters may be interleaved
 with `u64`, `usize`, and `bool` logical parameters. Existential witnesses have
 instance-local identities and may have defaults evaluated at the fold point:
 
@@ -724,15 +749,110 @@ responsibility; abort does not promise unwinding or cleanup.
 The supported logical profile includes bounded typed Boolean and linear integer
 reasoning, checked arithmetic, entry/current values, and scoped existential
 witnesses. Analysis and expansion budgets remain enforced; exhaustion cannot
-create permissions or a successful proof. Recursive predicates, arbitrary
-quantifiers, nonlinear theorem proving, user-defined destructors, and automatic
+create permissions or a successful proof. Arbitrary recursive predicates,
+unrestricted quantifiers, nonlinear theorem proving, user-defined destructors, and automatic
 destruction of raw pointer graphs are not provided. Runtime `assert` retains its
 ordinary Boolean semantics, and there is no source `prove` statement.
+
+### 17.4 Linear inductive resource predicates
+
+An inductive predicate uses a specification-only `if (guard) { base } else
+{ step }` body. Both branches and the parentheses are required. The base owns
+no node; the step owns one initialized node and a single, disjoint, strictly
+smaller recursive tail:
+
+```nera
+struct Node { value:u64, next:ptr<Node>, }
+predicate Chain(root:ptr<Node>,end:ptr<Node>,limit:u64) {
+    if (root == end) { }
+    else {
+        exists next:ptr<Node> = root.next;
+        owns(root);
+        initialized(root,0usize..1usize);
+        Chain(next,end,limit);
+    }
+}
+```
+
+This describes finite resources under a least-fixed-point interpretation. Raw
+back-links are value relationships, not extra ownership. An empty segment grants
+no access to its endpoint. Self recursion must be positive and structurally
+decreasing; mutual recursion, multiple recursive children, shared recursive
+ownership, nested specification branches, and mixed flat/branch bodies are
+rejected. The two branches share limits of 32 existential binders and 96 clauses.
+Supported terms include typed raw addresses, null, direct head fields, and bounded
+`u64`, `usize`, and Boolean expressions. Defaults do not establish initialization
+or access permissions.
+
+`fold` consumes the actual node and matching tail responsibility; `unfold`
+restores the head and preserves the tail as a closed resource. Every action
+checks guards, current fields, permissions, separation, and resource identity.
+Failure leaves the ledger unchanged. `finish` discharges a local opening after
+its resources have been disposed of; it does not free a linked graph.
+
+In straight-line local actions, `unfold P(...) as (name,...)` names the selected
+branch's witnesses. `fold P(...) with (binder=name)` can restore that same
+package's current witness. These names cannot escape, cross calls/control flow,
+or be used by runtime expressions; refold and finish invalidate them. See the
+[local-action example](../spec/cases/verify/inductive-local.nera).
+
+The executable profile accepts a no-argument `u64` entry with local actions and
+direct calls to verified leaf functions. All inductive declarations must have
+local actions. Finite and inductive actions cannot currently be mixed. Leaf
+interfaces support either one owner returned as the same package or one mutable
+reference whose permission is returned implicitly with a `u64` result. Extra
+raw/scalar arguments are direct parameters, and predicate arguments remain
+unchanged apart from replacing the owner root with `result`. Calls require a
+published summary checked against the body and each exit, not merely a declared
+contract. Callees cannot make further calls or recursive calls in this profile.
+See [owner calls](../spec/cases/verify/inductive-call.nera),
+[package moves](../spec/cases/verify/inductive-move.nera), and
+[borrowed calls](../spec/cases/verify/inductive-borrow-call.nera).
+
+A nonempty guard permits opening an opaque owner package. Supported flat node
+layouts of at most 64 Boolean, `u64`, `usize`, or raw-pointer fields can retain
+complete historical snapshots for temporary mutation followed by exact
+restoration. Equal unknown ranges are not proof of the original value. With
+complete snapshots and evaluable witness defaults, opening also exposes a
+closed child responsibility anchored to that parent opening. The child can be
+transferred through a temporary local node and must be returned before refold.
+It cannot escape or be freed independently.
+
+Existing child responsibility can authorize a local raw-address borrow. A shared
+reference can read the child; an exclusive reference can temporarily write and,
+within this profile, explicitly open and refold it. Nested access keeps all
+ancestor openings and loans valid and returns descendants before ancestors.
+Shared-reference unfolding and unfolding a borrowed function parameter remain
+unsupported. See [child access](../spec/cases/verify/inductive-child-open.nera),
+[deep borrowing](../spec/cases/verify/inductive-deep-borrow.nera), and
+[field restoration](../spec/cases/verify/inductive-write-restore.nera).
+
+Closed packages can cross branches if both paths retain the same identity,
+parameters, and responsibility. Owner leaf functions also support `while` loops
+with explicit invariants that preserve the same closed opaque package at entry
+and on backedges. Borrowed leaf functions remain straight-line. Open-package
+joins, active-loan joins, arbitrary constructor merges, traversal, dynamic
+construction, and whole-chain cleanup are outside this profile. See
+[branch closure](../spec/cases/verify/inductive-branch-close.nera) and
+[stable-package loops](../spec/cases/verify/inductive-loop.nera).
+
+An opaque owner cannot be directly finished or freed, or use `as`/`with`; it must
+return the original responsibility. A sealed whole-package borrow permits root
+address observation only, and must end before the owner moves or unfolds.
+General shared package borrows, reborrows, reference storage/returns, and arbitrary
+resource interfaces remain unsupported. Auxiliary lemmas and complete list,
+tree, or graph algorithms are not provided.
+
+Definitions and proof actions are erased before execution. Actual checked borrows
+and accesses still execute; the interpreter checks runtime liveness, ranges, and
+loan conflicts, while package membership requires static verification. Runtime
+execution alone is not a resource proof. Summary schema/profile is v164; HIR is
+V58, VIR is V64, and the erased runtime dump remains v27.
 
 ## 18. Compact grammar
 
 This grammar describes the core runtime subset; predicate and opaque-module
-extensions are described in section 17.3. Lexical precedence and diagnostic
+extensions are described in sections 17.3 and 17.4. Lexical precedence and diagnostic
 recovery are implementation-defined in the preview.
 
 ```text

@@ -34,12 +34,12 @@ fn sealed_loop_packages_forget_entry_witnesses_and_recheck_changed_refolds() {
     assert_eq!(head.allocations, entry.allocations);
     assert_eq!(head.loans, entry.loans);
     assert_eq!(
-        head.predicates[&PredicateHolder(0)].resources,
-        entry.predicates[&PredicateHolder(0)].resources
+        head.predicates.finite[&PredicateHolder(0)].resources,
+        entry.predicates.finite[&PredicateHolder(0)].resources
     );
     assert_ne!(
-        head.predicates[&PredicateHolder(0)].logic_scope,
-        entry.predicates[&PredicateHolder(0)].logic_scope
+        head.predicates.finite[&PredicateHolder(0)].logic_scope,
+        entry.predicates.finite[&PredicateHolder(0)].logic_scope
     );
     assert!(head.loop_resources_match_with_predicates(&entry, &[binding(0).permission], &repacked));
     assert!(!head.loop_resources_match(&entry, &[]));
@@ -94,7 +94,7 @@ fn loop_abstraction_never_supplies_missing_authority_or_initialization() {
                 bad.values.remove(&binding(0).permission);
             }
             1 => {
-                let permission = bad.predicates[&PredicateHolder(0)].resources[0].permission;
+                let permission = bad.predicates.finite[&PredicateHolder(0)].resources[0].permission;
                 *bad.value_mut(binding(0).permission).unwrap() =
                     AbstractValue::Permission(permission);
             }
@@ -109,6 +109,7 @@ fn loop_abstraction_never_supplies_missing_authority_or_initialization() {
             }
             4 => {
                 bad.predicates
+                    .finite
                     .get_mut(&PredicateHolder(0))
                     .unwrap()
                     .resources[0]
@@ -132,7 +133,7 @@ fn loop_abstraction_never_supplies_missing_authority_or_initialization() {
         }
     }
     let mut missing = entry.clone();
-    missing.predicates.clear();
+    missing.predicates.finite.clear();
     assert!(!missing.loop_resources_match_with_predicates(&entry, &[], &repacked));
 }
 
@@ -240,8 +241,15 @@ fn refolded_loop_parameters_require_the_same_scalar_value() {
             .output;
         assert!(!bad.loop_resources_match_with_predicates(&entry, &[], &repacked));
         for (mut returned, expected) in [(good.clone(), true), (bad.clone(), false)] {
-            let instance = returned.predicates.remove(&PredicateHolder(0)).unwrap();
-            returned.predicates.insert(PredicateHolder(99), instance);
+            let instance = returned
+                .predicates
+                .finite
+                .remove(&PredicateHolder(0))
+                .unwrap();
+            returned
+                .predicates
+                .finite
+                .insert(PredicateHolder(99), instance);
             assert_eq!(
                 returned.loop_resources_match_with_predicates(&entry, &[], &repacked),
                 expected

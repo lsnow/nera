@@ -229,7 +229,7 @@ fn hidden_initialization_counts_cannot_create_an_initialized_envelope() {
 fn abstraction_is_read_only_and_budget_failure_does_not_advance_loop_epoch() {
     let def = logical_definition();
     let s = closed(&def, 1);
-    let p = &s.predicates[&PredicateHolder(0)];
+    let p = &s.predicates.finite[&PredicateHolder(0)];
     let before = s.clone();
     let mut budget = LogicBudget::default();
     budget.charge(MAX_SUBSTITUTION_NODES).unwrap();

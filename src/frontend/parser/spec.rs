@@ -27,7 +27,7 @@ impl Parser<'_, '_> {
         let mut arguments = Vec::new();
         let mut height = 1;
         while !self.at_punctuation(Punctuation::RightParen) {
-            if arguments.len() >= 32 {
+            if arguments.len() >= crate::predicate_logic::MAX_PREDICATE_PARAMETERS {
                 return Err(FrontendFailure::unsupported(
                     self.current().span(),
                     "logical call argument budget exceeded",
@@ -412,10 +412,79 @@ impl Parser<'_, '_> {
         let name = self.expect(TokenKind::Identifier, "expected predicate name")?;
         self.expect_punctuation(Punctuation::LeftParen, "expected predicate parameters")?;
         let parameters = self.parse_parameters()?;
-        self.expect_punctuation(
-            Punctuation::LeftBrace,
-            "expected predicate representation body",
-        )?;
+        let begin = self
+            .expect_punctuation(
+                Punctuation::LeftBrace,
+                "expected predicate representation body",
+            )?
+            .span()
+            .start();
+        let (body, end) = if self.current().kind() == TokenKind::Keyword(Keyword::If) {
+            self.bump();
+            self.expect_punctuation(
+                Punctuation::LeftParen,
+                "expected `(` before predicate branch guard",
+            )?;
+            let guard = self.parse_logical_expression()?;
+            self.expect_punctuation(
+                Punctuation::RightParen,
+                "expected `)` after predicate branch guard",
+            )?;
+            let base_start = self
+                .expect_punctuation(Punctuation::LeftBrace, "expected base predicate branch")?
+                .span()
+                .start();
+            let base = self.parse_predicate_branch(base_start)?;
+            self.expect(
+                TokenKind::Keyword(Keyword::Else),
+                "expected `else` predicate branch",
+            )?;
+            let step_start = self
+                .expect_punctuation(
+                    Punctuation::LeftBrace,
+                    "expected recursive predicate branch",
+                )?
+                .span()
+                .start();
+            let step = self.parse_predicate_branch(step_start)?;
+            if base.clauses.len() + step.clauses.len() > 96
+                || base.witnesses.len() + step.witnesses.len() > 32
+            {
+                return Err(FrontendFailure::unsupported(
+                    span(begin, step.span.end()),
+                    "predicate declaration budget exceeded across branches",
+                ));
+            }
+            let end = self
+                .expect_punctuation(
+                    Punctuation::RightBrace,
+                    "expected `}` after predicate branches",
+                )?
+                .span()
+                .end();
+            (
+                super::super::AstPredicateBody::Inductive(Box::new(
+                    super::super::AstPredicateCases { guard, base, step },
+                )),
+                end,
+            )
+        } else {
+            let branch = self.parse_predicate_branch(begin)?;
+            let end = branch.span.end();
+            (super::super::AstPredicateBody::Finite(branch), end)
+        };
+        Ok(super::super::AstPredicate {
+            name: self.identifier_text(name),
+            parameters,
+            body,
+            span: span(start, end),
+        })
+    }
+
+    fn parse_predicate_branch(
+        &mut self,
+        start: usize,
+    ) -> Result<super::super::AstPredicateBranch, FrontendFailure> {
         let mut witnesses = Vec::new();
         while self.current().kind() == TokenKind::Keyword(Keyword::Exists) {
             let begin = self.bump().span().start();
@@ -460,9 +529,7 @@ impl Parser<'_, '_> {
             )?;
         }
         let end = self.bump().span().end();
-        Ok(super::super::AstPredicate {
-            name: self.identifier_text(name),
-            parameters,
+        Ok(super::super::AstPredicateBranch {
             clauses,
             witnesses,
             span: span(start, end),
@@ -683,3 +750,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod predicate_tests;

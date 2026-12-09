@@ -268,6 +268,7 @@ impl<'environment> TransferBuilder<'environment> {
         let destination = pointer_fact(&self.state, destination_id)?;
         let value = pointer_fact(&self.state, value_id)?;
         let value_permission = permission_fact(&self.state, value_permission_id)?;
+        let inductive = self.state.inductive_carrier_claims(value_permission_id) != 0;
         let sealed = if matches!(
             resource,
             StorableResource::Own { .. }
@@ -281,6 +282,22 @@ impl<'environment> TransferBuilder<'environment> {
         } else {
             None
         };
+
+        if inductive {
+            self.require(
+                ResourceObligationKind::PredicateCarrierMovable {
+                    permission: value_permission_id,
+                },
+                if sealed.is_some() {
+                    ObligationStatus::Proven
+                } else {
+                    ObligationStatus::Unknown
+                },
+            );
+            if sealed.is_none() {
+                return Ok(());
+            }
+        }
 
         self.require(
             ResourceObligationKind::PointerMemoryAccessMatches {
@@ -363,7 +380,9 @@ impl<'environment> TransferBuilder<'environment> {
                 } else {
                     PermissionAuthority::Unknown
                 });
-            let permission = if sealed.is_some() {
+            let permission = if inductive {
+                value_permission.with_availability(PermissionAvailability::Consumed)
+            } else if sealed.is_some() {
                 value_permission
             } else {
                 permission
@@ -428,7 +447,7 @@ impl<'environment> TransferBuilder<'environment> {
 
         let allocation_id = match source.provenance() {
             AbstractProvenance::Known(allocation) => Some(allocation),
-            AbstractProvenance::Unknown => None,
+            AbstractProvenance::Null | AbstractProvenance::Unknown => None,
         };
         let offset = source.offset_bytes().exact_value();
         self.require(
@@ -527,9 +546,31 @@ impl<'environment> TransferBuilder<'environment> {
                 permission = permission.with_authority(PermissionAuthority::Unknown);
             }
         }
-        if permission.availability() == PermissionAvailability::Consumed {
+        let inductive = allocation_id.zip(key).is_some_and(|(allocation, key)| {
+            self.state.inductive_storage_claims(allocation, key) != 0
+        });
+        if permission.availability() == PermissionAvailability::Consumed || inductive {
             let restored = self.obligations.iter().all(|o| o.is_proven())
                 && allocation_id.zip(key).is_some_and(|(allocation, key)| {
+                    if self.state.inductive_storage_claims(allocation, key) != 0 {
+                        return match self.state.take_inductive_carrier(
+                            allocation,
+                            key,
+                            TypedResourcePayload::new(pointer, permission),
+                            crate::verifier::resource::PredicateBinding {
+                                pointer: pointer_result.id,
+                                permission: permission_result.id,
+                            },
+                        ) {
+                            Ok(crate::verifier::resource::PredicateCarrierMove::Opened) => {
+                                permission =
+                                    permission.with_availability(PermissionAvailability::Available);
+                                true
+                            }
+                            Ok(crate::verifier::resource::PredicateCarrierMove::Sealed) => true,
+                            _ => false,
+                        };
+                    }
                     self.state
                         .take_predicate_carrier(
                             allocation,
@@ -551,6 +592,17 @@ impl<'environment> TransferBuilder<'environment> {
                     ObligationStatus::Unknown
                 },
             );
+            if inductive && !restored {
+                // Failure defines only unusable results; the actual payload and
+                // its cleanup responsibility stay in their original location.
+                self.define(pointer_result, AbstractValue::Pointer(pointer))?;
+                return self.define(
+                    permission_result,
+                    AbstractValue::Permission(
+                        permission.with_availability(PermissionAvailability::Consumed),
+                    ),
+                );
+            }
         }
         self.define(pointer_result, AbstractValue::Pointer(pointer))?;
         self.define(permission_result, AbstractValue::Permission(permission))?;
@@ -615,7 +667,7 @@ impl<'environment> TransferBuilder<'environment> {
                 .state
                 .allocation(allocation)
                 .and_then(|allocation| ByteRange::new(0, allocation.size_bytes()).ok()),
-            AbstractProvenance::Unknown => None,
+            AbstractProvenance::Null | AbstractProvenance::Unknown => None,
         };
         let (loan, loan_status) = permission_loan_access_status(
             &self.state,
@@ -759,6 +811,49 @@ impl<'environment> TransferBuilder<'environment> {
                     droppable_object_status(self.memory, effect.access),
                 );
             }
+        }
+
+        // Validate every affected closed package before changing any slot.
+        // All leaves share one operation budget; rejection retains both the
+        // physical payloads and their ledger locations for cleanup/diagnostics.
+        let mut package_budget = crate::predicate_logic::LogicBudget::default();
+        let mut packages_valid = true;
+        if let (Some(allocation), Some(base)) = (
+            source.allocation_id,
+            source.pointer.offset_bytes().exact_value(),
+        ) {
+            for leaf in &source_mask.possible_resource_leaves {
+                if leaf.kind() != VirPointerKind::Own {
+                    continue;
+                }
+                let Some(offset) = base.checked_add(leaf.bytes().start_bytes()) else {
+                    continue;
+                };
+                let key = ResourcePayloadKey::new(offset, leaf.access());
+                if self.state.inductive_storage_claims(allocation, key) == 0 {
+                    continue;
+                }
+                let valid = self
+                    .state
+                    .check_stored_inductive_transport(allocation, key, &mut package_budget)
+                    .is_ok();
+                packages_valid &= valid;
+                self.require(
+                    ResourceObligationKind::ResourcePayloadAvailable {
+                        allocation: Some(allocation),
+                        offset_bytes: Some(offset),
+                        access: leaf.access(),
+                    },
+                    if valid {
+                        ObligationStatus::Proven
+                    } else {
+                        ObligationStatus::Unknown
+                    },
+                );
+            }
+        }
+        if !packages_valid {
+            return Ok(());
         }
 
         let overwritten_destination =
@@ -1994,7 +2089,7 @@ impl<'environment> TransferBuilder<'environment> {
                 .state
                 .allocation(allocation)
                 .and_then(|allocation| ByteRange::new(0, allocation.size_bytes()).ok()),
-            AbstractProvenance::Unknown => None,
+            AbstractProvenance::Null | AbstractProvenance::Unknown => None,
         };
         let (loan, loan_status) = permission_loan_access_status(
             &self.state,

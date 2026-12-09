@@ -54,12 +54,11 @@ pub struct VerifierFinding {
 }
 
 impl VerifierFinding {
-    pub(super) fn predicate_action(unit: &ResolvedVirUnit<'_>, id: u32) -> Option<Self> {
-        let action = unit.as_unit().specs.predicate_actions().get(id as usize)?;
-        let source = unit
-            .as_unit()
-            .source_map
-            .source_span_for_origin(action.origin)?;
+    // Located transfer uses the raw view; its production entry requires a
+    // ResolvedVirUnit. This constructor neither validates nor admits a unit.
+    pub(super) fn predicate_action(unit: &crate::VirUnit, id: u32) -> Option<Self> {
+        let action = unit.specs.predicate_actions().get(id as usize)?;
+        let source = unit.source_map.source_span_for_origin(action.origin)?;
         Some(Self {
             site: VerifierFindingSite::Spec {
                 location: VirSpecLocation::Runtime(action.location),

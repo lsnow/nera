@@ -66,11 +66,11 @@ fn joins_choose_one_whole_labeling_when_holders_and_binder_scopes_swap() {
     let before = (a.clone(), b.clone(), c.clone());
     let joined = a.join(&b).unwrap();
     assert_eq!(joined, b.join(&a).unwrap());
-    assert_eq!(joined.predicates, a.predicates);
+    assert_eq!(joined.predicates.finite, a.predicates.finite);
     assert_eq!(joined.predicates.len(), 2);
     assert_ne!(
-        joined.predicates[&PredicateHolder(0)].logic_scope,
-        joined.predicates[&PredicateHolder(1)].logic_scope
+        joined.predicates.finite[&PredicateHolder(0)].logic_scope,
+        joined.predicates.finite[&PredicateHolder(1)].logic_scope
     );
     assert_eq!(joined.values, a.values);
     assert_eq!(joined.allocations, a.allocations);
@@ -97,8 +97,8 @@ fn joins_choose_one_whole_labeling_when_holders_and_binder_scopes_swap() {
     let result = before.0.join(&swapped_scopes).unwrap();
     assert_eq!(result, swapped_scopes.join(&before.0).unwrap());
     assert_ne!(
-        result.predicates[&PredicateHolder(0)].logic_scope,
-        result.predicates[&PredicateHolder(1)].logic_scope
+        result.predicates.finite[&PredicateHolder(0)].logic_scope,
+        result.predicates.finite[&PredicateHolder(1)].logic_scope
     );
 
     use crate::verifier::guarded::{
@@ -124,7 +124,7 @@ fn relabeling_never_changes_actual_resource_identity_or_restoration_obligations(
     let b = imported_pair(9, true, [17, 9]);
     for mutation in 0..8 {
         let mut bad = b.clone();
-        let instance = bad.predicates.get_mut(&PredicateHolder(17)).unwrap();
+        let instance = bad.predicates.finite.get_mut(&PredicateHolder(17)).unwrap();
         match mutation {
             0 => instance.resources[0].carrier = Some(binding(10).permission),
             1 => instance.resources[0].carrier = None,
@@ -144,8 +144,8 @@ fn relabeling_never_changes_actual_resource_identity_or_restoration_obligations(
             5 => instance.opening_action = Some(7),
             6 => instance.folded = false,
             _ => {
-                let duplicate = bad.predicates[&PredicateHolder(9)].clone();
-                bad.predicates.insert(PredicateHolder(17), duplicate);
+                let duplicate = bad.predicates.finite[&PredicateHolder(9)].clone();
+                bad.predicates.finite.insert(PredicateHolder(17), duplicate);
             }
         }
         let before = bad.clone();
@@ -166,8 +166,15 @@ fn relabeling_never_changes_actual_resource_identity_or_restoration_obligations(
         .output;
     assert_eq!(open.join(&open).unwrap(), open);
     let mut relabeled = open.clone();
-    let instance = relabeled.predicates.remove(&PredicateHolder(0)).unwrap();
-    relabeled.predicates.insert(PredicateHolder(9), instance);
+    let instance = relabeled
+        .predicates
+        .finite
+        .remove(&PredicateHolder(0))
+        .unwrap();
+    relabeled
+        .predicates
+        .finite
+        .insert(PredicateHolder(9), instance);
     assert_eq!(
         open.join(&relabeled),
         Err(ResourceJoinError::PredicateStateMismatch)
@@ -179,7 +186,7 @@ fn stored_carriers_can_change_holder_but_must_keep_exact_typed_payload() {
     let mut a = imported(&logical_definition(), 0, 0);
     let storage = AbstractAllocationId::new(1);
     let key = ResourcePayloadKey::new(0, VirMemoryAccess::core_u64());
-    let resource = a.predicates[&PredicateHolder(0)].resources[0].clone();
+    let resource = a.predicates.finite[&PredicateHolder(0)].resources[0].clone();
     a.define_allocation(storage, AbstractAllocation::new_local(16, 8).unwrap())
         .unwrap();
     assert!(a.store_predicate_carrier(binding(0).permission, storage, key));
@@ -196,11 +203,11 @@ fn stored_carriers_can_change_holder_but_must_keep_exact_typed_payload() {
         )
         .unwrap();
     let mut b = a.clone();
-    let instance = b.predicates.remove(&PredicateHolder(0)).unwrap();
-    b.predicates.insert(PredicateHolder(19), instance);
+    let instance = b.predicates.finite.remove(&PredicateHolder(0)).unwrap();
+    b.predicates.finite.insert(PredicateHolder(19), instance);
     let joined = a.join(&b).unwrap();
     assert_eq!(joined, b.join(&a).unwrap());
-    assert_eq!(joined.predicates, a.predicates);
+    assert_eq!(joined.predicates.finite, a.predicates.finite);
     assert_eq!(
         joined.closed_predicate_checks(),
         vec![(PredicateHolder(0), true)]
@@ -215,6 +222,7 @@ fn stored_carriers_can_change_holder_but_must_keep_exact_typed_payload() {
     ] {
         let mut bad = b.clone();
         bad.predicates
+            .finite
             .get_mut(&PredicateHolder(19))
             .unwrap()
             .resources[0]
@@ -243,7 +251,7 @@ fn closed_abstract_binders_join_by_alpha_equivalence_without_epoch_churn() {
     let a = imported(&def, 0, 0);
     let b = imported(&def, 17, 0);
     let before = (a.clone(), b.clone());
-    assert_ne!(a.predicates, b.predicates);
+    assert_ne!(a.predicates.finite, b.predicates.finite);
     let joined = a.join(&b).unwrap();
     assert_eq!(joined, b.join(&a).unwrap());
     assert_eq!(joined.join(&a).unwrap(), joined);
@@ -300,6 +308,7 @@ fn normalized_packages_are_rechecked_after_memory_join_and_widening() {
         match change {
             0 => {
                 bad.predicates
+                    .finite
                     .get_mut(&PredicateHolder(0))
                     .unwrap()
                     .resources[0]
@@ -307,6 +316,7 @@ fn normalized_packages_are_rechecked_after_memory_join_and_widening() {
             }
             1 => {
                 bad.predicates
+                    .finite
                     .get_mut(&PredicateHolder(0))
                     .unwrap()
                     .opening_action = Some(7)
@@ -318,7 +328,13 @@ fn normalized_packages_are_rechecked_after_memory_join_and_widening() {
             3 => {
                 bad.values.remove(&binding(0).permission);
             }
-            _ => bad.predicates.get_mut(&PredicateHolder(0)).unwrap().folded = false,
+            _ => {
+                bad.predicates
+                    .finite
+                    .get_mut(&PredicateHolder(0))
+                    .unwrap()
+                    .folded = false
+            }
         }
         assert_eq!(
             a.join(&bad),
@@ -337,16 +353,18 @@ fn concrete_witnesses_foreign_captures_and_public_arguments_are_not_alpha_binder
     let b = transfer_predicate(&state(), &def, 7, &explicit_effect(2))
         .unwrap()
         .output;
-    let scope = a.predicates[&PredicateHolder(0)].logic_scope.unwrap();
+    let scope = a.predicates.finite[&PredicateHolder(0)]
+        .logic_scope
+        .unwrap();
     assert_ne!(
         logic::normalize_closed_scope(
-            &a.predicates[&PredicateHolder(0)],
+            &a.predicates.finite[&PredicateHolder(0)],
             scope,
             &mut LogicBudget::default()
         )
         .unwrap(),
         logic::normalize_closed_scope(
-            &b.predicates[&PredicateHolder(0)],
+            &b.predicates.finite[&PredicateHolder(0)],
             scope,
             &mut LogicBudget::default()
         )
@@ -357,23 +375,28 @@ fn concrete_witnesses_foreign_captures_and_public_arguments_are_not_alpha_binder
     let b = imported(&def, 9, 0);
     for atom in [
         logic::ObservationAtom::Captured {
-            scope: b.predicates[&PredicateHolder(0)].logic_scope.unwrap(),
+            scope: b.predicates.finite[&PredicateHolder(0)]
+                .logic_scope
+                .unwrap(),
             value: VirValueId::new(99),
         },
         logic::ObservationAtom::Current {
-            scope: b.predicates[&PredicateHolder(0)].logic_scope.unwrap(),
+            scope: b.predicates.finite[&PredicateHolder(0)]
+                .logic_scope
+                .unwrap(),
             value: VirValueId::new(99),
         },
     ] {
         let mut bad = b.clone();
         bad.predicates
+            .finite
             .get_mut(&PredicateHolder(0))
             .unwrap()
             .logical_witnesses[0]
             .value = LogicValue::Word(AffineValue::variable(atom, 0, 7).unwrap());
         assert!(
             logic::normalize_closed_scope(
-                &bad.predicates[&PredicateHolder(0)],
+                &bad.predicates.finite[&PredicateHolder(0)],
                 scope,
                 &mut LogicBudget::default(),
             )
@@ -389,16 +412,22 @@ fn concrete_witnesses_foreign_captures_and_public_arguments_are_not_alpha_binder
     }
     // Even a well-formed bound atom cannot serve as a public argument whose
     // identity is quietly changed by alpha-renaming the private binder.
-    let mut instance = a.predicates[&PredicateHolder(0)].clone();
+    let mut instance = a.predicates.finite[&PredicateHolder(0)].clone();
     instance
         .logical_parameters
         .push(instance.logical_witnesses[0].clone());
-    let target = b.predicates[&PredicateHolder(0)].logic_scope.unwrap();
+    let target = b.predicates.finite[&PredicateHolder(0)]
+        .logic_scope
+        .unwrap();
     assert!(logic::normalize_closed_scope(&instance, target, &mut LogicBudget::default()).is_err());
     let mut budget = LogicBudget::default();
     budget.charge(MAX_SUBSTITUTION_NODES).unwrap();
     assert_eq!(
-        logic::normalize_closed_scope(&a.predicates[&PredicateHolder(0)], target, &mut budget),
+        logic::normalize_closed_scope(
+            &a.predicates.finite[&PredicateHolder(0)],
+            target,
+            &mut budget
+        ),
         Err(PredicateError::Budget)
     );
 }
@@ -408,7 +437,7 @@ fn scopes_cannot_be_renamed_when_another_package_retains_them() {
     let def = logical_definition();
     let mut a = imported(&def, 0, 0);
     let mut b = imported(&def, 9, 0);
-    let mut observer = a.predicates[&PredicateHolder(0)].clone();
+    let mut observer = a.predicates.finite[&PredicateHolder(0)].clone();
     observer.logic_scope = Some(InstanceScope {
         declaration: def.id.get(),
         instance: 20,
@@ -457,6 +486,7 @@ fn scopes_cannot_be_renamed_when_another_package_retains_them() {
         input.next_predicate_scope = 21;
         input
             .predicates
+            .finite
             .insert(PredicateHolder(1), observer.clone());
         assert!(
             input
@@ -468,10 +498,10 @@ fn scopes_cannot_be_renamed_when_another_package_retains_them() {
     assert_eq!(a.join(&b), Err(ResourceJoinError::PredicateStateMismatch));
     // The reference must be checked in each predecessor's own namespace,
     // excluding its matched holder, not the left predecessor's holder number.
-    let selected = b.predicates.remove(&PredicateHolder(0)).unwrap();
-    b.predicates.insert(PredicateHolder(7), selected);
-    let observer = b.predicates.remove(&PredicateHolder(1)).unwrap();
-    b.predicates.insert(PredicateHolder(9), observer);
+    let selected = b.predicates.finite.remove(&PredicateHolder(0)).unwrap();
+    b.predicates.finite.insert(PredicateHolder(7), selected);
+    let observer = b.predicates.finite.remove(&PredicateHolder(1)).unwrap();
+    b.predicates.finite.insert(PredicateHolder(9), observer);
     assert_eq!(a.join(&b), Err(ResourceJoinError::PredicateStateMismatch));
     assert_eq!(b.join(&a), Err(ResourceJoinError::PredicateStateMismatch));
 }

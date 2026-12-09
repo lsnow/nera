@@ -1,0 +1,45 @@
+struct Node { value:u64, next:ptr<Node>, }
+predicate Chain(root:ptr<Node>,end:ptr<Node>,limit:u64) {
+    if (root == null<Node>()) { }
+    else { exists next:ptr<Node>=root.next; owns(root);
+        initialized(root,0usize..1usize); Chain(next,end,limit); }
+}
+fn main()->u64 {
+    let end=null<Node>(); let n=42;
+    let node=alloc<Node>(1); node.value=n; node.next=end;
+    fold Chain(end,end,n);
+    fold Chain(node,end,n);
+    let outer=alloc<Node>(1); outer.value=0; outer.next=&raw mut *node;
+    fold Chain(outer,end,n);
+    let view=&mut *outer;
+    let address=&raw mut *view;
+    assert address != end;
+    let moved=outer;
+    let returned=wrap(moved,end,n);
+    let received=returned;
+    unfold Chain(received,end,n);
+    free(received);
+    unfold Chain(node,end,n);
+    let answer=node.value;
+    free(node);
+    unfold Chain(end,end,n); finish Chain(end,end,n);
+    finish Chain(node,end,n);
+    finish Chain(received,end,n);
+    return answer;
+}
+
+fn wrap(tail:Own<Node>,end:ptr<Node>,limit:u64)->Own<Node>
+    requires Chain(tail,end,limit); ensures Chain(result,end,limit);
+{
+    let moved_tail=tail;
+    let view=&mut *moved_tail;
+    let address=&raw mut *view;
+    let restored=&raw mut *moved_tail;
+    assert address == restored;
+    let head=alloc<Node>(1); head.value=limit; head.next=&raw mut *moved_tail;
+    fold Chain(head,end,limit);
+    unfold Chain(head,end,limit);
+    free(head);
+    finish Chain(head,end,limit);
+    return moved_tail;
+}

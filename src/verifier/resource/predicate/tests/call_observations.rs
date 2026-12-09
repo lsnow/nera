@@ -352,7 +352,11 @@ fn already_foreign_histories_are_not_recaptured_by_matching_root_numbers() {
     use crate::predicate_logic::LogicValue;
     for boolean in [false, true] {
         let (mut caller, _, _, _) = observed_package(boolean);
-        let instance = caller.predicates.get_mut(&PredicateHolder(0)).unwrap();
+        let instance = caller
+            .predicates
+            .finite
+            .get_mut(&PredicateHolder(0))
+            .unwrap();
         // An opaque retained history need not constrain the current cell.
         // Its old root can coincide with a local root without identifying it.
         instance.definition.logic.constraints.clear();
@@ -384,7 +388,7 @@ fn already_foreign_histories_are_not_recaptured_by_matching_root_numbers() {
         let (_, callee) = enter_predicate_call(&caller, &[mapping]).unwrap();
         match (
             &original,
-            &callee.predicates[&PredicateHolder(7)].logical_witnesses[0].value,
+            &callee.predicates.finite[&PredicateHolder(7)].logical_witnesses[0].value,
         ) {
             (LogicValue::Word(before), LogicValue::Word(after)) => {
                 let ObservationAtom::Historical { cell: expected, .. } =
@@ -424,7 +428,11 @@ fn unrelated_capture_collisions_still_fail_during_memory_transport() {
     use super::super::logic::ObservationAtom;
     use crate::predicate_logic::LogicValue;
     let (mut caller, _, _, _) = observed_package(false);
-    let instance = caller.predicates.get_mut(&PredicateHolder(0)).unwrap();
+    let instance = caller
+        .predicates
+        .finite
+        .get_mut(&PredicateHolder(0))
+        .unwrap();
     instance.definition.logic.constraints.clear();
     instance.logical_facts.clear();
     let scope = instance.logic_scope.unwrap();

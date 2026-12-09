@@ -10,7 +10,9 @@ pub mod audit;
 mod borrow;
 mod effects;
 mod guards;
+pub(super) mod inductive;
 mod instantiate;
+pub use inductive::{InductiveInput, InductiveReturn, InductiveSummary};
 mod projection;
 pub(crate) use projection::aliases as scalar_aliases;
 pub(crate) mod recursive;
@@ -37,8 +39,8 @@ use std::{fmt, sync::Arc};
 pub(crate) use projection::project;
 pub use validate::SummaryValidationError;
 
-pub const SUMMARY_SCHEMA_VERSION: u32 = 151;
-pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v151";
+pub const SUMMARY_SCHEMA_VERSION: u32 = 164;
+pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v164";
 
 /// Exact content binding, shared by all functions in a report. Debug output is
 /// deliberately abbreviated; the diagnostic checksum is NEVER used for equality
@@ -100,6 +102,11 @@ pub enum SummaryLoss {
 /// source spelling or SSA ID. Payload paths name entry-owned nested resources.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ResourceName {
+    /// Read/write footprint of nodes reached through authenticated child
+    /// reservations of this predicate input. Ranges are per node, not offsets
+    /// into the owner. This is never an ordinary allocation/owner mapping;
+    /// callable bodies must restore all accessed nodes and cannot free them.
+    InductiveChild { parameter: usize },
     Input {
         parameter: usize,
         payload_offsets: Vec<u64>,
@@ -392,6 +399,8 @@ pub struct SummaryFaults {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionSummary {
+    pub inductive: Option<InductiveSummary>,
+    inductive_shape: Option<InductiveSummary>,
     pub audit_complete: bool,
     pub recursion: Option<SccAnalysis>,
     recursion_shape: Option<SccAnalysis>,

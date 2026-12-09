@@ -111,11 +111,7 @@ fn deferred_pointer_operations_and_reference_recovery_remain_gated() {
         ),
         (
             "fn main() -> u64 { let x = 42; let p = &raw x; let r = &*p; return x; }",
-            "10.1/10.3",
-        ),
-        (
-            "fn main() -> u64 { let p = alloc<u64>(1); *p = 42; let q = p + 0; let r = &*q; return *r; }",
-            "10.1/10.3",
+            "checked raw borrowing requires one unambiguous existing Own carrier",
         ),
     ] {
         let output = analyze(&SourceFile::from_text("raw-gate.nera", source));
@@ -166,6 +162,21 @@ fn deferred_pointer_operations_and_reference_recovery_remain_gated() {
             output.issues()
         );
     }
+}
+
+#[test]
+fn checked_raw_borrow_uses_existing_owner_and_returns_its_authority() {
+    frontend_checks::checked(
+        "raw-owner-borrow.nera",
+        "fn main() -> u64 {
+            let p = alloc<u64>(1); *p = 42;
+            let q = p + 0; let r = &*q;
+            let answer = *r;
+            free(p);
+            return answer;
+        }",
+        42,
+    );
 }
 
 #[test]

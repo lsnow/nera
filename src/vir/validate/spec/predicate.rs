@@ -1,11 +1,29 @@
 //! Independent structural checks for representation bodies and erased effects.
 use super::*;
+mod inductive_action;
+mod inductive_interface;
 use crate::{VirPredicateActionKind as Action, VirPredicateRepresentation};
 
 pub(super) fn validate(unit: &VirUnit) -> Result<(), VirValidationError> {
+    let mut gated = None;
     for predicate in unit.specs.predicates() {
         let Some(body) = &predicate.representation else {
             continue;
+        };
+        if let crate::PredicateBody::Inductive(definition) = body {
+            if predicate.body.is_some()
+                || !predicate.binders.is_empty()
+                || super::inductive::validate(&unit.memory, definition).is_err()
+            {
+                return Err(program_error(VirValidationErrorKind::InvalidPredicate(
+                    predicate.id,
+                )));
+            }
+            gated.get_or_insert(predicate.id);
+            continue;
+        }
+        let crate::PredicateBody::Finite(body) = body else {
+            unreachable!()
         };
         if predicate.body.is_some() || !predicate.binders.is_empty() || !valid_body(unit, body) {
             return Err(program_error(VirValidationErrorKind::InvalidPredicate(
@@ -26,11 +44,27 @@ pub(super) fn validate(unit: &VirUnit) -> Result<(), VirValidationError> {
                 index as u32,
             ))
         };
-        let body = unit
+        if let Some(crate::PredicateBody::Inductive(body)) = unit
             .specs
             .predicates()
             .get(interface.predicate.get() as usize)
             .and_then(|p| p.representation.as_ref())
+        {
+            if !inductive_interface::valid(unit, interface, body)
+                || (!interface.ensures && !holders.insert((interface.function, interface.holder)))
+                || !interface.bindings.iter().all(|(_, permission)| {
+                    owned_slots.insert((interface.function, interface.ensures, *permission, vec![]))
+                })
+            {
+                return Err(invalid());
+            }
+            continue;
+        }
+        let body = unit
+            .specs
+            .predicates()
+            .get(interface.predicate.get() as usize)
+            .and_then(|p| p.representation.as_ref().and_then(|body| body.as_finite()))
             .ok_or_else(invalid)?;
         let abi = &unit
             .runtime
@@ -150,12 +184,22 @@ pub(super) fn validate(unit: &VirUnit) -> Result<(), VirValidationError> {
         if action.id as usize != index {
             return Err(invalid());
         }
+        if matches!(action.kind, Action::Inductive(_)) {
+            if !inductive_action::valid(unit, action) {
+                return Err(invalid());
+            }
+            continue;
+        }
         let predicate = unit
             .specs
             .predicates()
             .get(action.predicate.get() as usize)
             .ok_or_else(invalid)?;
-        let body = predicate.representation.as_ref().ok_or_else(invalid)?;
+        let body = predicate
+            .representation
+            .as_ref()
+            .and_then(|body| body.as_finite())
+            .ok_or_else(invalid)?;
         let origin = unit
             .source_map
             .source_span_for_origin(action.origin)
@@ -289,6 +333,7 @@ pub(super) fn validate(unit: &VirUnit) -> Result<(), VirValidationError> {
             }
         }
         let bindings = match &action.kind {
+            Action::Inductive(_) => return Err(invalid()),
             Action::Fold { bindings, .. } | Action::Unfold { bindings, .. } => bindings,
             Action::Move {
                 source,
@@ -312,25 +357,18 @@ pub(super) fn validate(unit: &VirUnit) -> Result<(), VirValidationError> {
             }
         }
     }
+    if let Some(id) = gated
+        && !super::inductive_local::admitted(unit)
+    {
+        return Err(program_error(
+            VirValidationErrorKind::PredicateBodyFeatureGated(id),
+        ));
+    }
     Ok(())
 }
 
 fn value_type(block: &VirBasicBlock, boundary: usize, id: VirValueId) -> Option<VirType> {
-    if let Some(p) = block.parameters.iter().find(|p| p.id == id) {
-        return Some(p.ty);
-    }
-    for instruction in block.instructions.iter().take(boundary) {
-        let mut ty = None;
-        instruction.instruction.visit_results(|value| {
-            if value.id == id {
-                ty = Some(value.ty);
-            }
-        });
-        if ty.is_some() {
-            return ty;
-        }
-    }
-    None
+    block.value_type_at_boundary(boundary, id)
 }
 
 fn valid_body(unit: &VirUnit, body: &VirPredicateRepresentation) -> bool {

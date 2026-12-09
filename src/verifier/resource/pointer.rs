@@ -4,6 +4,8 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AbstractProvenance {
     Known(AbstractAllocationId),
+    /// Exact null origin; unlike Unknown, this never identifies an allocation.
+    Null,
     Unknown,
 }
 
@@ -11,6 +13,7 @@ impl AbstractProvenance {
     #[must_use]
     pub const fn join(self, other: Self) -> Self {
         match (self, other) {
+            (Self::Null, Self::Null) => Self::Null,
             (Self::Known(left), Self::Known(right)) if left.same_identity(right) => {
                 Self::Known(left)
             }
@@ -138,6 +141,7 @@ impl AbstractObjectOffsets {
 /// Abstract pointer value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AbstractPointer {
+    pub(super) address_origin: Option<AddressOrigin>,
     pub(super) provenance: AbstractProvenance,
     pub(super) offset_bytes: U64Interval,
     pub(super) alignment: GuaranteedAlignment,
@@ -151,6 +155,22 @@ pub struct AbstractPointer {
 }
 
 impl AbstractPointer {
+    /// A null address has no allocation, object domain, or access authority.
+    #[must_use]
+    pub fn null() -> Self {
+        Self::new(
+            AbstractProvenance::Null,
+            U64Interval::exact(0),
+            GuaranteedAlignment::new(1).expect("unit alignment"),
+        )
+        .with_domain(crate::VirPointerDomain::Unknown)
+    }
+
+    #[must_use]
+    pub fn is_exact_null(self) -> bool {
+        self.provenance == AbstractProvenance::Null && self.offset_bytes.exact_value() == Some(0)
+    }
+
     #[must_use]
     pub const fn new(
         provenance: AbstractProvenance,
@@ -158,6 +178,7 @@ impl AbstractPointer {
         alignment: GuaranteedAlignment,
     ) -> Self {
         Self {
+            address_origin: None,
             provenance,
             offset_bytes,
             alignment,
@@ -179,6 +200,9 @@ impl AbstractPointer {
 
     #[must_use]
     pub const fn with_offset_expression(mut self, expression: Option<AffineExpression>) -> Self {
+        if !matches!((self.offset_expression, expression), (None, None)) {
+            self.address_origin = None;
+        }
         self.offset_expression = expression;
         self
     }
@@ -255,6 +279,9 @@ impl AbstractPointer {
     #[must_use]
     pub fn join(self, other: Self) -> Self {
         Self {
+            address_origin: self
+                .address_origin
+                .filter(|origin| Some(*origin) == other.address_origin),
             provenance: self.provenance.join(other.provenance),
             paths: self.paths.join(other.paths),
             domain: if self.domain == other.domain {
@@ -285,6 +312,9 @@ impl AbstractPointer {
     #[must_use]
     pub(super) fn widen(self, next: Self) -> Self {
         Self {
+            address_origin: self
+                .address_origin
+                .filter(|origin| Some(*origin) == next.address_origin),
             provenance: self.provenance.join(next.provenance),
             paths: self.paths.join(next.paths),
             domain: if self.domain == next.domain {

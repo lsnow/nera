@@ -44,6 +44,7 @@ pub(super) fn validate(
     if summary.binding != SummaryBinding::new(SummaryBinding::unit(program), function, config) {
         return Err(E::Binding);
     }
+    super::inductive::validate(summary, program, function)?;
     let function = program
         .runtime()
         .functions

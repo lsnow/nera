@@ -902,6 +902,7 @@ impl FunctionPlanner<'_> {
             .enumerate()
             .map(|(index, spanned)| match &spanned.instruction {
                 VirInstruction::LoanBegin { .. }
+                | VirInstruction::LoanBeginChecked { .. }
                 | VirInstruction::LoanAliasShared { .. }
                 | VirInstruction::LoanReborrow { .. }
                 | VirInstruction::LoanAliasAuthority { .. }
@@ -1897,6 +1898,11 @@ fn instruction_results(instruction: &VirInstruction) -> Vec<VirValue> {
         } => vec![*left_result, *right_result],
         VirInstruction::Call { results, .. } => results.clone(),
         VirInstruction::LoanBegin {
+            reference_result,
+            permission_result,
+            ..
+        }
+        | VirInstruction::LoanBeginChecked {
             reference_result,
             permission_result,
             ..

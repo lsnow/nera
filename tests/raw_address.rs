@@ -96,7 +96,10 @@ fn readonly_recovery_and_authority_free_access_fail_at_explicit_gates() {
             "let x = 42; let r: ptr<u64> = &raw x; *r = 7;",
             "writable pointer",
         ),
-        ("let x = 42; let r = &raw x; let s = &*r;", "10.1/10.3"),
+        (
+            "let x = 42; let r = &raw x; let s = &*r;",
+            "existing Own carrier",
+        ),
         (
             "let x = 42; let r = &raw x; let value = *r;",
             "no access permission",

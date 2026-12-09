@@ -113,11 +113,27 @@ pub enum HirVersion {
     V49,
     /// Finite resource field witnesses and pointee parameter field regions.
     V50,
+    /// Explicit finite/inductive predicate definition variants.
+    V51,
+    /// Typed recursive action parameters, witnesses and head/tail carriers.
+    V52,
+    /// Same-opening inductive ghost witness inputs.
+    V53,
+    /// Opaque nonempty head read-only opening and exact refold.
+    V54,
+    /// Opaque opening may select an independently tracked anchored tail holder.
+    V55,
+    /// Opaque actions may use checked mutable reference carriers.
+    V56,
+    /// Recover opaque root candidates after all branch-local child loans close.
+    V57,
+    /// Stable opaque package candidates across structured while loops.
+    V58,
 }
 
 impl HirVersion {
     /// The only supported in-memory schema. Older tags are not compatibility modes.
-    pub const CURRENT: Self = Self::V50;
+    pub const CURRENT: Self = Self::V58;
 }
 
 /// Deterministic module path within one compilation unit.
@@ -256,15 +272,15 @@ pub struct HirContract {
     pub span: ByteSpan,
 }
 
-/// Predicate declaration identity reserved for the Spec HIR table.
+/// Runtime-erased predicate declaration, checked independently from source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HirPredicate {
-    pub representation: Option<crate::PredicateRepresentation<HirTypeId>>,
+    pub representation: Option<crate::PredicateBody<HirTypeId>>,
     pub id: HirPredicateId,
     pub module: HirModuleId,
     pub name: String,
     pub binders: Vec<HirSpecBinderId>,
-    /// Predicate bodies remain gated; a present body is rejected in 6.4.5.
+    /// Legacy generic clause bodies remain gated; typed bodies use representation.
     pub body: Option<HirSpecClauseId>,
     pub span: ByteSpan,
 }
@@ -2607,6 +2623,14 @@ mod version_tests {
             HirVersion::V47,
             HirVersion::V48,
             HirVersion::V49,
+            HirVersion::V50,
+            HirVersion::V51,
+            HirVersion::V52,
+            HirVersion::V53,
+            HirVersion::V54,
+            HirVersion::V55,
+            HirVersion::V56,
+            HirVersion::V57,
         ] {
             program.version = old;
             let error = program.validate_tables().expect_err("old schema rejected");

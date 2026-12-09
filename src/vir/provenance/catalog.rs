@@ -264,6 +264,7 @@ impl ValidatedVirUnit {
                                 },
                             ),
                             VirInstruction::LoanBegin { effect, .. }
+                            | VirInstruction::LoanBeginChecked { effect, .. }
                             | VirInstruction::LoanAliasShared { effect, .. }
                             | VirInstruction::LoanReborrow { effect, .. } => {
                                 derive(effect.source_pointer, VirAddressStep::Preserve)

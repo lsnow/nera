@@ -127,8 +127,8 @@ fn public_captures_follow_common_cfg_values_without_granting_resources() {
             assert_eq!(joined.allocations, a.allocations);
             assert_eq!(joined.loans, a.loans);
             assert_eq!(
-                joined.predicates[&PredicateHolder(0)].resources,
-                a.predicates[&PredicateHolder(0)].resources
+                joined.predicates.finite[&PredicateHolder(0)].resources,
+                a.predicates.finite[&PredicateHolder(0)].resources
             );
             assert_eq!(
                 joined.next_predicate_scope,
@@ -229,8 +229,8 @@ fn public_parameter_adapter_budget_failure_is_transactional() {
     let (a, _) = projected(false, 90, false);
     let (b, _) = projected(false, 91, false);
     let before = (a.clone(), b.clone());
-    let left = &a.predicates[&PredicateHolder(0)];
-    let right = &b.predicates[&PredicateHolder(0)];
+    let left = &a.predicates.finite[&PredicateHolder(0)];
+    let right = &b.predicates.finite[&PredicateHolder(0)];
     let mut budget = LogicBudget::default();
     budget.charge(MAX_SUBSTITUTION_NODES).unwrap();
     assert!(matches!(
@@ -243,7 +243,7 @@ fn public_parameter_adapter_budget_failure_is_transactional() {
 #[test]
 fn renaming_cannot_collapse_public_atoms_across_separate_values() {
     let (a, _) = super::join_captures::captured(true, 90, true);
-    let mut instance = a.predicates[&PredicateHolder(0)].clone();
+    let mut instance = a.predicates.finite[&PredicateHolder(0)].clone();
     let scope = instance.logic_scope.unwrap();
     let mut second = instance.logical_parameters[0].clone();
     if let LogicValue::BoolAtom { atom, .. } = &mut second.value {
@@ -338,7 +338,7 @@ fn public_capture_joins_cover_both_predecessors_without_retaining_branch_truth()
             assert_eq!(wide.widen(&joined).unwrap(), wide);
             if !boolean {
                 let LogicValue::Word(word) =
-                    &wide.predicates[&PredicateHolder(0)].logical_parameters[0].value
+                    &wide.predicates.finite[&PredicateHolder(0)].logical_parameters[0].value
                 else {
                     panic!()
                 };
@@ -351,10 +351,10 @@ fn public_capture_joins_cover_both_predecessors_without_retaining_branch_truth()
             assert_eq!(joined.allocations, a.allocations);
             assert_eq!(joined.loans, a.loans);
             assert_eq!(
-                joined.predicates[&PredicateHolder(0)].resources,
-                a.predicates[&PredicateHolder(0)].resources
+                joined.predicates.finite[&PredicateHolder(0)].resources,
+                a.predicates.finite[&PredicateHolder(0)].resources
             );
-            let merged = &joined.predicates[&PredicateHolder(0)].logical_parameters[0];
+            let merged = &joined.predicates.finite[&PredicateHolder(0)].logical_parameters[0];
             if boolean {
                 assert!(matches!(
                     merged.value,
@@ -367,7 +367,7 @@ fn public_capture_joins_cover_both_predecessors_without_retaining_branch_truth()
                     };
                     assert_eq!(
                         joined.predicate_argument_equality(
-                            &joined.predicates[&PredicateHolder(0)],
+                            &joined.predicates.finite[&PredicateHolder(0)],
                             merged.clone(),
                             literal,
                             &mut LogicBudget::default()
@@ -465,6 +465,7 @@ fn widening_public_facts_requires_valid_actual_sources_on_each_predecessor() {
             _ => {
                 if let LogicValue::BoolAtom { negated, .. } = &mut bad
                     .predicates
+                    .finite
                     .get_mut(&PredicateHolder(0))
                     .unwrap()
                     .logical_parameters[0]
@@ -484,9 +485,11 @@ fn widening_public_facts_requires_valid_actual_sources_on_each_predecessor() {
     assert!(matches!(
         a.join_predicate_parameters(
             &b,
-            &a.predicates[&PredicateHolder(0)],
-            &b.predicates[&PredicateHolder(0)],
-            a.predicates[&PredicateHolder(0)].logic_scope.unwrap(),
+            &a.predicates.finite[&PredicateHolder(0)],
+            &b.predicates.finite[&PredicateHolder(0)],
+            a.predicates.finite[&PredicateHolder(0)]
+                .logic_scope
+                .unwrap(),
             &mut budget
         ),
         Err(PredicateError::Budget)
@@ -584,7 +587,7 @@ fn unchanged_historical_sources_keep_their_identity_instead_of_local_rebinding()
             AbstractValue::U64(U64Interval::new(1, 6).unwrap())
         };
         let (a, def) = projected_history(boolean, 90, value, true, true);
-        let instance = &a.predicates[&PredicateHolder(0)];
+        let instance = &a.predicates.finite[&PredicateHolder(0)];
         let aligned = a
             .join_predicate_parameters(
                 &a,
@@ -655,6 +658,7 @@ fn historical_source_alignment_rejects_missing_changed_foreign_and_ambiguous_evi
                 3 | 4 => {
                     let value = &mut bad
                         .predicates
+                        .finite
                         .get_mut(&PredicateHolder(0))
                         .unwrap()
                         .logical_parameters[0]
@@ -716,9 +720,11 @@ fn historical_source_alignment_rejects_missing_changed_foreign_and_ambiguous_evi
         assert!(matches!(
             a.join_predicate_parameters(
                 &b,
-                &a.predicates[&PredicateHolder(0)],
-                &b.predicates[&PredicateHolder(0)],
-                a.predicates[&PredicateHolder(0)].logic_scope.unwrap(),
+                &a.predicates.finite[&PredicateHolder(0)],
+                &b.predicates.finite[&PredicateHolder(0)],
+                a.predicates.finite[&PredicateHolder(0)]
+                    .logic_scope
+                    .unwrap(),
                 &mut budget
             ),
             Err(PredicateError::Budget)
@@ -735,7 +741,7 @@ fn explicit_historical_rebinding_cannot_bypass_scope_or_injectivity() {
         false,
         true,
     );
-    let original = a.predicates[&PredicateHolder(0)].clone();
+    let original = a.predicates.finite[&PredicateHolder(0)].clone();
     let scope = original.logic_scope.unwrap();
     let LogicValue::BoolAtom {
         atom: original_atom,

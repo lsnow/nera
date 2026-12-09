@@ -70,7 +70,13 @@ impl LoweredMemorySchema {
         }
 
         for predicate in hir.predicates() {
-            if let Some(body) = &predicate.representation {
+            if let Some(crate::PredicateBody::Inductive(body)) = &predicate.representation {
+                body.try_map_types(&mut |ty| {
+                    collect_type(hir, ty, &mut reachable, predicate.span)?;
+                    Ok::<_, FrontendFailure>(ty)
+                })?;
+            }
+            if let Some(crate::PredicateBody::Finite(body)) = &predicate.representation {
                 for r in &body.resources {
                     collect_type(hir, r.pointee, &mut reachable, predicate.span)?;
                 }

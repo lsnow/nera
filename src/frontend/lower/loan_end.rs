@@ -2,9 +2,10 @@
 //!
 //! Each block is planned independently after the complete CFG has been built.
 //! Authorities defined and consumed in one block can therefore end after
-//! their local last use even in a branching function. Authorities carried by
-//! block parameters or terminators keep their lexical end: moving those ends
-//! requires edge-specific authority reconstruction and must never be guessed.
+//! their local last use even in a branching function. Static authorities passed
+//! into a returning block also have a complete local use set. Other block
+//! parameters and escaping authorities retain their lexical end; no end is
+//! moved across an edge.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -143,7 +144,8 @@ fn plan_block(
     }
 
     // Resource actions are zero-width authority uses, not pure assertions.
-    // Keep their original ordering against ends at the same runtime boundary.
+    // Actions using a loan authority must precede its end. Independent actions
+    // can follow a locally proven last use even at the same runtime boundary.
     let actions = specs
         .iter()
         .enumerate()
@@ -180,6 +182,24 @@ fn plan_block(
             .visit_results(|result| _ = definitions.insert(result.id, index + 1));
     }
 
+    // An incoming authority may have children stored in aggregate payloads or
+    // selected dynamically. Direct SSA uses do not describe their cleanup;
+    // keep lexical ordering unless this block has only explicit static loans.
+    let explicit_authorities = ends.iter().all(|end| end.effect.effect.loan().is_some())
+        && retained.iter().all(|i| {
+            !matches!(&i.instruction, DraftInstruction::Canonical(i) if matches!(i.instruction,
+                VirInstruction::ObjectDrop { .. }
+                | VirInstruction::DropOwn { .. }
+                | VirInstruction::ObjectTransfer { .. }
+                | VirInstruction::ObjectDeinitialize { .. }
+                | VirInstruction::ResourceInitialize { .. }
+                | VirInstruction::ResourceTake { .. }
+                | VirInstruction::ResourceStorageReset { .. }
+                | VirInstruction::LoanAliasAuthority { .. }
+                | VirInstruction::LoanReborrowAuthority { .. }
+                | VirInstruction::LoanEndAuthority { .. }
+                | VirInstruction::Call { .. }))
+        });
     let terminator = block
         .terminator
         .as_ref()
@@ -201,8 +221,20 @@ fn plan_block(
             .into_iter()
             .filter_map(|value| definitions.get(&value).copied())
             .max()
+            .or_else(|| {
+                // A static loan already has its end in this returning block.
+                // All remaining uses are visible here; no successor needs an
+                // authority reconstruction. Dynamic ABI authorities stay lexical.
+                (explicit_authorities
+                    && end.effect.effect.loan().is_some()
+                    && matches!(terminator.terminator, crate::VirTerminator::Return { .. })
+                    && authority
+                        .iter()
+                        .all(|id| block.parameters.iter().any(|p| p.id == *id)))
+                .then_some(0)
+            })
         else {
-            // Block parameters and future ABI-provided reference authorities
+            // Other block parameters and ABI-provided reference authorities
             // have no local instruction definition. Their lexical end is a
             // safe upper bound; guessing a shorter boundary is not.
             end.movable = false;
@@ -315,10 +347,28 @@ fn plan_block(
             .is_some_and(|end| end.planned_boundary == boundary)
         {
             let end = ends.next().expect("peeked end exists");
-            while actions_here
-                .peek()
-                .is_some_and(|(_, old, _)| *old <= end.old_ordinal)
-            {
+            let before_end = if end.movable {
+                let authority = [
+                    end.effect.effect.source_pointer(),
+                    end.effect.effect.source_permission(),
+                ];
+                actions
+                    .iter()
+                    .filter(|(index, _, b)| {
+                        *b == boundary
+                            && specs[*index].values.values().any(|v| {
+                                authority.contains(&v.value)
+                                    || v.permission.is_some_and(|p| authority.contains(&p))
+                            })
+                    })
+                    .map(|(index, old, _)| (*old, *index))
+                    .max()
+            } else {
+                Some((end.old_ordinal, usize::MAX))
+            };
+            while actions_here.peek().is_some_and(|(index, old, _)| {
+                before_end.is_some_and(|limit| (*old, *index) <= limit)
+            }) {
                 let (index, _, _) = actions_here.next().unwrap();
                 specs[*index].boundary = block.instructions.len();
             }
@@ -431,6 +481,10 @@ fn collect_and_check_parents(
             .find_map(|candidate| match candidate {
                 DraftInstruction::Canonical(candidate) => match &candidate.instruction {
                     VirInstruction::LoanBegin {
+                        effect: parent_effect,
+                        ..
+                    }
+                    | VirInstruction::LoanBeginChecked {
                         effect: parent_effect,
                         ..
                     }

@@ -1,0 +1,33 @@
+struct Node { value:u64, next:ptr<Node>, }
+struct Carrier { item:Own<Node>, }
+predicate Chain(root:ptr<Node>,end:ptr<Node>,limit:u64) {
+    if (root == end) { exists done:u64=limit; done == limit; }
+    else { exists next:ptr<Node>=root.next; owns(root);
+        initialized(root,0usize..1usize); Chain(next,end,limit); }
+}
+fn main()->u64 {
+    let end=null<Node>(); let n=42;
+    let mut node=alloc<Node>(1); node.value=n; node.next=end;
+    let outer=alloc<Node>(1); outer.value=n; outer.next=&raw mut *node;
+    fold Chain(end,end,n);
+    fold Chain(node,end,n);
+    let first=alloc<Carrier>(1); let second=alloc<Carrier>(1);
+    first.item=node;
+    *second=*first;
+    fold Chain(outer,end,n);
+    unfold Chain(outer,end,n);
+    node=second.item;
+    free(first); free(second);
+    unfold Chain(node,end,n) as(saved_next);
+    let answer=node.value;
+    fold Chain(node,end,n) with(next=saved_next);
+    unfold Chain(node,end,n);
+    free(node);
+    unfold Chain(end,end,n) as(saved_done);
+    fold Chain(end,end,n) with(done=saved_done);
+    unfold Chain(end,end,n);
+    finish Chain(end,end,n);
+    finish Chain(node,end,n);
+    free(outer); finish Chain(outer,end,n);
+    return answer;
+}

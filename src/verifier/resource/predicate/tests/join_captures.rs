@@ -118,9 +118,9 @@ pub(super) fn captured_with_history(
 // The existing real carrier stays unchanged; only captured scalar identities
 // become foreign, exactly as the scope transport adapter specifies.
 pub(super) fn foreign_capture(mut s: ResourceState) -> ResourceState {
-    let resources = s.predicates[&PredicateHolder(0)].resources.clone();
+    let resources = s.predicates.finite[&PredicateHolder(0)].resources.clone();
     logic::freshen_instance(
-        s.predicates.get_mut(&PredicateHolder(0)).unwrap(),
+        s.predicates.finite.get_mut(&PredicateHolder(0)).unwrap(),
         &mut s.next_predicate_scope,
         &mut BTreeMap::new(),
         &mut LogicBudget::default(),
@@ -128,7 +128,10 @@ pub(super) fn foreign_capture(mut s: ResourceState) -> ResourceState {
         &[],
     )
     .unwrap();
-    assert_eq!(s.predicates[&PredicateHolder(0)].resources, resources);
+    assert_eq!(
+        s.predicates.finite[&PredicateHolder(0)].resources,
+        resources
+    );
     assert_eq!(
         s.closed_predicate_checks(),
         vec![(PredicateHolder(0), true)]
@@ -148,13 +151,15 @@ fn distinct_local_and_foreign_captures_are_forgotten_not_identified() {
             }
             let before = (a.clone(), b.clone());
             assert_ne!(
-                a.predicates[&PredicateHolder(0)].logical_witnesses,
-                b.predicates[&PredicateHolder(0)].logical_witnesses
+                a.predicates.finite[&PredicateHolder(0)].logical_witnesses,
+                b.predicates.finite[&PredicateHolder(0)].logical_witnesses
             );
-            let scope = a.predicates[&PredicateHolder(0)].logic_scope.unwrap();
+            let scope = a.predicates.finite[&PredicateHolder(0)]
+                .logic_scope
+                .unwrap();
             assert!(
                 logic::normalize_closed_scope(
-                    &a.predicates[&PredicateHolder(0)],
+                    &a.predicates.finite[&PredicateHolder(0)],
                     scope,
                     &mut LogicBudget::default()
                 )
@@ -175,7 +180,7 @@ fn distinct_local_and_foreign_captures_are_forgotten_not_identified() {
                 a.next_predicate_scope.max(b.next_predicate_scope)
             );
             assert!(
-                joined.predicates[&PredicateHolder(0)]
+                joined.predicates.finite[&PredicateHolder(0)]
                     .logical_local_aliases
                     .is_empty()
             );

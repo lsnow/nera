@@ -1,0 +1,26 @@
+// Owners are stored separately from raw links. Dropping a Node never follows next.
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+struct Carrier { item:Own<Node>, }
+
+fn main()->u64 {
+    let a = alloc<Node>(1);
+    let b = alloc<Node>(1);
+    a.value = 20;
+    b.value = 22;
+    a.prev = null<Node>();
+    a.next = &raw mut *b;
+    b.prev = &raw mut *a;
+    b.next = null<Node>();
+    let first = alloc<Carrier>(1);
+    let second = alloc<Carrier>(1);
+    first.item = a;
+    *second = *first;
+    let owner = second.item;
+    let answer = owner.value + b.value;
+    free(owner);
+    // b.prev is now a dangling address, not authority to access the old node.
+    free(b);
+    free(first);
+    free(second);
+    return answer;
+}

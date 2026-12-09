@@ -157,8 +157,8 @@ fn two_opened_packages_compose_equalities_and_current_relations() {
         let (state, _) = packages(ty, Some(RelationComparison::LessThan), false);
         let before = state.clone();
         assert_ne!(
-            state.predicates[&PredicateHolder(0)].logic_scope,
-            state.predicates[&PredicateHolder(1)].logic_scope
+            state.predicates.finite[&PredicateHolder(0)].logic_scope,
+            state.predicates.finite[&PredicateHolder(1)].logic_scope
         );
         for (comparison, a, b, expected) in [
             (OpenedSpecComparison::Less, 0, 1, true),
@@ -199,6 +199,7 @@ fn queries_require_both_guarantees_and_do_not_equate_equal_ranges() {
         let mut missing = state.clone();
         missing
             .predicates
+            .finite
             .get_mut(&PredicateHolder(holder))
             .unwrap()
             .logical_facts
@@ -226,7 +227,7 @@ fn queries_require_both_guarantees_and_do_not_equate_equal_ranges() {
 #[test]
 fn foreign_histories_do_not_reuse_current_frame_relations() {
     let (mut state, _) = packages(LogicType::Usize, Some(RelationComparison::LessThan), false);
-    for instance in state.predicates.values_mut() {
+    for instance in state.predicates.finite.values_mut() {
         for value in instance
             .logical_parameters
             .iter_mut()
@@ -271,6 +272,7 @@ fn all_opening_actions_binders_and_types_are_checked_before_proving() {
             let mut invalid = state.clone();
             let instance = invalid
                 .predicates
+                .finite
                 .get_mut(&PredicateHolder(holder))
                 .unwrap();
             match mutation {
@@ -294,7 +296,7 @@ fn all_opening_actions_binders_and_types_are_checked_before_proving() {
         }
     }
     let mut missing = state;
-    missing.predicates.remove(&PredicateHolder(1));
+    missing.predicates.finite.remove(&PredicateHolder(1));
     assert_eq!(
         missing.prove_opened_spec_comparison(OpenedSpecComparison::Equal, operand(0), operand(1)),
         Err(PredicateError::MissingHolder)
@@ -391,7 +393,7 @@ fn composed_queries_share_a_bounded_budget_without_changing_packages() {
         Err(PredicateError::Budget)
     );
     let mut oversized = state.clone();
-    for instance in oversized.predicates.values_mut() {
+    for instance in oversized.predicates.finite.values_mut() {
         instance.logical_facts = vec![instance.logical_facts[0].clone(); MAX_CONSTRAINTS];
     }
     assert_eq!(

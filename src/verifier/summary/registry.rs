@@ -165,7 +165,8 @@ impl SummaryRegistry {
             .insert(name.into(), std::sync::Arc::new(summary.clone()));
     }
     fn ready(&self, summary: &FunctionSummary) -> bool {
-        summary.audit_complete
+        (summary.inductive.is_none() || super::inductive::callable_profile(summary))
+            && summary.audit_complete
             && summary.binding.unit == self.binding.unit
             && summary.binding.config == self.binding.config
             && summary.state == SummaryState::Candidate

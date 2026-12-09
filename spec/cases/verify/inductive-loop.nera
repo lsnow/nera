@@ -1,0 +1,67 @@
+struct Node { value:u64, next:ptr<Node>, }
+predicate Chain(root:ptr<Node>,end:ptr<Node>,limit:u64) {
+    if (root == end) { }
+    else { exists next:ptr<Node>=root.next; owns(root);
+        initialized(root,0usize..1usize); Chain(next,end,limit); }
+}
+fn main()->u64 {
+    let end=null<Node>(); let n=42;
+    let node=alloc<Node>(1); node.value=n; node.next=end;
+    fold Chain(end,end,n);
+    fold Chain(node,end,n);
+    let mut outer=alloc<Node>(1); outer.value=77; outer.next=&raw mut *node;
+    fold Chain(outer,end,n);
+    outer=edit_restore(outer,end,n);
+    unfold Chain(outer,end,n);
+    assert outer.value == 77;
+    assert outer.next == &raw mut *node;
+    free(outer);
+    unfold Chain(node,end,n);
+    let answer=node.value;
+    free(node);
+    unfold Chain(end,end,n); finish Chain(end,end,n);
+    finish Chain(node,end,n);
+    finish Chain(outer,end,n);
+    let mut empty=alloc<Node>(1);
+    let endpoint=&raw mut *empty;
+    fold Chain(empty,empty,n);
+    empty=edit_restore(empty,endpoint,n);
+    unfold Chain(empty,empty,n);
+    finish Chain(empty,empty,n);
+    free(empty);
+    return answer;
+}
+
+fn edit_restore(tail:Own<Node>,end:ptr<Node>,limit:u64)->Own<Node>
+    requires Chain(tail,end,limit); ensures Chain(result,end,limit);
+{
+    let mut i=0;
+    while i<3 {
+        invariant i<=3;
+        let address=&raw mut *tail;
+        if (address != end) {
+            unfold Chain(tail,end,limit);
+            let value=tail.value;
+            let next=tail.next;
+            tail.value=0;
+            tail.next=end;
+            assert tail.value == 0;
+            assert tail.next == end;
+            tail.value=value;
+            tail.next=next;
+            fold Chain(tail,end,limit);
+        } else {
+            unfold Chain(tail,end,limit);
+            assert address == end;
+            fold Chain(tail,end,limit);
+        }
+        i=i+1;
+    }
+    let address=&raw mut *tail;
+    if (address != end) {
+        unfold Chain(tail,end,limit);
+        let saved=tail.value; tail.value=9; tail.value=saved;
+        fold Chain(tail,end,limit);
+    }
+    return tail;
+}

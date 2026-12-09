@@ -19,6 +19,7 @@ impl ResourceState {
             };
             let frames = self
                 .predicates
+                .finite
                 .values()
                 .filter(|p| {
                     p.folded
@@ -87,7 +88,7 @@ impl ResourceState {
         let PermissionAuthority::Loan(descendant) = descendant else {
             return false;
         };
-        self.predicates.values().any(|p| {
+        self.predicates.finite.values().any(|p| {
             p.resources.iter().any(|r| {
                 r.allocation == allocation
                     && r.permission.authority() == PermissionAuthority::Loan(ancestor)
@@ -177,7 +178,7 @@ impl ResourceState {
         {
             return None;
         }
-        let (holder, instance, index) = self.predicates.iter().find_map(|(holder, p)| {
+        let (holder, instance, index) = self.predicates.finite.iter().find_map(|(holder, p)| {
             if !p.folded {
                 return None;
             }
@@ -230,7 +231,7 @@ impl ResourceState {
             effect.source_permission,
             AbstractValue::Permission(resource.permission),
         );
-        self.predicates.get_mut(&holder)?.folded = false;
+        self.predicates.finite.get_mut(&holder)?.folded = false;
         Some(holder)
     }
 
@@ -245,6 +246,7 @@ impl ResourceState {
         let mut next = self.clone();
         let owner = next
             .predicates
+            .finite
             .get(&holder)
             .ok_or(PredicateError::MissingHolder)?;
         if owner.folded || owner.borrowed_by.values().any(|id| *id == loan) {
@@ -297,7 +299,7 @@ impl ResourceState {
             .with_availability(PermissionAvailability::Consumed);
         next.values
             .insert(carrier, AbstractValue::Permission(consumed));
-        let owner = next.predicates.get_mut(&holder).unwrap();
+        let owner = next.predicates.finite.get_mut(&holder).unwrap();
         owner.folded = true;
         owner.borrowed_by.insert(index, loan);
         if owner.borrowed_by.len() == owner.resources.len() {
@@ -351,6 +353,7 @@ impl ResourceState {
     ) -> Result<Option<PredicateHolder>, PredicateError> {
         let parents = self
             .predicates
+            .finite
             .iter()
             .filter(|(_, p)| p.borrowed_by.values().any(|id| *id == loan))
             .map(|(h, _)| *h)
@@ -374,6 +377,7 @@ impl ResourceState {
         let mut next = self.clone();
         let children = next
             .predicates
+            .finite
             .iter()
             .filter(|(h, p)| {
                 **h != *holder
@@ -388,7 +392,7 @@ impl ResourceState {
                 return Err(PredicateError::OpenBoundary);
             }
             let bindings = next.predicate_instance_bindings(child)?;
-            let parent = &next.predicates[holder];
+            let parent = &next.predicates.finite[holder];
             if child.definition != parent.definition
                 || child.resources.len() != parent.resources.len()
                 || child
@@ -403,7 +407,7 @@ impl ResourceState {
             // The checked child owns the current existential package. Transfer
             // that logical state while the parent's real carriers stay consumed
             // until every restoration edge has ended.
-            let parent = next.predicates.get_mut(holder).unwrap();
+            let parent = next.predicates.finite.get_mut(holder).unwrap();
             parent.logic_scope = child.logic_scope;
             parent.logical_parameters = child.logical_parameters.clone();
             parent.logical_witnesses = child.logical_witnesses.clone();
@@ -418,7 +422,7 @@ impl ResourceState {
         {
             return Err(PredicateError::MissingAuthority);
         }
-        if !next.predicate_lender_valid(&next.predicates[holder]) {
+        if !next.predicate_lender_valid(&next.predicates.finite[holder]) {
             return Err(PredicateError::UnprovedRepresentation);
         }
         *self = next;
@@ -441,6 +445,7 @@ impl ResourceState {
         }
         let parent = next
             .predicates
+            .finite
             .get_mut(&holder)
             .ok_or(PredicateError::MissingHolder)?;
         let index = parent
@@ -452,7 +457,7 @@ impl ResourceState {
             return Err(PredicateError::InvalidBinding);
         }
         parent.borrowed_by.remove(&index);
-        let parent = &next.predicates[&holder];
+        let parent = &next.predicates.finite[&holder];
         if !next.predicate_lender_valid(parent)
             || parent.resources.iter().any(|r| {
                 r.carrier.is_none_or(|carrier| {
@@ -485,7 +490,7 @@ impl ResourceState {
             if next
                 .loan(*loan)
                 .is_none_or(|l| l.activity() != LoanActivity::Ended || !l.authorities().is_empty())
-                || next.predicates.values().any(|p| {
+                || next.predicates.finite.values().any(|p| {
                     p.resources
                         .iter()
                         .any(|r| r.permission.authority() == PermissionAuthority::Loan(*loan))
@@ -495,6 +500,7 @@ impl ResourceState {
             }
             let parents = next
                 .predicates
+                .finite
                 .iter()
                 .filter(|(_, p)| p.borrowed_by.values().any(|id| id == loan))
                 .map(|(h, _)| *h)

@@ -3,6 +3,7 @@
 //! permission. Declaration binders and opened instance binders are distinct.
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod address;
 pub(crate) mod affine;
 mod boolean;
 mod boolean_equivalence;
@@ -10,11 +11,14 @@ mod boolean_normalize;
 mod capture_join;
 mod evaluation;
 pub(crate) mod facts;
+pub mod inductive;
 mod propositional;
 pub(crate) mod query;
 pub(crate) mod scalar_template;
 
 pub const MAX_LOGIC_PARAMETERS: usize = 32;
+/// Source positions include both resource and pure logical parameters.
+pub const MAX_PREDICATE_PARAMETERS: usize = 64;
 pub const MAX_EXISTENTIALS: usize = 32;
 pub const MAX_EXPRESSION_NODES: usize = 256;
 pub const MAX_EXPRESSION_DEPTH: usize = 32;
@@ -29,6 +33,9 @@ pub enum LogicType<T> {
     Usize,
     Bool,
     Resource(T),
+    /// Non-owning address, distinct from an actual resource position. The
+    /// inductive definition checker admits this; the finite evaluator does not.
+    Address(T),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -165,6 +172,9 @@ impl<T: Copy + Eq> LogicExpression<T> {
         let mut depths = Vec::<usize>::new();
         let mut branches = Vec::<(usize, usize)>::new();
         for (index, node) in self.nodes.iter().enumerate() {
+            if matches!(node.ty, LogicType::Address(_)) {
+                return Err(LogicError::TypeMismatch);
+            }
             let get = |id: u32| {
                 self.nodes
                     .get(id as usize)
@@ -307,6 +317,13 @@ impl<T: Copy + Eq> LogicExpression<T> {
         &self,
         map: &mut impl FnMut(T) -> Result<U, LogicError>,
     ) -> Result<LogicExpression<U>, LogicError> {
+        self.try_map_types(map)
+    }
+
+    pub fn try_map_types<U: Copy, E>(
+        &self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<LogicExpression<U>, E> {
         let mut nodes = Vec::new();
         for node in &self.nodes {
             let ty = match node.ty {
@@ -314,6 +331,7 @@ impl<T: Copy + Eq> LogicExpression<T> {
                 LogicType::Usize => LogicType::Usize,
                 LogicType::Bool => LogicType::Bool,
                 LogicType::Resource(t) => LogicType::Resource(map(t)?),
+                LogicType::Address(t) => LogicType::Address(map(t)?),
             };
             let kind = match &node.kind {
                 LogicNodeKind::Word(n) => LogicNodeKind::Word(*n),
@@ -393,12 +411,15 @@ impl<T: Copy + Eq> PredicateLogic<T> {
             if parameter.name.is_empty() || !names.insert(&parameter.name) {
                 return Err(LogicError::DuplicateName);
             }
-            if matches!(parameter.ty, LogicType::Resource(_)) {
+            if matches!(parameter.ty, LogicType::Resource(_) | LogicType::Address(_)) {
                 return Err(LogicError::TypeMismatch);
             }
             parameters.push(parameter.ty);
         }
         for witness in &self.existentials {
+            if matches!(witness.ty, LogicType::Address(_)) {
+                return Err(LogicError::TypeMismatch);
+            }
             if witness.name.is_empty() || !names.insert(&witness.name) {
                 return Err(LogicError::DuplicateName);
             }
@@ -881,6 +902,7 @@ impl<T: Copy + Eq> PredicateLogic<T> {
                 LogicType::Usize => LogicType::Usize,
                 LogicType::Bool => LogicType::Bool,
                 LogicType::Resource(t) => LogicType::Resource(map(t)?),
+                LogicType::Address(t) => LogicType::Address(map(t)?),
             })
         }
         let parameters = self
@@ -1039,6 +1061,23 @@ impl<T: Copy + Eq, V> WitnessArguments<T, V> {
         if self.inputs.len() > MAX_LOGIC_PARAMETERS || self.arguments.len() > MAX_LOGIC_PARAMETERS {
             return Err(LogicError::Budget);
         }
+        // Even an unused input must not smuggle an inductive address through
+        // the finite witness interface. Address binding has its own adapter.
+        if self
+            .inputs
+            .iter()
+            .any(|(ty, _)| matches!(ty, LogicType::Address(_)))
+            || logic
+                .parameters
+                .iter()
+                .any(|p| matches!(p.ty, LogicType::Address(_)))
+            || logic
+                .existentials
+                .iter()
+                .any(|w| matches!(w.ty, LogicType::Address(_)))
+        {
+            return Err(LogicError::TypeMismatch);
+        }
         if self.arguments.len() != logic.parameters.len() {
             return Err(LogicError::Unbound);
         }
@@ -1140,11 +1179,9 @@ impl<T: Copy + Eq> PredicateLogic<T> {
             return Err(LogicError::Budget.into());
         }
         if parameters.len() != self.parameters.len()
-            || self
-                .parameters
-                .iter()
-                .zip(parameters)
-                .any(|(p, a)| p.ty != a.ty || matches!(p.ty, LogicType::Resource(_)))
+            || self.parameters.iter().zip(parameters).any(|(p, a)| {
+                p.ty != a.ty || matches!(p.ty, LogicType::Resource(_) | LogicType::Address(_))
+            })
         {
             return Err(LogicError::TypeMismatch.into());
         }

@@ -136,8 +136,66 @@ pub(super) fn supports_deferred_local_shape(
     true
 }
 
-/// Single-object builtin heap admission, shared by source elaboration and the
-/// independent HIR boundary. This says nothing about pointee initialization.
+/// Finite owner pointees; no raw-link traversal or nested ownership admission.
+fn supports_owned_leaf_pointee(
+    types: &[HirTypeDefinition],
+    fields: &[super::program::HirField],
+    root: HirTypeId,
+    remaining: &mut usize,
+) -> bool {
+    if !matches!(
+        types.get(root.index()).map(|t| &t.kind),
+        Some(
+            HirTypeKind::Integer(HirIntegerType::U64)
+                | HirTypeKind::Array { .. }
+                | HirTypeKind::Tuple(_)
+                | HirTypeKind::Struct { .. }
+        )
+    ) {
+        return false;
+    }
+    // A finite owner may point at scalar/raw-address storage. Raw links are
+    // observations, not recursive destruction edges; never follow their types.
+    let mut work = vec![root];
+    let mut visited = std::collections::BTreeSet::new();
+    while let Some(ty) = work.pop() {
+        if !visited.insert(ty) {
+            continue;
+        }
+        let Some(next) = remaining.checked_sub(1) else {
+            return false;
+        };
+        *remaining = next;
+        match types
+            .get(ty.index())
+            .filter(|t| t.id == ty)
+            .map(|t| &t.kind)
+        {
+            Some(
+                HirTypeKind::Unit
+                | HirTypeKind::Bool
+                | HirTypeKind::Integer(HirIntegerType::U64 | HirIntegerType::Usize)
+                | HirTypeKind::RawPointer { .. },
+            ) => {}
+            Some(HirTypeKind::Array { element, .. }) => work.push(*element),
+            Some(HirTypeKind::Tuple(elements)) => work.extend(elements),
+            Some(HirTypeKind::Struct { fields: members }) => {
+                for id in members {
+                    let Some(field) = fields.get(id.index()).filter(|f| f.id == *id) else {
+                        return false;
+                    };
+                    work.push(field.ty);
+                }
+            }
+            // No nested ownership, borrowed fields or tagged pointees yet.
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Single-object admission shared by source elaboration, HIR validation and
+/// lowering. This says nothing about pointee initialization.
 pub(crate) fn supports_builtin_allocation(
     types: &[HirTypeDefinition],
     fields: &[super::program::HirField],
@@ -167,6 +225,7 @@ pub(crate) fn supports_builtin_allocation(
     {
         return false;
     }
+    let mut pointee_budget = 65_536;
     let mut work = vec![root];
     let mut visited = std::collections::BTreeSet::new();
     while let Some(ty) = work.pop() {
@@ -184,10 +243,7 @@ pub(crate) fn supports_builtin_allocation(
             ) => continue,
             Some(HirTypeKind::RawPointer { .. }) => continue,
             Some(HirTypeKind::Own { pointee })
-                if matches!(
-                    kind(*pointee),
-                    Some(HirTypeKind::Integer(HirIntegerType::U64))
-                ) =>
+                if supports_owned_leaf_pointee(types, fields, *pointee, &mut pointee_budget) =>
             {
                 continue;
             }

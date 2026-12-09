@@ -170,7 +170,7 @@ fn compound_boolean_captures_keep_all_cfg_sources_and_survive_call_transport() {
         assert_eq!(joined.join(&a).unwrap(), joined);
         assert_eq!(joined.widen(&a).unwrap(), joined);
         assert!(matches!(
-            joined.predicates[&PredicateHolder(0)].logical_parameters[0].value,
+            joined.predicates.finite[&PredicateHolder(0)].logical_parameters[0].value,
             LogicValue::BoolBinary { .. }
         ));
         for id in [101, 102] {
@@ -185,7 +185,9 @@ fn compound_boolean_captures_keep_all_cfg_sources_and_survive_call_transport() {
         let (frame, callee) = enter_predicate_call(&joined, &mapping).unwrap();
         let resumed = frame.resume(&callee, &mapping).unwrap();
         // Transport must visit every nested atom, including duplicated sources.
-        assert!(resumed.predicate_representation_valid(&resumed.predicates[&PredicateHolder(0)]));
+        assert!(
+            resumed.predicate_representation_valid(&resumed.predicates.finite[&PredicateHolder(0)])
+        );
         let opened = transfer_predicate(
             &joined,
             &def,

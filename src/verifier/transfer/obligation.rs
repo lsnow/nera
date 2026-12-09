@@ -39,6 +39,9 @@ pub enum ResourceObligationKind {
     PredicateCarrierMovable {
         permission: VirValueId,
     },
+    PredicateAddressObservable {
+        permission: VirValueId,
+    },
     PredicateActionValid {
         action: u32,
     },

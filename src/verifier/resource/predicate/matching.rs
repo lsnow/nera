@@ -39,20 +39,23 @@ impl ResourceState {
         other: &Self,
         flexible: &BTreeSet<PredicateHolder>,
     ) -> Result<BTreeMap<PredicateHolder, PredicateHolder>, PredicateError> {
-        if self.predicates.len() > MAX_PREDICATE_INSTANCES
+        if !self.predicates.inductive.is_empty()
+            || !other.predicates.inductive.is_empty()
+            || self.predicates.len() > MAX_PREDICATE_INSTANCES
             || flexible.len() > MAX_PREDICATE_INSTANCES
             || self.predicates.len() != other.predicates.len()
             || self
                 .predicates
+                .finite
                 .values()
-                .chain(other.predicates.values())
+                .chain(other.predicates.finite.values())
                 .any(|p| p.resources.len() > MAX_PREDICATE_RESOURCES)
         {
             return Err(PredicateError::InvalidBinding);
         }
         let mut index = BTreeMap::new();
         if !flexible.is_empty() {
-            for (holder, instance) in &other.predicates {
+            for (holder, instance) in &other.predicates.finite {
                 if instance.folded
                     && instance.opening_action.is_none()
                     && instance.borrowed_by.is_empty()
@@ -65,7 +68,7 @@ impl ResourceState {
         }
         let mut matches = BTreeMap::new();
         let mut used = BTreeSet::new();
-        for (holder, instance) in &self.predicates {
+        for (holder, instance) in &self.predicates.finite {
             let target = if flexible.contains(holder) {
                 if !instance.folded
                     || instance.opening_action.is_some()
@@ -77,7 +80,7 @@ impl ResourceState {
                 let target = *index
                     .get(&coordinates(instance))
                     .ok_or(PredicateError::MissingHolder)?;
-                let candidate = &other.predicates[&target];
+                let candidate = &other.predicates.finite[&target];
                 // Allocation/SSA/storage coordinates locate a candidate. They
                 // do not identify a declaration, pointer type, range or loan.
                 if candidate.definition != instance.definition
@@ -87,7 +90,7 @@ impl ResourceState {
                 }
                 target
             } else {
-                if !other.predicates.contains_key(holder) {
+                if !other.predicates.contains(holder) {
                     return Err(PredicateError::MissingHolder);
                 }
                 *holder
@@ -108,11 +111,13 @@ impl ResourceState {
     /// Call only after establishing a complete resource-group bijection.
     pub(super) fn prefer_predicate_labels(&self, other: &Self) -> bool {
         self.predicates
+            .finite
             .iter()
             .map(|(h, p)| (*h, coordinates(p), p.logic_scope))
             .cmp(
                 other
                     .predicates
+                    .finite
                     .iter()
                     .map(|(h, p)| (*h, coordinates(p), p.logic_scope)),
             )

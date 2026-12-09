@@ -1,0 +1,721 @@
+//! Untrusted selection across straight-line regions, closed branches and
+//! branches that close an opened opaque input before returning or continuing.
+//! This is not a resource ledger. Entries
+//! record requested holders only; guard, identity, field and authority checks
+//! remain mandatory in the independent resource consumer.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Closed,
+    Open,
+    Hidden,
+    Finished,
+}
+#[derive(Clone, PartialEq, Eq)]
+struct Entry {
+    predicate: HirPredicateId,
+    root: HirLocalId,
+    parameters: Vec<HirLocalId>,
+    // None is an opaque input candidate, never a base constructor.
+    carrier: Option<Carrier<HirLocalId>>,
+    phase: Phase,
+    opening_action: Option<u32>,
+}
+#[derive(Clone, Default)]
+pub(in crate::frontend::hir) struct Bindings {
+    entries: BTreeMap<u32, Entry>,
+    tails: BTreeMap<u32, Tail>,
+}
+#[derive(Clone, PartialEq, Eq)]
+struct Tail {
+    parent: u32,
+    predicate: HirPredicateId,
+    parameters: Vec<Option<HirLocalId>>,
+    phase: Phase,
+}
+impl Bindings {
+    /// Carry requests into each branch; these are not resource facts. A branch
+    /// may close an incoming opening before merging or returning. Resource joins still
+    /// independently reject any open responsibility at an actual merge.
+    pub(in crate::frontend::hir) fn branch_input(&self) -> Self {
+        // Concrete openings can carry named ghost witnesses whose CFG
+        // transport is not admitted yet. Only opaque openings enter branches.
+        if self
+            .entries
+            .values()
+            .any(|entry| entry.phase == Phase::Open && entry.carrier.is_some())
+        {
+            Self::default()
+        } else {
+            self.clone()
+        }
+    }
+
+    /// Preserve unchanged closed requests, or recover incoming opaque roots
+    /// that both arms have explicitly closed after returning every tail. This
+    /// is candidate selection only: the resource join rechecks exact identity,
+    /// restored fields and ended loans independently.
+    pub(in crate::frontend::hir) fn merge_branches(&self, left: &Self, right: &Self) -> Self {
+        let present_on_both = |expected: &Self| {
+            expected.entries.iter().all(|(holder, entry)| {
+                left.entries.get(holder) == Some(entry) && right.entries.get(holder) == Some(entry)
+            })
+        };
+        if self.closed_for_call()
+            && self.tails == left.tails
+            && self.tails == right.tails
+            && present_on_both(self)
+        {
+            return self.clone();
+        }
+        if !left.tails.is_empty()
+            || !right.tails.is_empty()
+            || !left.closed_for_call()
+            || !right.closed_for_call()
+        {
+            return Self::default();
+        }
+        let mut closed = Self::default();
+        for (&holder, entry) in &self.entries {
+            // An exposed child is not a new root at the merge. Its request
+            // disappears only after both arms have closed all ancestor tails.
+            if self.tails.contains_key(&holder) {
+                continue;
+            }
+            let mut entry = entry.clone();
+            if entry.phase == Phase::Open {
+                if entry.carrier.is_some() {
+                    return Self::default();
+                }
+                entry.phase = Phase::Closed;
+                entry.opening_action = None;
+            }
+            closed.entries.insert(holder, entry);
+        }
+        if present_on_both(&closed) {
+            closed
+        } else {
+            Self::default()
+        }
+    }
+
+    /// Stable loop candidates never select a constructor or carry an opening.
+    pub(in crate::frontend::hir) fn loop_input(&self) -> Self {
+        if self.tails.is_empty()
+            && self
+                .entries
+                .values()
+                .all(|e| e.carrier.is_none() && e.phase == Phase::Closed)
+        {
+            self.clone()
+        } else {
+            Self::default()
+        }
+    }
+
+    pub(in crate::frontend::hir) fn retains_after_rebinding(&self, local: HirLocalId) -> bool {
+        self.tails.is_empty()
+            && self.entries.values().all(|e| {
+                e.carrier.is_none()
+                    && e.phase == Phase::Closed
+                    && e.root != local
+                    && !e.parameters.contains(&local)
+            })
+    }
+
+    pub(super) fn opaque(&self, root: HirLocalId) -> bool {
+        self.entries
+            .get(&self.holder(root))
+            .is_some_and(|entry| entry.carrier.is_none())
+    }
+
+    /// A local reference may request the unique closed tail candidate. This
+    /// only selects a holder; the resource adapter must prove the checked loan.
+    pub(super) fn select_borrowed(
+        &mut self,
+        predicate: HirPredicateId,
+        parameters: &[HirLocalId],
+        root: HirLocalId,
+        root_index: usize,
+    ) -> Result<(), &'static str> {
+        if self.entries.values().any(|entry| entry.root == root) {
+            return Ok(());
+        }
+        let mut eligible =
+            self.tails.iter().filter(|(holder, tail)| {
+                !self.entries.contains_key(holder)
+                    && tail.phase == Phase::Closed
+                    && tail.predicate == predicate
+                    && tail.parameters.len() == parameters.len()
+                    && tail.parameters.iter().zip(parameters).enumerate().all(
+                        |(i, (known, actual))| {
+                            i == root_index || known.is_none_or(|known| known == *actual)
+                        },
+                    )
+            });
+        let (&holder, _) = eligible
+            .next()
+            .ok_or("reference unfold requires a closed tail candidate")?;
+        if eligible.next().is_some() {
+            return Err("reference unfold has ambiguous tail candidates");
+        }
+        self.entries.insert(
+            holder,
+            Entry {
+                predicate,
+                root,
+                parameters: parameters.to_vec(),
+                carrier: None,
+                phase: Phase::Closed,
+                opening_action: None,
+            },
+        );
+        Ok(())
+    }
+
+    fn opaque_tail(&self, holder: u32) -> Result<u32, &'static str> {
+        if let Some((&tail, _)) = self.tails.iter().find(|(_, t)| t.parent == holder) {
+            return Ok(tail);
+        }
+        (0..4096)
+            .map(|i| u32::MAX - i)
+            .find(|id| {
+                *id != holder && !self.entries.contains_key(id) && !self.tails.contains_key(id)
+            })
+            .ok_or("opaque tail candidate budget exceeded")
+    }
+
+    /// Holders survive local renaming, including all hidden child references.
+    /// Original holder slots remain reserved to prevent source-level ABA reuse.
+    pub(super) fn holder(&self, root: HirLocalId) -> u32 {
+        self.entries
+            .iter()
+            .find_map(|(&holder, entry)| (entry.root == root).then_some(holder))
+            .unwrap_or(root.get())
+    }
+
+    pub(super) fn move_closed(&mut self, source: HirLocalId, destination: HirLocalId) {
+        if source == destination || !self.closed_for_call() {
+            return;
+        }
+        let holder = self.holder(source);
+        let Some(entry) = self.entries.get(&holder) else {
+            return;
+        };
+        if entry.root != source
+            || entry.phase != Phase::Closed
+            || self.entries.values().any(|entry| entry.root == destination)
+            || (destination.get() != holder && self.entries.contains_key(&destination.get()))
+        {
+            return;
+        }
+        self.entries.get_mut(&holder).unwrap().root = destination;
+        for entry in self.entries.values_mut() {
+            for parameter in &mut entry.parameters {
+                if *parameter == source {
+                    *parameter = destination;
+                }
+            }
+            if let Some(Carrier::Step { head, .. }) = &mut entry.carrier
+                && *head == source
+            {
+                *head = destination;
+            }
+        }
+    }
+
+    pub(super) fn closed_for_call(&self) -> bool {
+        self.entries
+            .values()
+            .all(|entry| entry.phase != Phase::Open)
+    }
+    pub(in crate::frontend::hir) fn seed_opaque(
+        &mut self,
+        predicate: HirPredicateId,
+        parameters: Vec<HirLocalId>,
+        root: HirLocalId,
+    ) -> Result<(), &'static str> {
+        if self.entries.contains_key(&root.get()) {
+            return Err("overlapping inductive input candidates");
+        }
+        self.entries.insert(
+            root.get(),
+            Entry {
+                predicate,
+                root,
+                parameters,
+                carrier: None,
+                phase: Phase::Closed,
+                opening_action: None,
+            },
+        );
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn select(
+        &self,
+        predicate: HirPredicateId,
+        parameters: &[HirLocalId],
+        head: HirLocalId,
+        base: bool,
+        child: &[Option<HirLocalId>],
+        operation: Op,
+    ) -> Result<Carrier<HirLocalId>, &'static str> {
+        let holder = self.holder(head);
+        if let Some(entry) = self.entries.get(&holder) {
+            let carrier = match entry.carrier {
+                Some(carrier) => carrier,
+                None if operation != Op::Finish => Carrier::Opaque {
+                    head,
+                    // Synthetic holder namespace, never a runtime local or a
+                    // resource identity. Independent consumers check occupancy.
+                    tail: Some(self.opaque_tail(holder)?),
+                },
+                None => return Err("opaque inductive input cannot be finished directly"),
+            };
+            if entry.root != head || entry.predicate != predicate || entry.parameters != parameters
+            {
+                return Err(
+                    "inductive holder declaration or arguments changed within source region",
+                );
+            }
+            let expected = match operation {
+                Op::Fold | Op::Finish => Phase::Open,
+                Op::Unfold => Phase::Closed,
+            };
+            if entry.phase != expected {
+                return Err("inductive action requires a matching preceding local fold or unfold");
+            }
+            if let Carrier::Opaque {
+                tail: Some(tail), ..
+            } = carrier
+                && operation == Op::Unfold
+                && (self.entries.contains_key(&tail) || self.tails.contains_key(&tail))
+            {
+                return Err("opaque tail destination is already occupied");
+            }
+            if let Carrier::Opaque {
+                tail: Some(tail), ..
+            } = carrier
+                && operation == Op::Fold
+                && self
+                    .tails
+                    .get(&tail)
+                    .is_none_or(|t| t.parent != holder || t.phase != Phase::Closed)
+            {
+                return Err("opaque refold requires its original tail candidate to be returned");
+            }
+            if let Carrier::Step { tail, .. } = carrier {
+                let phase = self.phase(tail).ok_or("missing original tail candidate")?;
+                let valid = match operation {
+                    Op::Fold => phase == Phase::Closed,
+                    Op::Unfold => phase == Phase::Hidden,
+                    Op::Finish => matches!(phase, Phase::Closed | Phase::Finished),
+                };
+                if !valid {
+                    return Err("inductive action requires its original closed or finished tail");
+                }
+            }
+            return Ok(carrier);
+        }
+        if operation != Op::Fold {
+            return Err("inductive action requires a preceding fold in the same source region");
+        }
+        if base {
+            return Ok(Carrier::Base);
+        }
+        let eligible = || {
+            self.entries
+                .iter()
+                .filter(|(id, entry)| {
+                    **id != holder
+                        && entry.predicate == predicate
+                        && entry.phase == Phase::Closed
+                        && entry.parameters.len() == child.len()
+                })
+                .map(|(id, entry)| {
+                    (
+                        *id,
+                        entry
+                            .parameters
+                            .iter()
+                            .copied()
+                            .map(Some)
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .chain(
+                    self.tails
+                        .iter()
+                        .filter(|(id, t)| {
+                            **id != holder
+                                && t.predicate == predicate
+                                && t.phase == Phase::Closed
+                                && t.parameters.len() == child.len()
+                        })
+                        .map(|(id, t)| (*id, t.parameters.clone())),
+                )
+        };
+        let mut matching = eligible().filter(|(_, parameters)| {
+            parameters
+                .iter()
+                .zip(child)
+                .all(|(actual, known)| actual.is_none() || known.is_none() || actual == known)
+        });
+        // Prefer the unique syntactically matching request. Distinct local IDs
+        // cannot prove distinct values: if none matches, a sole eligible tail
+        // may still be checked by the resource consumer. Never guess among
+        // multiple remaining candidates or retry after a resource failure.
+        let tail = if let Some((tail, _)) = matching.next() {
+            if matching.next().is_some() {
+                return Err("inductive step has ambiguous local tail candidates");
+            }
+            tail
+        } else {
+            let mut remaining = eligible();
+            let Some((tail, _)) = remaining.next() else {
+                return Err(
+                    "inductive step requires resource-checked tail selection: no local candidate",
+                );
+            };
+            if remaining.next().is_some() {
+                return Err("inductive step has ambiguous local tail candidates");
+            }
+            tail
+        };
+        Ok(Carrier::Step { head, tail })
+    }
+
+    pub(super) fn live_opening(&self, source: crate::InductiveOpenedInput) -> bool {
+        self.entries.get(&source.holder).is_some_and(|entry| {
+            entry.phase == Phase::Open && entry.opening_action == Some(source.action)
+        })
+    }
+
+    pub(super) fn finish_tail(&self, carrier: Carrier<HirLocalId>) -> Option<u32> {
+        match carrier {
+            Carrier::Base | Carrier::Opaque { .. } => None,
+            Carrier::Step { tail, .. } => {
+                (self.phase(tail) != Some(Phase::Finished)).then_some(tail)
+            }
+        }
+    }
+
+    fn phase(&self, holder: u32) -> Option<Phase> {
+        self.entries
+            .get(&holder)
+            .map(|e| e.phase)
+            .or_else(|| self.tails.get(&holder).map(|t| t.phase))
+    }
+    fn set_phase(&mut self, holder: u32, phase: Phase) {
+        if let Some(entry) = self.entries.get_mut(&holder) {
+            entry.phase = phase;
+        } else if let Some(tail) = self.tails.get_mut(&holder) {
+            tail.phase = phase;
+        }
+    }
+
+    /// Commit only after all source inputs have been checked. Tombstones prevent
+    /// rebinding a finished child holder to a different empty token (ABA). Actual
+    /// instance identity and finish receipts are still checked by the consumer.
+    pub(super) fn record(
+        &mut self,
+        action_id: u32,
+        predicate: HirPredicateId,
+        root: HirLocalId,
+        request: &Request<HirLocalId, HirLocalId>,
+        child: Vec<Option<HirLocalId>>,
+    ) {
+        if matches!(
+            request.kind,
+            Kind::Fold {
+                carrier: Carrier::Opaque { .. },
+                ..
+            } | Kind::Unfold {
+                carrier: Carrier::Opaque { .. },
+                ..
+            }
+        ) {
+            let entry = self.entries.get_mut(&request.holder).unwrap();
+            entry.phase = if matches!(request.kind, Kind::Unfold { .. }) {
+                Phase::Open
+            } else {
+                Phase::Closed
+            };
+            entry.opening_action = None;
+            let carrier = match request.kind {
+                Kind::Fold { carrier, .. } | Kind::Unfold { carrier, .. } => carrier,
+                _ => unreachable!(),
+            };
+            if let Carrier::Opaque {
+                tail: Some(tail), ..
+            } = carrier
+            {
+                if matches!(request.kind, Kind::Unfold { .. }) {
+                    self.tails.insert(
+                        tail,
+                        Tail {
+                            parent: request.holder,
+                            predicate,
+                            parameters: child,
+                            phase: Phase::Closed,
+                        },
+                    );
+                } else {
+                    self.tails.remove(&tail);
+                    self.entries.remove(&tail);
+                }
+            }
+            if let Some(tail) = self.tails.get_mut(&request.holder) {
+                tail.phase = if matches!(request.kind, Kind::Unfold { .. }) {
+                    Phase::Open
+                } else {
+                    Phase::Closed
+                };
+            }
+            return;
+        }
+        match request.kind {
+            Kind::Fold { carrier, .. } => {
+                if let Carrier::Step { tail, .. } = carrier {
+                    self.set_phase(tail, Phase::Hidden);
+                }
+                self.entries.insert(
+                    request.holder,
+                    Entry {
+                        predicate,
+                        root,
+                        parameters: request.parameters.clone(),
+                        carrier: Some(carrier),
+                        phase: Phase::Closed,
+                        opening_action: None,
+                    },
+                );
+            }
+            Kind::Unfold { carrier, .. } => {
+                let entry = self.entries.get_mut(&request.holder).unwrap();
+                entry.phase = Phase::Open;
+                entry.opening_action = Some(action_id);
+                if let Carrier::Step { tail, .. } = carrier {
+                    self.set_phase(tail, Phase::Closed);
+                }
+            }
+            Kind::Finish { .. } => {
+                self.entries.get_mut(&request.holder).unwrap().phase = Phase::Finished;
+            }
+        }
+    }
+}
+
+/// Substitute only local-valued terms. A field/default expression is deliberately
+/// unknown here: a unique candidate is a request, never evidence about the heap.
+pub(super) fn child_local(
+    term: &InductiveTerm<HirTypeId>,
+    body: &InductiveDefinition<HirTypeId>,
+    parameters: &[HirLocalId],
+    witnesses: &[Option<HirLocalId>],
+) -> Option<HirLocalId> {
+    let mut term = term;
+    use crate::predicate_logic::{LogicBinder, LogicNodeKind};
+    for _ in 0..=body.step.witnesses.len() {
+        let witness = match term {
+            InductiveTerm::Parameter(index) => return parameters.get(*index as usize).copied(),
+            InductiveTerm::Witness {
+                branch: BranchId::Step,
+                index,
+            } => *index,
+            InductiveTerm::Scalar {
+                branch: BranchId::Step,
+                expression,
+            } => match &expression.nodes.get(expression.root as usize)?.kind {
+                LogicNodeKind::Binder(LogicBinder::Parameter(index)) => {
+                    return parameters.get(*index as usize).copied();
+                }
+                LogicNodeKind::Binder(LogicBinder::Existential(index)) => *index,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if let Some(local) = witnesses.get(witness as usize).copied().flatten() {
+            return Some(local);
+        }
+        term = body
+            .step
+            .witnesses
+            .get(witness as usize)?
+            .default
+            .as_ref()?;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_branch_candidates_recover_only_the_same_original_roots() {
+        let predicate = HirPredicateId::new(0);
+        let root = HirLocalId::new(0);
+        let end = HirLocalId::new(1);
+        let view = HirLocalId::new(2);
+        let mut incoming = Bindings::default();
+        incoming
+            .seed_opaque(predicate, vec![root, end], root)
+            .unwrap();
+        incoming.entries.get_mut(&0).unwrap().phase = Phase::Open;
+        incoming.tails.insert(
+            u32::MAX,
+            Tail {
+                parent: 0,
+                predicate,
+                parameters: vec![None, Some(end)],
+                phase: Phase::Open,
+            },
+        );
+        incoming.entries.insert(
+            u32::MAX,
+            Entry {
+                predicate,
+                root: view,
+                parameters: vec![view, end],
+                carrier: None,
+                phase: Phase::Open,
+                opening_action: None,
+            },
+        );
+        incoming.tails.insert(
+            u32::MAX - 1,
+            Tail {
+                parent: u32::MAX,
+                predicate,
+                parameters: vec![None, Some(end)],
+                phase: Phase::Closed,
+            },
+        );
+        let mut closed = Bindings::default();
+        closed
+            .seed_opaque(predicate, vec![root, end], root)
+            .unwrap();
+        let merged = incoming.merge_branches(&closed, &closed);
+        assert!(merged.entries == closed.entries && merged.tails.is_empty());
+        for fault in 0..5 {
+            let mut bad = closed.clone();
+            match fault {
+                0 => {
+                    bad.entries.get_mut(&0).unwrap().phase = Phase::Open;
+                }
+                1 => {
+                    bad.entries.get_mut(&0).unwrap().root = view;
+                }
+                2 => {
+                    bad.entries.get_mut(&0).unwrap().parameters[1] = view;
+                }
+                3 => {
+                    bad.entries.clear();
+                }
+                _ => {
+                    bad.tails = incoming.tails.clone();
+                }
+            }
+            assert!(
+                incoming.merge_branches(&bad, &closed).entries.is_empty(),
+                "left fault {fault}"
+            );
+            assert!(
+                incoming.merge_branches(&closed, &bad).entries.is_empty(),
+                "right fault {fault}"
+            );
+        }
+        assert!(incoming.entries[&0].phase == Phase::Open);
+        assert_eq!(
+            incoming.tails.len(),
+            2,
+            "selection does not mutate incoming requests"
+        );
+    }
+
+    #[test]
+    fn ambiguous_selection_is_rejected_without_preferring_order_or_changing_candidates() {
+        // Selection must neither guess among candidates nor consume them.
+        let predicate = HirPredicateId::new(0);
+        let head = HirLocalId::new(0);
+        let end = HirLocalId::new(1);
+        let first = HirLocalId::new(2);
+        let second = HirLocalId::new(3);
+        let mut bindings = Bindings::default();
+        for root in [first, second] {
+            bindings.entries.insert(
+                root.get(),
+                Entry {
+                    predicate,
+                    root,
+                    parameters: vec![root, end],
+                    carrier: Some(Carrier::Base),
+                    phase: Phase::Closed,
+                    opening_action: None,
+                },
+            );
+        }
+        assert_eq!(
+            bindings.select(
+                predicate,
+                &[head, end],
+                head,
+                false,
+                &[None, Some(end)],
+                Op::Fold
+            ),
+            Err("inductive step has ambiguous local tail candidates")
+        );
+        assert_eq!(
+            bindings.select(
+                predicate,
+                &[head, end],
+                head,
+                false,
+                &[Some(second), Some(end)],
+                Op::Fold
+            ),
+            Ok(Carrier::Step {
+                head,
+                tail: second.get()
+            })
+        );
+        assert!(
+            bindings
+                .entries
+                .values()
+                .all(|entry| entry.phase == Phase::Closed)
+        );
+        let different = HirLocalId::new(4);
+        assert_eq!(
+            bindings.select(
+                predicate,
+                &[head, end],
+                head,
+                false,
+                &[Some(different), Some(different)],
+                Op::Fold
+            ),
+            Err("inductive step has ambiguous local tail candidates")
+        );
+        bindings.entries.remove(&first.get());
+        assert_eq!(
+            bindings.select(
+                predicate,
+                &[head, end],
+                head,
+                false,
+                &[Some(different), Some(different)],
+                Op::Fold
+            ),
+            Ok(Carrier::Step {
+                head,
+                tail: second.get()
+            })
+        );
+        assert!(bindings.entries[&second.get()].phase == Phase::Closed);
+    }
+}

@@ -584,7 +584,8 @@ impl Elaborator {
                         crate::predicate_logic::LogicType::U64 => self.core_types.u64_,
                         crate::predicate_logic::LogicType::Usize => self.core_types.usize_,
                         crate::predicate_logic::LogicType::Bool => self.core_types.bool_,
-                        crate::predicate_logic::LogicType::Resource(_) => {
+                        crate::predicate_logic::LogicType::Resource(_)
+                        | crate::predicate_logic::LogicType::Address(_) => {
                             return Err(FrontendFailure::unsupported(
                                 span,
                                 "resource-position witnesses are not scalar specification values",

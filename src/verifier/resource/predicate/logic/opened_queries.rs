@@ -12,6 +12,7 @@ impl ResourceState {
     ) -> Result<(&PredicateInstance, PredicateLogicValue), PredicateError> {
         let instance = self
             .predicates
+            .finite
             .get(&PredicateHolder(holder))
             .ok_or(PredicateError::MissingHolder)?;
         if instance.folded

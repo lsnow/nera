@@ -71,10 +71,18 @@ impl ResourceState {
         self.loan_precision_losses = entry.loan_precision_losses.clone();
         // A first-entry fact mentioning i must not grow when the loop head
         // havocs i. Concrete byte initialization/validity remains monotone.
-        for allocation in self.allocations.values_mut() {
-            allocation.initialization_prefixes = Default::default();
+        for (id, allocation) in &mut self.allocations {
+            if !entry.inductive_references_allocation(*id) {
+                allocation.initialization_prefixes = Default::default();
+            }
         }
         for id in modified {
+            // Closed opaque packages require exact restoration at every backedge,
+            // including the original initialization and historical cell facts.
+            // This provisional frame is checked by inductive_loop_resources_match.
+            if entry.inductive_references_allocation(*id) {
+                continue;
+            }
             let Some(allocation) = self.allocations.get_mut(id) else {
                 return false;
             };
@@ -93,7 +101,10 @@ impl ResourceState {
         let stable_range = |r| !matches!(r, AbstractByteRange::Symbolic { .. });
         match value {
             AbstractValue::Pointer(p) => {
-                p.offset_bytes().exact_value().is_some()
+                // Historical raw addresses are immutable values, not authority.
+                // Exact backedge equality includes the origin; Unknown alone
+                // cannot stand in for the entry address.
+                (p.offset_bytes().exact_value().is_some() || p.has_address_identity())
                     && p.offset_expression().is_none_or(|e| e.is_constant())
                     && p.slice_footprint().is_none_or(|f| stable_range(f.range))
                     && match p.domain() {

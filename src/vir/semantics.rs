@@ -137,7 +137,17 @@ impl VirRuntimeSemanticProfile {
             | VirUnitVersion::V51
             | VirUnitVersion::V52
             | VirUnitVersion::V53
-            | VirUnitVersion::V54 => Some(VIR_SYSTEM_SEMANTICS_V2),
+            | VirUnitVersion::V54
+            | VirUnitVersion::V55
+            | VirUnitVersion::V56
+            | VirUnitVersion::V57
+            | VirUnitVersion::V58
+            | VirUnitVersion::V59
+            | VirUnitVersion::V60
+            | VirUnitVersion::V61
+            | VirUnitVersion::V62
+            | VirUnitVersion::V63
+            | VirUnitVersion::V64 => Some(VIR_SYSTEM_SEMANTICS_V2),
             VirUnitVersion::V6
             | VirUnitVersion::V7
             | VirUnitVersion::V8

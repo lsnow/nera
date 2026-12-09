@@ -96,6 +96,7 @@ pub(super) fn stable_resource_instruction(instruction: &I) -> bool {
             | I::Call { .. }
             | I::WordAdd { .. }
             | I::Compare { .. }
+            | I::PointerCompare { .. }
             | I::Check { .. }
             | I::Load { .. }
             | I::Write { .. }
@@ -112,6 +113,7 @@ pub(super) fn stable_resource_instruction(instruction: &I) -> bool {
             | I::Free { .. }
             | I::DropOwn { .. }
             | I::LoanBegin { .. }
+            | I::LoanBeginChecked { .. }
             | I::LoanEnd { .. }
             | I::LoanReborrow { .. }
             | I::LoanAliasShared { .. }

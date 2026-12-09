@@ -142,7 +142,7 @@ fn full_coordinates_align_offsets_scales_sums_and_known_comparisons() {
                 }
                 if form == 2 {
                     assert!(matches!(
-                        joined.predicates[&PredicateHolder(0)].logical_parameters[0].value,
+                        joined.predicates.finite[&PredicateHolder(0)].logical_parameters[0].value,
                         LogicValue::BoolComparison {
                             word_type: crate::predicate_logic::WordType::Usize,
                             ..
@@ -229,7 +229,7 @@ fn composite_coordinates_require_complete_unambiguous_consistent_actual_sources(
                 }
             }
             _ => {
-                let instance = bad.predicates.get_mut(&PredicateHolder(0)).unwrap();
+                let instance = bad.predicates.finite.get_mut(&PredicateHolder(0)).unwrap();
                 let LogicValue::Word(word) = &mut instance.logical_parameters[0].value else {
                     panic!()
                 };
@@ -249,7 +249,7 @@ fn composite_coordinates_require_complete_unambiguous_consistent_actual_sources(
         assert_eq!(bad.join(&a), Err(ResourceJoinError::PredicateStateMismatch));
         assert_eq!((a.clone(), bad), before);
     }
-    let instance = &a.predicates[&PredicateHolder(0)];
+    let instance = &a.predicates.finite[&PredicateHolder(0)];
     let aligned = a
         .join_predicate_parameters(
             &a,
@@ -267,7 +267,7 @@ fn composite_coordinates_require_complete_unambiguous_consistent_actual_sources(
         a.join_predicate_parameters(
             &b,
             instance,
-            &b.predicates[&PredicateHolder(0)],
+            &b.predicates.finite[&PredicateHolder(0)],
             instance.logic_scope.unwrap(),
             &mut budget
         ),
@@ -279,7 +279,9 @@ fn composite_coordinates_require_complete_unambiguous_consistent_actual_sources(
 fn coordinate_names_cannot_capture_an_existing_public_snapshot() {
     let (mut a, _) = projected(90, 3, 0, 3);
     let (mut b, _) = projected(91, 3, 0, 5);
-    let target = a.predicates[&PredicateHolder(0)].logic_scope.unwrap();
+    let target = a.predicates.finite[&PredicateHolder(0)]
+        .logic_scope
+        .unwrap();
     let local = TypedLogicValue {
         ty: LogicType::Usize,
         value: LogicValue::Word(
@@ -297,6 +299,7 @@ fn coordinate_names_cannot_capture_an_existing_public_snapshot() {
     for state in [&mut a, &mut b] {
         state
             .predicates
+            .finite
             .get_mut(&PredicateHolder(0))
             .unwrap()
             .logical_parameters
@@ -306,8 +309,8 @@ fn coordinate_names_cannot_capture_an_existing_public_snapshot() {
     assert!(matches!(
         a.join_predicate_parameters(
             &b,
-            &a.predicates[&PredicateHolder(0)],
-            &b.predicates[&PredicateHolder(0)],
+            &a.predicates.finite[&PredicateHolder(0)],
+            &b.predicates.finite[&PredicateHolder(0)],
             target,
             &mut LogicBudget::default()
         ),

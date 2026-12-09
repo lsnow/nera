@@ -244,6 +244,7 @@ impl ResourceState {
         }
         for fact in retained.iter().chain(
             self.predicates
+                .finite
                 .values()
                 .flat_map(|instance| &instance.logical_initialization),
         ) {

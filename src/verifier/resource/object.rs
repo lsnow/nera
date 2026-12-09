@@ -7,6 +7,9 @@ use super::*;
 /// transition, which forgets every old alias and preserves outstanding owners.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AbstractAllocationId {
+    /// Abstract view of an existing direct child, justified by a held resource.
+    /// No heap allocation or owner is created. Disjoint from actual alloc sites.
+    InductiveLoan { parent: u32, loan: crate::VirLoanId },
     /// Identity introduced by an entry environment, contract or test fixture.
     External(u32),
     /// Identity of one allocation instruction in the current VIR function.
@@ -86,6 +89,7 @@ impl AbstractAllocationId {
     #[must_use]
     pub const fn get(self) -> u32 {
         match self {
+            Self::InductiveLoan { loan, .. } => loan.get(),
             Self::External(raw) => raw,
             Self::VirAllocationSite(value) => value.get(),
             Self::VirLocalStorageSite(value) => value.get(),
@@ -97,6 +101,10 @@ impl AbstractAllocationId {
 
     pub(super) const fn same_identity(self, other: Self) -> bool {
         match (self, other) {
+            (
+                Self::InductiveLoan { parent: a, loan: x },
+                Self::InductiveLoan { parent: b, loan: y },
+            ) => a == b && x.get() == y.get(),
             (
                 Self::SummaryInstance {
                     call_site: a,
@@ -160,6 +168,9 @@ impl AbstractAllocationId {
 impl fmt::Display for AbstractAllocationId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InductiveLoan { parent, loan } => {
+                write!(formatter, "inductive-loan:{parent}:{}", loan.get())
+            }
             Self::External(raw) => write!(formatter, "external:{raw}"),
             Self::SummaryInstance {
                 call_site,

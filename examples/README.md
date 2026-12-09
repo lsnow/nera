@@ -19,8 +19,10 @@ All seven positive examples return **42**. Stage 5 is an intentional negative
 example, not a broken installation. Stage 1 illustrates the memory lifecycle,
 not all faults in the model. Stages 1 and 3 originally involved Lean prototypes;
 these commands neither run Lean nor certify those historical proofs. No Lean
-installation is required. Stage 8 demonstrates the implemented 8.1–8.3 subset,
-not future user-defined predicates or independent module proofs.
+installation is required. The stage 8 example demonstrates contracts and loop
+invariants. Finite and bounded inductive resource predicates have separate
+[conformance examples](../README.md#inductive-resources); independently imported
+module proofs remain unsupported.
 
 ## Build and inspect
 

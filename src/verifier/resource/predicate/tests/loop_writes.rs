@@ -87,7 +87,7 @@ fn loop_representation_admission_requires_actual_entry_and_is_atomic() {
                 bad.values.remove(&binding(0).permission);
             }
             1 => {
-                let p = bad.predicates[&PredicateHolder(0)].resources[0].permission;
+                let p = bad.predicates.finite[&PredicateHolder(0)].resources[0].permission;
                 *bad.value_mut(binding(0).permission).unwrap() = AbstractValue::Permission(p);
             }
             2 => bad.allocation_mut(id).unwrap().mark_dead(),
@@ -103,6 +103,7 @@ fn loop_representation_admission_requires_actual_entry_and_is_atomic() {
             ),
             _ => {
                 bad.predicates
+                    .finite
                     .get_mut(&PredicateHolder(0))
                     .unwrap()
                     .resources[0]
@@ -204,6 +205,7 @@ fn post_havoc_abstraction_cannot_import_from_a_different_package() {
     let entry = fold(&state(), 0, 0).unwrap().output;
     let mut head = frame(&entry);
     head.predicates
+        .finite
         .get_mut(&PredicateHolder(0))
         .unwrap()
         .definition
@@ -235,7 +237,8 @@ fn written_projected_witnesses_observe_the_arbitrary_head_not_entry_memory() {
     };
     let entry = transfer_predicate(&state(), &def, 7, &fold).unwrap().output;
     let head = frame(&entry);
-    let LogicValue::Word(word) = &head.predicates[&PredicateHolder(0)].logical_witnesses[0].value
+    let LogicValue::Word(word) =
+        &head.predicates.finite[&PredicateHolder(0)].logical_witnesses[0].value
     else {
         panic!("word witness");
     };
@@ -333,7 +336,7 @@ fn arbitrary_field_snapshots_do_not_gain_identity_from_an_address() {
         entry.allocation(id).unwrap().scalar_origin(cell, access),
         "induction values cannot become entry memory coordinates"
     );
-    assert!(head.predicate_representation_valid(&head.predicates[&PredicateHolder(0)]));
+    assert!(head.predicate_representation_valid(&head.predicates.finite[&PredicateHolder(0)]));
     // The same unknown interval at the same address after a write has no
     // relation to the immutable captured value. The write retires the origin.
     head.allocation_mut(id).unwrap().record_scalar_content(
@@ -345,12 +348,12 @@ fn arbitrary_field_snapshots_do_not_gain_identity_from_an_address() {
         head.allocation(id).unwrap().scalar_origin(cell, access),
         None
     );
-    assert!(!head.predicate_representation_valid(&head.predicates[&PredicateHolder(0)]));
+    assert!(!head.predicate_representation_valid(&head.predicates.finite[&PredicateHolder(0)]));
     // A real copy of the saved value may restore that precise identity.
     head.allocation_mut(id)
         .unwrap()
         .set_scalar_origin(cell, access, origin);
-    assert!(head.predicate_representation_valid(&head.predicates[&PredicateHolder(0)]));
+    assert!(head.predicate_representation_valid(&head.predicates.finite[&PredicateHolder(0)]));
 }
 
 #[test]
@@ -386,5 +389,5 @@ fn hidden_defaults_are_not_observed_at_the_induction_head() {
             .scalar_content(cell, VirMemoryAccess::core_u64())
             .is_none()
     );
-    assert!(head.predicate_representation_valid(&head.predicates[&PredicateHolder(0)]));
+    assert!(head.predicate_representation_valid(&head.predicates.finite[&PredicateHolder(0)]));
 }

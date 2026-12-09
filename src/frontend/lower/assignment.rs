@@ -541,6 +541,11 @@ fn apply_ready(memory: &VirMemorySchema, state: &mut FlowState, instruction: &Vi
             reference_result,
             ..
         }
+        | VirInstruction::LoanBeginChecked {
+            effect,
+            reference_result,
+            ..
+        }
         | VirInstruction::LoanAliasShared {
             effect,
             reference_result,

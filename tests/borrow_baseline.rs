@@ -96,15 +96,6 @@ fn explicit_regions_and_unchecked_borrow_forms_remain_gated() {
              }",
         ),
         (
-            "raw-pointer-borrow.nera",
-            "fn main() -> u64 {
-                 let owner = alloc<u64>(2);
-                 let address = owner + 8;
-                 let borrowed = &*address;
-                 return *borrowed;
-             }",
-        ),
-        (
             "slice-range-expression.nera",
             "fn main() -> u64 {
                  let values = [1, 2, 3];
@@ -126,6 +117,46 @@ fn explicit_regions_and_unchecked_borrow_forms_remain_gated() {
         assert!(output.hir().is_none(), "{name}");
         assert!(output.vir().is_none(), "{name}");
     }
+}
+
+#[test]
+fn raw_pointer_borrow_requires_real_authority_and_initialized_referent() {
+    let source = "fn main() -> u64 {
+        let owner = alloc<u64>(2);
+        let address = owner + 8;
+        let borrowed = &*address;
+        return *borrowed;
+    }";
+    // Checked raw borrowing is now admitted. The old gate case must fail at
+    // its actual initialization obligation, not be removed from the safety suite.
+    let output = analyze(&SourceFile::from_text("raw-pointer-borrow.nera", source));
+    assert_eq!(output.status(), FrontendStatus::AcceptedProposal);
+    let unit = output.vir().unwrap().resolve().unwrap();
+    assert!(
+        unit.runtime()
+            .functions
+            .iter()
+            .flat_map(|f| &f.blocks)
+            .flat_map(|b| &b.instructions)
+            .any(|i| matches!(i.instruction, nera::VirInstruction::LoanBeginChecked { .. }))
+    );
+    let report = nera::verify_program(&unit, Default::default()).unwrap();
+    assert!(!report.is_memory_checked_core0());
+    assert!(
+        report
+            .functions()
+            .values()
+            .any(|f| f
+                .cfg()
+                .obligations()
+                .iter()
+                .any(|o| !o.obligation().is_proven()
+                    && matches!(
+                        o.obligation().kind(),
+                        nera::ResourceObligationKind::MemoryInitialized { .. }
+                            | nera::ResourceObligationKind::ObjectValueBytesInitialized { .. }
+                    )))
+    );
 }
 
 #[test]

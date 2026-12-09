@@ -348,7 +348,7 @@ fn raw_offsets_preserve_readonly_and_do_not_recover_references() {
         ),
         (
             "let mut x=42; let p=&raw mut x; let q=p+0; let r=&*q;",
-            "10.1/10.3",
+            "checked raw borrowing requires one unambiguous existing Own carrier",
         ),
         (
             "let x=42; let p=&raw x; let q=p+0; let value=*q;",

@@ -2,6 +2,28 @@
 //! These are untrusted tables; unit validation checks their types and sources.
 use crate::{VirLocation, VirMemoryAccess, VirOriginId, VirPredicateId, VirValueId};
 
+/// Finite storage and recursive constructors have disjoint consumers. A
+/// structurally valid inductive definition is not permission to execute it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PredicateBody<T> {
+    Finite(PredicateRepresentation<T>),
+    Inductive(Box<crate::predicate_logic::inductive::InductiveDefinition<T>>),
+}
+impl<T> PredicateBody<T> {
+    pub fn as_finite(&self) -> Option<&PredicateRepresentation<T>> {
+        match self {
+            Self::Finite(body) => Some(body),
+            Self::Inductive(_) => None,
+        }
+    }
+    pub fn as_finite_mut(&mut self) -> Option<&mut PredicateRepresentation<T>> {
+        match self {
+            Self::Finite(body) => Some(body),
+            Self::Inductive(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PredicateRepresentation<T> {
     pub logic: crate::predicate_logic::PredicateLogic<T>,
@@ -198,6 +220,7 @@ pub struct VirPredicateBinding {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VirPredicateActionKind {
+    Inductive(super::InductivePredicateAction<VirValueId, VirPredicateBinding>),
     Fold {
         holder: u32,
         bindings: Vec<VirPredicateBinding>,
@@ -243,8 +266,10 @@ pub struct PredicateInterface<P, F, O> {
     /// use the aggregate result's hidden input pointer and output permission.
     pub bindings: Vec<(u32, u32)>,
     pub fields: Vec<Vec<crate::VirFieldId>>,
-    /// Entry scalar slots and explicitly tagged result scalar slots; these
-    /// are ghost expressions, not runtime effects.
+    /// Finite definitions use scalar expressions. Inductive definitions use
+    /// only `inputs`, in declaration parameter order, with typed address/scalar
+    /// slots; `values` and `arguments` must be empty. These descriptors grant no
+    /// authority, and the inductive execution gate is independent of typing.
     pub arguments: crate::predicate_logic::WitnessArguments<VirMemoryAccess, u32>,
     pub origin: O,
 }

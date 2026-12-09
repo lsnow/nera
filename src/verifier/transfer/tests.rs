@@ -160,7 +160,8 @@ fn borrow_formation_does_not_invent_validity_or_payload_from_initialized_bytes()
             .iter()
             .flat_map(|block| &block.instructions)
             .find_map(|instruction| match instruction.instruction {
-                VirInstruction::LoanBegin { effect, .. } => Some(effect),
+                VirInstruction::LoanBegin { effect, .. }
+                | VirInstruction::LoanBeginChecked { effect, .. } => Some(effect),
                 _ => None,
             })
             .unwrap();
@@ -347,5 +348,76 @@ fn object_non_overlap_uses_allocation_identity_and_affine_correlation() {
             40,
         ),
         ObligationStatus::Unknown
+    );
+}
+
+#[test]
+fn null_cannot_use_a_fabricated_matching_permission_for_memory_or_free() {
+    let mut input = ResourceState::new();
+    let pointer = VirValueId::new(0);
+    let permission = VirValueId::new(1);
+    let value = VirValueId::new(2);
+    input
+        .define_value(pointer, AbstractValue::Pointer(AbstractPointer::null()))
+        .unwrap();
+    input
+        .define_value(
+            permission,
+            AbstractValue::Permission(AbstractPermission::new(
+                AbstractProvenance::Null,
+                AbstractByteRange::Exact(ByteRange::new(0, 8).unwrap()),
+                AccessPermission::Write,
+                FreeCapability::Yes,
+            )),
+        )
+        .unwrap();
+    input
+        .define_value(value, AbstractValue::U64(U64Interval::exact(42)))
+        .unwrap();
+    let original = input.clone();
+    let access = VirMemoryAccess::core_u64();
+    for instruction in [
+        VirInstruction::Load {
+            result: VirValue {
+                id: VirValueId::new(3),
+                ty: VirType::U64,
+            },
+            pointer,
+            permission,
+            access,
+        },
+        VirInstruction::Write {
+            pointer,
+            permission,
+            value,
+            access,
+        },
+        VirInstruction::Free {
+            pointer,
+            permission,
+        },
+    ] {
+        let result = transfer_instruction(
+            &input,
+            &SpannedVirInstruction {
+                instruction,
+                source_span: ByteSpan::new(0, 1).unwrap(),
+            },
+        )
+        .unwrap();
+        assert!(result.obligations.iter().any(|o| {
+            matches!(o.kind, ResourceObligationKind::PointerProvenanceKnown { pointer: id } if id == pointer)
+                && o.status == ObligationStatus::Refuted
+        }));
+        assert_eq!(result.state.allocations(), input.allocations());
+        assert_eq!(input, original);
+    }
+    assert_eq!(
+        known_provenance_status(AbstractProvenance::Null),
+        ObligationStatus::Refuted
+    );
+    assert_eq!(
+        provenance_match_status(AbstractProvenance::Null, AbstractAllocationId::new(0)),
+        ObligationStatus::Refuted
     );
 }

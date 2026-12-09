@@ -1,6 +1,6 @@
 //! Bounded scalar contents, separate from initialization and authority.
-//! Historical scalar origins are immutable; current SSA carriers and pointers
-//! are not stored as content identities.
+//! Historical scalar origins are immutable. Raw addresses use a separate
+//! bounded map without SSA carriers, authority, or scalar summary transport.
 use super::*;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -9,6 +9,7 @@ pub(super) struct ScalarContents(
     BTreeMap<HeapInitializationPrefix, bool>,
     pub(super) BTreeMap<(ByteRange, VirMemoryAccess), ScalarOrigin>,
     pub(super) BTreeMap<(ByteRange, VirMemoryAccess), BoolOrigin>,
+    pub(super) super::address_contents::AddressContents,
 );
 
 /// Allocation-local relation, with no body SSA identity retained across calls.
@@ -33,6 +34,7 @@ impl HeapInitializationPrefix {
 
 impl ScalarContents {
     pub(super) fn forget(&mut self, range: ByteRange) {
+        self.4.forget(range);
         self.2
             .retain(|(cell, _), _| cell.intersection(range).is_none());
         self.3
@@ -48,6 +50,7 @@ impl ScalarContents {
         }
     }
     pub(super) fn clear(&mut self) {
+        self.4.clear();
         self.0.clear();
         self.1.clear();
         self.2.clear();
@@ -98,6 +101,7 @@ impl ScalarContents {
                 .filter(|(key, value)| other.3.get(key) == Some(value))
                 .map(|(key, value)| (*key, *value))
                 .collect(),
+            self.4.join(&other.4),
         )
     }
 }
@@ -224,6 +228,7 @@ impl AbstractAllocation {
         selected: ByteRange,
         destination: u64,
     ) {
+        self.copy_address_contents(source, selected, destination);
         for ((range, access), value) in &source.scalar_contents.0 {
             if range.start() < selected.start()
                 || range.end() > selected.end()

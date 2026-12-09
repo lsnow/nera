@@ -7,6 +7,7 @@ mod address_model_tests;
 mod allocation_instance;
 mod interface;
 mod loan_shadow;
+mod resource_payload;
 use interface::RuntimeResultBuffer;
 
 use loan_shadow::{
@@ -244,6 +245,9 @@ pub enum VirExecutionErrorKind {
     ResourcePayloadLimitExceeded {
         allocation: u64,
         limit: usize,
+    },
+    DuplicateOwnedPayload {
+        allocation: u64,
     },
     MissingResourcePayload {
         allocation: u64,
@@ -484,6 +488,12 @@ impl fmt::Display for VirExecutionErrorKind {
                 formatter,
                 "allocation {allocation} exceeds the interpreter limit of {limit} typed resource payloads"
             ),
+            Self::DuplicateOwnedPayload { allocation } => {
+                write!(
+                    formatter,
+                    "allocation {allocation} has duplicate owning resource payloads"
+                )
+            }
             Self::MissingResourcePayload {
                 allocation,
                 offset_bytes,
@@ -2366,10 +2376,29 @@ impl Interpreter {
                 effect,
                 reference_result,
                 permission_result,
+            }
+            | VirInstruction::LoanBeginChecked {
+                effect,
+                reference_result,
+                permission_result,
             } => {
                 let pointer = pointer_value(frame, effect.source_pointer, span)?;
                 self.live_allocation(pointer.allocation, span)?;
                 let actual = self.borrow_selection(memory, pointer, effect.reference, span)?;
+                let checked =
+                    matches!(spanned.instruction, VirInstruction::LoanBeginChecked { .. });
+                if checked {
+                    let anchor = frame.permission(effect.source_permission, span)?;
+                    let allocation = self.live_allocation(anchor.allocation, span)?;
+                    if pointer.allocation != anchor.allocation
+                        && (effect.parent.is_some()
+                            || anchor.start_bytes != 0
+                            || anchor.end_bytes != allocation.size_bytes
+                            || !anchor.can_free_when_complete)
+                    {
+                        return Err(error(VirExecutionErrorKind::InvalidRuntimeState, span));
+                    }
+                }
                 loan_shadow.begin(
                     frame,
                     *effect,
@@ -2377,6 +2406,7 @@ impl Interpreter {
                     *reference_result,
                     *permission_result,
                     loan_limits,
+                    checked,
                     span,
                 )?;
                 self.check_borrow_value(memory, pointer, effect.reference, actual, span)
@@ -3108,155 +3138,6 @@ impl Interpreter {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn resource_initialize(
-        &mut self,
-        memory: &VirMemorySchema,
-        destination: VirRuntimePointer,
-        destination_permission: VirRuntimePermission,
-        value: VirRuntimePointer,
-        value_permission: VirRuntimePermission,
-        loan_authority: Option<RuntimeLoanAuthority>,
-        access: VirMemoryAccess,
-        source_span: ByteSpan,
-    ) -> Result<(), VirExecutionError> {
-        let (pointee, kind) = runtime_storable_resource(memory, access, source_span)?;
-        if value.access != pointee {
-            return Err(error(
-                VirExecutionErrorKind::AddressTypeMismatch {
-                    found: value.access,
-                    expected: pointee,
-                },
-                source_span,
-            ));
-        }
-        match kind {
-            super::VirPointerKind::Own => {
-                let owned = self.live_allocation(value.allocation, source_span)?;
-                if loan_authority.is_some()
-                    || value.offset_bytes != 0
-                    || value_permission.allocation != value.allocation
-                    || value_permission.start_bytes != 0
-                    || value_permission.end_bytes != owned.size_bytes
-                    || !value_permission.can_free_when_complete
-                {
-                    return Err(error(
-                        VirExecutionErrorKind::InvalidFree {
-                            allocation: value.allocation,
-                            offset_bytes: value.offset_bytes,
-                        },
-                        source_span,
-                    ));
-                }
-            }
-            super::VirPointerKind::Reference => {
-                if loan_authority.is_none()
-                    || value_permission.can_free_when_complete
-                    || value_permission.allocation != value.allocation
-                    || value.offset_bytes < value_permission.start_bytes
-                    || value.offset_bytes >= value_permission.end_bytes
-                {
-                    return Err(error(
-                        VirExecutionErrorKind::InvalidRuntimeState,
-                        source_span,
-                    ));
-                }
-            }
-            super::VirPointerKind::Raw => {
-                return Err(error(
-                    VirExecutionErrorKind::UnsupportedObjectEffectType { access },
-                    source_span,
-                ));
-            }
-        }
-        self.check_access(
-            destination,
-            destination_permission,
-            MemoryAccessContext::new(memory, access, source_span),
-        )?;
-        let key = RuntimeResourcePayloadKey {
-            offset_bytes: destination.offset_bytes,
-            access,
-        };
-        let destination_allocation = &self.allocations[&destination.allocation];
-        if !destination_allocation.resource_payloads.contains_key(&key)
-            && destination_allocation.resource_payloads.len()
-                >= VIR_INTERPRETER_MAX_RESOURCE_PAYLOADS
-        {
-            return Err(error(
-                VirExecutionErrorKind::ResourcePayloadLimitExceeded {
-                    allocation: destination.allocation,
-                    limit: VIR_INTERPRETER_MAX_RESOURCE_PAYLOADS,
-                },
-                source_span,
-            ));
-        }
-        self.write_memory(
-            destination,
-            destination_permission,
-            opaque_runtime_pointer_bits(value),
-            WriteKind::Initialize,
-            MemoryAccessContext::new(memory, access, source_span),
-        )?;
-        self.allocations
-            .get_mut(&destination.allocation)
-            .expect("checked live resource destination")
-            .resource_payloads
-            .insert(
-                key,
-                RuntimeOwnedPayload {
-                    pointer: value,
-                    permission: value_permission,
-                    loan_authority,
-                },
-            );
-        Ok(())
-    }
-
-    fn resource_take(
-        &mut self,
-        memory: &VirMemorySchema,
-        source: VirRuntimePointer,
-        source_permission: VirRuntimePermission,
-        access: VirMemoryAccess,
-        source_span: ByteSpan,
-    ) -> Result<RuntimeOwnedPayload, VirExecutionError> {
-        runtime_storable_resource(memory, access, source_span)?;
-        let context = MemoryAccessContext::new(memory, access, source_span);
-        let _physical_bits = self.load_memory(source, source_permission, context)?;
-        let key = RuntimeResourcePayloadKey {
-            offset_bytes: source.offset_bytes,
-            access,
-        };
-        let payload = self.allocations[&source.allocation]
-            .resource_payloads
-            .get(&key)
-            .copied()
-            .ok_or_else(|| {
-                error(
-                    VirExecutionErrorKind::MissingResourcePayload {
-                        allocation: source.allocation,
-                        offset_bytes: source.offset_bytes,
-                        access,
-                    },
-                    source_span,
-                )
-            })?;
-        let width = memory
-            .layout(access.layout)
-            .ok_or_else(|| error(VirExecutionErrorKind::InvalidRuntimeState, source_span))?
-            .size_bytes;
-        let allocation = self
-            .allocations
-            .get_mut(&source.allocation)
-            .expect("checked live resource source");
-        allocation.resource_payloads.remove(&key);
-        for offset in source.offset_bytes..source.offset_bytes + width {
-            allocation.remove_byte(&offset);
-        }
-        Ok(payload)
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn object_transfer(
         &mut self,
         memory: &VirMemorySchema,
@@ -3463,60 +3344,6 @@ impl Interpreter {
         self.register_runtime_object(destination, &shape, source_span)?;
         self.register_runtime_object(source, &shape, source_span)?;
         Ok(())
-    }
-
-    fn active_resource_payloads(
-        &self,
-        memory: &VirMemorySchema,
-        pointer: VirRuntimePointer,
-        shape: &VirObjectShape,
-        source_span: ByteSpan,
-    ) -> Result<Vec<(u64, VirMemoryAccess, RuntimeOwnedPayload)>, VirExecutionError> {
-        let mut payloads = Vec::new();
-        for leaf in shape.resource_leaves() {
-            if self
-                .path_inactive_variant(memory, pointer, shape, leaf.path(), source_span)?
-                .is_some()
-            {
-                continue;
-            }
-            let key = RuntimeResourcePayloadKey {
-                offset_bytes: pointer.offset_bytes + leaf.bytes().start_bytes(),
-                access: leaf.access(),
-            };
-            if leaf.kind() == super::VirPointerKind::Raw {
-                if !self.allocations[&pointer.allocation]
-                    .raw_payloads
-                    .contains_key(&key)
-                {
-                    return Err(error(
-                        VirExecutionErrorKind::InvalidObjectRepresentation {
-                            allocation: pointer.allocation,
-                            offset_bytes: key.offset_bytes,
-                            access: key.access,
-                        },
-                        source_span,
-                    ));
-                }
-                continue;
-            }
-            let payload = self.allocations[&pointer.allocation]
-                .resource_payloads
-                .get(&key)
-                .copied()
-                .ok_or_else(|| {
-                    error(
-                        VirExecutionErrorKind::MissingResourcePayload {
-                            allocation: pointer.allocation,
-                            offset_bytes: key.offset_bytes,
-                            access: key.access,
-                        },
-                        source_span,
-                    )
-                })?;
-            payloads.push((leaf.bytes().start_bytes(), leaf.access(), payload));
-        }
-        Ok(payloads)
     }
 
     fn resource_storage_reset(
@@ -3728,6 +3555,16 @@ impl Interpreter {
                 }
             }
         }
+        let mut owner_allocations = BTreeSet::new();
+        for (key, payload) in &owned {
+            self.check_stored_owner(
+                memory,
+                key.access,
+                *payload,
+                &mut owner_allocations,
+                source_span,
+            )?;
+        }
         // active_object_offsets decoded every active tag above. Cleanup never
         // observes trivial payload bytes, which may be absent after a move or
         // during construction.
@@ -3739,24 +3576,10 @@ impl Interpreter {
             });
             match kind {
                 Some(super::VirPointerKind::Own) => {
-                    if payload.loan_authority.is_some() {
-                        return Err(error(
-                            VirExecutionErrorKind::InvalidRuntimeState,
-                            source_span,
-                        ));
-                    }
                     if let Some(child) =
                         plan.child(key.offset_bytes - pointer.offset_bytes, key.access)
                     {
-                        // Validate the outer owner before touching its children.
-                        if !payload.permission.can_free_when_complete
-                            || payload.pointer.offset_bytes != 0
-                        {
-                            return Err(error(
-                                VirExecutionErrorKind::InvalidRuntimeState,
-                                source_span,
-                            ));
-                        }
+                        // All outer owner carriers were checked before cleanup.
                         self.object_drop_contents(
                             memory,
                             loan_shadow,
@@ -4778,6 +4601,7 @@ fn check_loan_instruction_access(
         | VirInstruction::PointerOffset { .. }
         | VirInstruction::PermissionMove { .. }
         | VirInstruction::LoanBegin { .. }
+        | VirInstruction::LoanBeginChecked { .. }
         | VirInstruction::LoanAliasShared { .. }
         | VirInstruction::LoanReborrow { .. }
         | VirInstruction::LoanEnd { .. }
@@ -5442,6 +5266,15 @@ mod tests {
                 .flat_map(|block| &block.instructions)
                 .find_map(|instruction| match instruction.instruction {
                     VirInstruction::LoanBegin {
+                        effect,
+                        reference_result:
+                            VirValue {
+                                ty: VirType::Pointer { access },
+                                ..
+                            },
+                        ..
+                    }
+                    | VirInstruction::LoanBeginChecked {
                         effect,
                         reference_result:
                             VirValue {

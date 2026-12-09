@@ -676,7 +676,9 @@ fn loan_authority_queries_follow_borrow_and_end_without_affecting_transfer() {
             }
             if let (
                 Some((pointer, authority)),
-                VirInstruction::LoanBegin { .. } | VirInstruction::LoanEnd { .. },
+                VirInstruction::LoanBegin { .. }
+                | VirInstruction::LoanBeginChecked { .. }
+                | VirInstruction::LoanEnd { .. },
             ) = (owner, &instruction.instruction)
             {
                 let before = builder.state.clone();

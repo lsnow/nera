@@ -61,9 +61,10 @@ fn boolean_consequences_remain_scoped_to_the_actual_package_across_calls_and_ref
     let mut foreign = returned.clone();
     foreign
         .predicates
+        .finite
         .get_mut(&PredicateHolder(0))
         .unwrap()
-        .logical_witnesses = sealed.predicates[&PredicateHolder(0)]
+        .logical_witnesses = sealed.predicates.finite[&PredicateHolder(0)]
         .logical_witnesses
         .clone();
     assert_eq!(
@@ -237,9 +238,10 @@ fn mixed_guarantees_keep_numeric_types_and_opening_scope_through_call_transport(
     let mut foreign = returned.clone();
     foreign
         .predicates
+        .finite
         .get_mut(&PredicateHolder(0))
         .unwrap()
-        .logical_witnesses = sealed.predicates[&PredicateHolder(0)]
+        .logical_witnesses = sealed.predicates.finite[&PredicateHolder(0)]
         .logical_witnesses
         .clone();
     assert_eq!(

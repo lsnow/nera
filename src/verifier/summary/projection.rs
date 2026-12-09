@@ -20,12 +20,57 @@ pub(crate) fn project(
     proofs: &[SpecProof],
     binding: SummaryBinding,
 ) -> Result<FunctionSummary, SummaryValidationError> {
+    if cfg
+        .returns()
+        .iter()
+        .any(|r| r.state().inductive_predicate_holders().next().is_some())
+    {
+        return Err(SummaryValidationError::Resource);
+    }
+    let abi = &program
+        .runtime()
+        .abis
+        .function(function.id)
+        .unwrap()
+        .signature;
+    let interface = crate::verifier::contract::inductive::Interface::instantiate(
+        program.as_unit(),
+        function.id,
+    )
+    .map_err(|_| SummaryValidationError::Resource)?;
+    let opaque = interface
+        .as_ref()
+        .map(|interface| {
+            super::inductive::project_interface(
+                interface,
+                function,
+                abi,
+                program.runtime().memory,
+                cfg,
+            )
+        })
+        .transpose()?;
+    if opaque.is_none()
+        && cfg
+            .function_entry_state()
+            .inductive_predicate_holders()
+            .next()
+            .is_some()
+    {
+        return Err(SummaryValidationError::Resource);
+    }
+    let (inductive, opaque_entry) = match opaque {
+        Some((summary, entry)) => (Some(summary), Some(entry)),
+        None => (None, None),
+    };
     let entry_block = function
         .blocks
         .iter()
         .find(|b| b.id == function.entry)
         .unwrap();
-    let entry_view = if program
+    let entry_view = if let Some(entry) = opaque_entry {
+        std::borrow::Cow::Owned(entry)
+    } else if program
         .as_unit()
         .specs
         .predicate_interfaces()
@@ -53,12 +98,6 @@ pub(crate) fn project(
         std::borrow::Cow::Borrowed(cfg.function_entry_state())
     };
     let entry = &*entry_view;
-    let abi = &program
-        .runtime()
-        .abis
-        .function(function.id)
-        .unwrap()
-        .signature;
     let mut projector = Projector {
         function,
         path_parameters: abi
@@ -441,6 +480,8 @@ pub(crate) fn project(
         }
     }
     let summary = FunctionSummary {
+        inductive_shape: inductive.clone(),
+        inductive,
         audit_complete: !cfg.summary_events.audit_overflow,
         recursion: None,
         recursion_shape: None,
@@ -770,7 +811,28 @@ impl Projector<'_> {
                 unknown = true;
                 continue;
             };
-            let Some(name) = self.names.get(&id).cloned() else {
+            let name = if let AbstractAllocationId::InductiveLoan { parent, .. } = id {
+                let Some(ResourceName::Input {
+                    parameter,
+                    payload_offsets,
+                }) = self.names.get(&AbstractAllocationId::External(parent))
+                else {
+                    unknown = true;
+                    continue;
+                };
+                if !matches!(event.kind, EffectKind::Read | EffectKind::Write)
+                    || !payload_offsets.is_empty()
+                {
+                    unknown = true;
+                    continue;
+                }
+                Some(ResourceName::InductiveChild {
+                    parameter: *parameter,
+                })
+            } else {
+                self.names.get(&id).cloned()
+            };
+            let Some(name) = name else {
                 local += 1;
                 continue;
             };
@@ -883,7 +945,7 @@ impl Projector<'_> {
                     self.losses.insert(SummaryLoss::ResourceProjection);
                     Knowledge::Unknown
                 }),
-            AbstractProvenance::Unknown => Knowledge::Unknown,
+            AbstractProvenance::Null | AbstractProvenance::Unknown => Knowledge::Unknown,
         }
     }
     fn bound(&mut self, bound: SymbolicRangeBound) -> Option<SummaryBound> {
@@ -1131,6 +1193,7 @@ impl Projector<'_> {
         let mut guard = Vec::new();
         for fact in state.path_condition().facts().into_iter().flatten() {
             let mapped = match *fact {
+                PathFact::NullAddress { .. } => None,
                 PathFact::Boolean { value, expected } => match self.aliases.get(&value) {
                     Some(ScalarTerm::Input(parameter))
                         if self.function.signature.parameters[*parameter] == VirType::Bool =>
