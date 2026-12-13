@@ -3711,3 +3711,69 @@ fn inductive_loop_preserves_native_iterations_and_complete_cleanup() {
         assert_program_resource_ledger(unit, 3, None);
     }
 }
+
+#[test]
+fn auxiliary_specs_preserve_native_results_and_real_resource_cleanup() {
+    for (name, source, allocations) in [
+        (
+            "auxiliary-node",
+            include_str!("../spec/cases/verify/auxiliary-node.nera"),
+            1,
+        ),
+        (
+            "auxiliary-empty",
+            include_str!("../spec/cases/verify/auxiliary-empty.nera"),
+            1,
+        ),
+        (
+            "auxiliary-pure",
+            include_str!("../spec/cases/verify/auxiliary-pure.nera"),
+            0,
+        ),
+        (
+            "auxiliary-concat",
+            include_str!("../spec/cases/verify/auxiliary-concat.nera"),
+            0,
+        ),
+        (
+            "auxiliary-concat-call",
+            include_str!("../spec/cases/verify/auxiliary-concat-call.nera"),
+            2,
+        ),
+        (
+            "auxiliary-loop",
+            include_str!("../spec/cases/verify/auxiliary-loop.nera"),
+            0,
+        ),
+        (
+            "auxiliary-concat-apply",
+            include_str!("../spec/cases/verify/auxiliary-concat-apply.nera"),
+            2,
+        ),
+        (
+            "auxiliary-split-return",
+            include_str!("../spec/cases/verify/auxiliary-split-return.nera"),
+            2,
+        ),
+        (
+            "auxiliary-split-apply",
+            include_str!("../spec/cases/verify/auxiliary-split-apply.nera"),
+            2,
+        ),
+        (
+            "auxiliary-split",
+            include_str!("../spec/cases/verify/auxiliary-split.nera"),
+            0,
+        ),
+    ] {
+        let output = analyze(&SourceFile::from_text(name, source));
+        let unit = output.vir().unwrap();
+        assert!(
+            verify_program(&unit.resolve().unwrap(), Default::default())
+                .unwrap()
+                .is_memory_checked_core0()
+        );
+        assert_interpreter_matches_native(name, unit);
+        assert_program_resource_ledger(unit, allocations, None);
+    }
+}

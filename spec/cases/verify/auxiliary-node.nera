@@ -1,0 +1,23 @@
+struct Node { value:u64, }
+predicate Stored(p:ptr<Node>) { owns(p); initialized(p,0usize..1usize); }
+predicate Ready(p:ptr<Node>) { owns(p); initialized(p.value,0usize..1usize); }
+lemma expose(p:ptr<Node>) {
+    requires Stored(p);
+    ensures Ready(p);
+}
+fn main()->u64 {
+    let node=alloc<Node>(1);
+    node.value=42;
+    fold Stored(node);
+    let answer=read(node);
+    return answer;
+}
+fn read(node:Own<Node>)->u64
+requires Ready(node) using expose(node);
+{
+    unfold Ready(node);
+    let answer=node.value;
+    free(node);
+    finish Ready(node);
+    return answer;
+}

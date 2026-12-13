@@ -2,7 +2,9 @@ use super::super::tests::{Fixture, fixture};
 use super::*;
 
 fn setup() -> (Fixture, InductiveResourceDefinition, ResourceState) {
-    let f = fixture();
+    setup_fixture(fixture())
+}
+fn setup_fixture(f: Fixture) -> (Fixture, InductiveResourceDefinition, ResourceState) {
     let d = InductiveResourceDefinition {
         declaration: crate::VirPredicateId::new(7),
         module: 0,
@@ -10,7 +12,9 @@ fn setup() -> (Fixture, InductiveResourceDefinition, ResourceState) {
     };
     let mut args = f.parameters.clone();
     args[0] = args[1];
-    args[2] = args[3];
+    if args.len() > 2 {
+        args[2] = args[3];
+    }
     let state = transfer_empty(
         &f.state,
         &f.memory,
@@ -351,7 +355,18 @@ fn nested() -> (
     Vec<VirValue>,
     PredicateBinding,
 ) {
-    let (mut f, d, mut state) = setup();
+    nested_with(setup(), false)
+}
+fn nested_with(
+    (mut f, d, mut state): (Fixture, InductiveResourceDefinition, ResourceState),
+    opaque_tail: bool,
+) -> (
+    Fixture,
+    InductiveResourceDefinition,
+    ResourceState,
+    Vec<VirValue>,
+    PredicateBinding,
+) {
     let child_args_before = f.parameters.clone();
     let child_head = f.head;
     let root = VirValue {
@@ -395,14 +410,55 @@ fn nested() -> (
         .unwrap();
     f.parameters[2] = root;
     let child_args = f.parameters.clone();
-    state = run(&state, &f, &d, &fold(&f, &state)).unwrap();
+    if opaque_tail {
+        let id = token(&state, 0);
+        state = transfer_empty(
+            &state,
+            &f.memory,
+            &d,
+            0,
+            &EmptyEffect::Unfold {
+                holder: PredicateHolder(0),
+                instance: id,
+            },
+        )
+        .unwrap();
+        state = transfer_empty(
+            &state,
+            &f.memory,
+            &d,
+            0,
+            &EmptyEffect::Finish {
+                holder: PredicateHolder(0),
+                instance: id,
+            },
+        )
+        .unwrap();
+        state = super::super::boundary::assume_parameter(
+            &state,
+            &f.memory,
+            &d,
+            PredicateHolder(1),
+            &f.parameters,
+            f.head,
+            &mut LogicBudget::default(),
+        )
+        .unwrap()
+        .0;
+    } else {
+        let mut effect = fold(&f, &state);
+        if let StepEffect::Fold { witnesses, .. } = &mut effect {
+            witnesses.truncate(d.body.step.witnesses.len());
+        }
+        state = run(&state, &f, &d, &effect).unwrap();
+    }
     f.parameters = child_args_before;
     f.parameters[0] = root;
     f.head = head;
     let effect = StepEffect::Fold {
         holder: PredicateHolder(0),
         parameters: f.parameters.clone(),
-        witnesses: vec![None, None],
+        witnesses: vec![None; d.body.step.witnesses.len()],
         head,
         tail: PredicateHolder(1),
         tail_instance: token(&state, 1),
@@ -877,3 +933,6 @@ fn symbolic_predecessor_matches_current_raw_field_without_becoming_head_authorit
         error(PredicateError::MissingAuthority)
     );
 }
+
+mod decomposition;
+mod transform;

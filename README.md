@@ -30,6 +30,8 @@ the verifier, and the direct x86_64 Linux backend, but it is not production-read
   representations, including a checked arena interface.
 - Linear inductive resource predicates with checked single-step fold/unfold,
   sealed leaf-call interfaces, and resource-authorized raw-address borrows.
+- Checked module-private lemmas for segment concatenation, splitting, and
+  scalar loop invariants.
 - Typed raw-pointer node links and null values without implicit ownership.
 - Closed multi-file programs with explicit module mappings.
 - An interpreter and a direct x86_64 Linux backend using the system assembler
@@ -115,10 +117,23 @@ cargo run --bin nera -- run spec/cases/verify/inductive-raw-borrow.nera
 ```
 
 The interpreter returns 42. Borrowing from a raw address requires existing
-resource authority; the address alone grants no permission. This profile does
-not yet provide auxiliary lemmas, general recursive resource calls, traversal,
-dynamic list construction, or whole-chain destruction. See the
-[language reference](docs/language-spec.md#174-linear-inductive-resource-predicates).
+resource authority; the address alone grants no permission. General recursive
+resource calls, traversal, dynamic list construction, and whole-chain destruction
+remain unsupported.
+
+### Auxiliary lemmas
+
+A module-private `lemma` must be proved before use. The [two-segment call](spec/cases/verify/auxiliary-concat-call.nera)
+checks both segments at the call site and restores their original separation
+when the callee returns the same resource unchanged.
+
+```sh
+cargo run --bin nera -- verify spec/cases/verify/auxiliary-concat-call.nera
+cargo run --bin nera -- run spec/cases/verify/auxiliary-concat-call.nera
+```
+
+The interpreter returns 42. See the [language reference](docs/language-spec.md#175-auxiliary-lemmas)
+for splitting, loop checks, and bounded candidate selection.
 
 ### Ownership and explicit allocation
 

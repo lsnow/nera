@@ -14,6 +14,11 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         "vir::validate::spec",
     ]);
     for target in [
+        "auxiliary_specs",
+        "auxiliary_induction",
+        "auxiliary_split",
+        "auxiliary_local",
+        "auxiliary_split_local",
         "contract_baseline",
         "contract_schema",
         "pure_contracts",
@@ -72,6 +77,7 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         commands[1].extend(["--test", target]);
     }
     commands[2].extend([
+        "auxiliary_specs_preserve_native_results_and_real_resource_cleanup",
         "contract_baseline_runtime_and_raw_scalar_match_native",
         "entry_contract_snapshots_are_checked_and_erased_by_native",
         "pure_source_contracts_share_interpreter_and_native_execution",

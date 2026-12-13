@@ -144,6 +144,10 @@ impl Default for LogicBudget {
     }
 }
 impl LogicBudget {
+    pub(crate) fn remaining(&self) -> usize {
+        self.remaining
+    }
+
     pub fn charge(&mut self, amount: usize) -> Result<(), LogicError> {
         self.remaining = self
             .remaining
@@ -1232,3 +1236,5 @@ impl<T: Copy + Eq> PredicateLogic<T> {
 
 #[cfg(test)]
 mod tests;
+
+pub mod auxiliary;

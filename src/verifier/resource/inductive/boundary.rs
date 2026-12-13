@@ -18,6 +18,18 @@ pub use call::enter_call;
 pub(in crate::verifier) mod borrowed;
 pub(in crate::verifier) mod caller;
 pub(in crate::verifier) use caller::{PreparedCall, prepare_call};
+/// Diagnostic witness scoped to one call observation. The two input packages
+/// resume with the same identities; `whole` exists only in the temporary view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConcatenationWitness {
+    pub helper: u32,
+    pub arguments: Vec<VirValue>,
+    pub inputs: [super::transform::PackageSelection; 2],
+    pub boundary: InductiveInstanceId,
+    pub whole: InductiveInstanceId,
+    pub work: usize,
+}
+
 mod exit;
 pub(in crate::verifier) use exit::{ExitArgument, return_at_exit};
 
@@ -110,7 +122,7 @@ fn argument_carrier(
 /// not evidence that a precondition has been established at a call site.
 #[derive(Debug)]
 pub struct AssumedParameter {
-    instance: InductiveInstanceId,
+    origin: InductiveInstanceId,
     definition: InductiveResourceDefinition,
     memory: VirMemorySchema,
     arguments: Vec<Argument>,
@@ -172,6 +184,7 @@ pub fn assume_parameter(
         holder,
         InductiveInstance {
             id,
+            opaque_origin: Some(id),
             definition: definition.clone(),
             memory: memory.clone(),
             arguments: arguments.clone(),
@@ -192,7 +205,7 @@ pub fn assume_parameter(
     Ok((
         output,
         AssumedParameter {
-            instance: id,
+            origin: id,
             definition: definition.clone(),
             memory: memory.clone(),
             arguments,
@@ -201,6 +214,8 @@ pub fn assume_parameter(
 }
 
 /// Discharge this body's obligation to return its exact opaque input unchanged.
+/// The current record generation may be refreshed by a checked transform; the
+/// unique entry origin, frozen arguments and held authority must still match.
 /// Restores only the actual root owner ABI; it creates no tail-node permission.
 pub fn return_parameter(
     input: &ResourceState,
@@ -229,7 +244,7 @@ fn return_frozen_parameter(
         .inductive
         .get(&holder)
         .ok_or(resource(PredicateError::MissingHolder))?;
-    if package.id != assumption.instance
+    if package.opaque_origin != Some(assumption.origin)
         || package.definition != assumption.definition
         || package.memory != assumption.memory
         || package.arguments != assumption.arguments

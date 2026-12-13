@@ -72,6 +72,10 @@ impl Construction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InductiveInstance {
     pub(super) id: InductiveInstanceId,
+    /// Linear origin of an opaque entry assumption. Unlike the current record
+    /// ID this survives checked relocation of an unchanged opaque suffix. It is
+    /// never attached to a newly constructed prefix, base or borrowed child.
+    pub(super) opaque_origin: Option<InductiveInstanceId>,
     pub(super) definition: InductiveResourceDefinition,
     pub(super) memory: VirMemorySchema,
     pub(super) arguments: Vec<Argument>,
@@ -82,6 +86,14 @@ pub struct InductiveInstance {
     pub(super) construction: Construction,
 }
 impl InductiveInstance {
+    pub(super) fn valid_opaque_origin(&self, next: u64) -> bool {
+        match self.construction {
+            Construction::Opaque(_) | Construction::OpaqueOpen(_) => self
+                .opaque_origin
+                .is_some_and(|origin| origin <= self.id && self.id.0 < next),
+            _ => self.opaque_origin.is_none(),
+        }
+    }
     pub fn branch(&self) -> Option<BranchId> {
         match self.construction {
             Construction::Base => Some(BranchId::Base),

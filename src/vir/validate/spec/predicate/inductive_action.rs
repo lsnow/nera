@@ -46,6 +46,10 @@ pub(super) fn valid(unit: &VirUnit, action: &crate::VirPredicateAction) -> bool 
         }
         _ => return false,
     };
-    request.valid_sources(body, block, boundary)
+    request.valid_helper(
+        &unit.specs.helpers,
+        action.predicate.get(),
+        owner.source.get(),
+    ) && request.valid_sources(body, block, boundary)
         && request.valid_opened_sources(action, unit.specs.predicate_actions())
 }

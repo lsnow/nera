@@ -1,0 +1,35 @@
+struct Cell { value:u64, next:ptr<Cell>, }
+predicate Path(root:ptr<Cell>,end:ptr<Cell>) {
+    if (root == end) { }
+    else { owns(root); initialized(root,0usize..1usize); Path(root.next,end); }
+}
+lemma divide(a:ptr<Cell>,b:ptr<Cell>,c:ptr<Cell>) {
+    requires Path(a,c) && decomposes(Path(a,c),b);
+    ensures Path(a,b) * Path(b,c); induction a;
+}
+fn main()->u64 {
+    let end=null<Cell>(); let node=alloc<Cell>(1);
+    node.value=42; node.next=end;
+    fold Path(end,end); fold Path(node,end);
+    let returned=wrap(node,end);
+    unfold Path(returned,end); let answer=returned.value;
+    unfold Path(end,end); finish Path(end,end);
+    free(returned); finish Path(returned,end);
+    return answer;
+}
+fn wrap(tail:Own<Cell>,end:ptr<Cell>)->Own<Cell>
+    requires Path(tail,end); ensures Path(result,end);
+{
+    let head=alloc<Cell>(1); head.value=0; head.next=&raw mut *tail;
+    let address=&raw mut *head;
+    if (address != end) {
+        fold Path(head,end);
+        unfold Path(head,end) using divide(head,tail,end);
+        unfold Path(head,tail);
+        unfold Path(tail,tail); finish Path(tail,tail);
+        free(head); finish Path(head,tail);
+        return tail;
+    } else {
+        free(head); return tail;
+    }
+}

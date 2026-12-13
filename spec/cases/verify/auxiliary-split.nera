@@ -1,0 +1,16 @@
+struct Cell { next:ptr<Cell>, prev:ptr<Cell>, value:u64, }
+predicate Chain(root:ptr<Cell>,end:ptr<Cell>,before:ptr<Cell>,last:ptr<Cell>) {
+    if (root == end) { before == last; }
+    else {
+        exists next:ptr<Cell>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Chain(next,end,root,last);
+    }
+}
+lemma split_at(a:ptr<Cell>,b:ptr<Cell>,c:ptr<Cell>,p:ptr<Cell>,m:ptr<Cell>,q:ptr<Cell>) {
+    requires Chain(a,c,p,q) && decomposes(Chain(a,c,p,q),b,m);
+    ensures Chain(a,b,p,m) * Chain(b,c,m,q);
+    induction a;
+}
+fn main()->u64 { return 42; }

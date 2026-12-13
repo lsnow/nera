@@ -6,7 +6,10 @@ use crate::frontend::{
 };
 use crate::predicate_logic::*;
 impl Elaborator {
-    pub(super) fn predicate_logic_type(&self, ty: HirTypeId) -> Option<LogicType<HirTypeId>> {
+    pub(in crate::frontend::hir) fn predicate_logic_type(
+        &self,
+        ty: HirTypeId,
+    ) -> Option<LogicType<HirTypeId>> {
         match self.type_definition(ty)?.kind {
             HirTypeKind::Bool => Some(LogicType::Bool),
             HirTypeKind::Integer(HirIntegerType::U64) => Some(LogicType::U64),

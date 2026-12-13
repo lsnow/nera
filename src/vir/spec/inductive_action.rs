@@ -31,6 +31,23 @@ pub enum InductivePredicateCarrier<B> {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InductivePredicateActionKind<V, B> {
+    /// Explicit split at an unfold obligation. The input holder also receives
+    /// the left output; right is a distinct destination. Depth is untrusted.
+    Split {
+        helper: u32,
+        arguments: Vec<V>,
+        right: u32,
+        steps: u32,
+    },
+    /// Explicit helper application at this fold obligation. Holders and the
+    /// constructor depth are requests, never persistent resource certificates.
+    Concatenate {
+        helper: u32,
+        arguments: Vec<V>,
+        left: u32,
+        right: u32,
+        steps: u32,
+    },
     Fold {
         carrier: InductivePredicateCarrier<B>,
         witnesses: Vec<Option<V>>,
@@ -52,6 +69,62 @@ pub struct InductivePredicateAction<V, B> {
     pub kind: InductivePredicateActionKind<V, B>,
 }
 impl<V: Copy, B: Copy> InductivePredicateAction<V, B> {
+    pub(crate) fn uses_helper(&self) -> bool {
+        matches!(
+            self.kind,
+            InductivePredicateActionKind::Concatenate { .. }
+                | InductivePredicateActionKind::Split { .. }
+        )
+    }
+
+    pub(crate) fn valid_helper<T: Copy + Eq>(
+        &self,
+        helpers: &[crate::predicate_logic::auxiliary::CheckedDeclaration<T>],
+        predicate: u32,
+        module: u32,
+    ) -> bool
+    where
+        V: Eq,
+    {
+        use crate::predicate_logic::auxiliary::{Claim, Proof, induction::InductionRule};
+        let (helper, arguments, rule) = match &self.kind {
+            InductivePredicateActionKind::Concatenate {
+                helper, arguments, ..
+            } => (helper, arguments, InductionRule::Concatenate),
+            InductivePredicateActionKind::Split {
+                helper, arguments, ..
+            } => (helper, arguments, InductionRule::Split),
+            _ => return true,
+        };
+        let Some(h) = helpers.get(*helper as usize) else {
+            return false;
+        };
+        let goal = match rule {
+            InductionRule::Concatenate => &h.definition.conclusion,
+            InductionRule::Split => &h.definition.premise,
+        };
+        let Claim::Spatial(conclusion) = goal else {
+            return false;
+        };
+        let [goal] = conclusion.segments.as_slice() else {
+            return false;
+        };
+        h.definition.module == module
+            && arguments.len() <= crate::predicate_logic::auxiliary::MAX_PARAMETERS
+            && self.parameters.len() <= MAX_PARAMETERS
+            && goal.arguments.len() == self.parameters.len()
+            && h.definition.dependencies.is_empty()
+            && matches!(&h.proof, Proof::Induction(p) if p.rule == rule)
+            && arguments.len() == h.definition.parameters.len()
+            && goal.predicate == predicate
+            && goal
+                .arguments
+                .iter()
+                .map(|p| arguments.get(*p as usize).copied())
+                .collect::<Option<Vec<_>>>()
+                .as_ref()
+                == Some(&self.parameters)
+    }
     pub(crate) fn unfold_branch(&self) -> Option<BranchId> {
         match self.kind {
             InductivePredicateActionKind::Unfold {
@@ -65,6 +138,7 @@ impl<V: Copy, B: Copy> InductivePredicateAction<V, B> {
     pub fn head(&self) -> Option<B> {
         use InductivePredicateActionKind::*;
         match &self.kind {
+            Concatenate { .. } | Split { .. } => None,
             Fold { carrier, .. } | Unfold { carrier, .. } => match carrier {
                 InductivePredicateCarrier::Base => None,
                 InductivePredicateCarrier::Step { head, .. }
@@ -76,6 +150,10 @@ impl<V: Copy, B: Copy> InductivePredicateAction<V, B> {
     pub fn values(&self) -> Vec<V> {
         let mut result = self.parameters.clone();
         match &self.kind {
+            InductivePredicateActionKind::Concatenate { arguments, .. }
+            | InductivePredicateActionKind::Split { arguments, .. } => {
+                result.extend(arguments.iter().copied())
+            }
             InductivePredicateActionKind::Fold { witnesses, .. }
             | InductivePredicateActionKind::Unfold { witnesses, .. } => {
                 result.extend(witnesses.iter().flatten().copied())
@@ -111,6 +189,36 @@ impl<V: Copy, B: Copy> InductivePredicateAction<V, B> {
         };
         use InductivePredicateActionKind::*;
         let kind = match &self.kind {
+            Split {
+                helper,
+                arguments,
+                right,
+                steps,
+            } => Split {
+                helper: *helper,
+                arguments: arguments
+                    .iter()
+                    .map(|v| value(*v))
+                    .collect::<Result<_, _>>()?,
+                right: *right,
+                steps: *steps,
+            },
+            Concatenate {
+                helper,
+                arguments,
+                left,
+                right,
+                steps,
+            } => Concatenate {
+                helper: *helper,
+                arguments: arguments
+                    .iter()
+                    .map(|v| value(*v))
+                    .collect::<Result<_, _>>()?,
+                left: *left,
+                right: *right,
+                steps: *steps,
+            },
             Fold {
                 carrier: c,
                 witnesses,
@@ -176,6 +284,34 @@ impl<V: Copy, B: Copy> InductivePredicateAction<V, B> {
         let check_head = |b| head(b, pointee, self.parameters[*root as usize]);
         use InductivePredicateActionKind::*;
         match &self.kind {
+            Split {
+                arguments,
+                right,
+                steps,
+                ..
+            } => {
+                *right != self.holder
+                    && (1..=4096).contains(steps)
+                    && arguments.len() <= crate::predicate_logic::auxiliary::MAX_PARAMETERS
+                    && arguments
+                        .iter()
+                        .all(|v| value(*v, LogicType::Address(pointee)))
+            }
+            Concatenate {
+                arguments,
+                left,
+                right,
+                steps,
+                ..
+            } => {
+                *left == self.holder
+                    && left != right
+                    && (1..=4096).contains(steps)
+                    && arguments.len() <= crate::predicate_logic::auxiliary::MAX_PARAMETERS
+                    && arguments
+                        .iter()
+                        .all(|v| value(*v, LogicType::Address(pointee)))
+            }
             Fold { carrier, witnesses } | Unfold { carrier, witnesses } => {
                 if let InductivePredicateCarrier::Opaque { head, tail } = carrier {
                     return *tail != Some(self.holder)

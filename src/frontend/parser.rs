@@ -10,6 +10,7 @@ use super::{
 use super::{AstConstExpression, AstGenericArgument, AstGenericParameter};
 use crate::lexer::{Keyword, Punctuation, Token, TokenKind};
 use crate::{ByteSpan, SourceFile};
+mod helper;
 mod spec;
 
 /// A finite parser budget turns adversarial nesting into a diagnostic, not a process abort.
@@ -84,6 +85,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let mut cst = Vec::new();
         let mut structs = Vec::new();
         let mut predicates = Vec::new();
+        let mut helpers = Vec::new();
         let mut enums = Vec::new();
         let mut functions = Vec::new();
         while self.current().kind() != TokenKind::Eof {
@@ -92,6 +94,15 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 self.bump();
             }
             match self.current().kind() {
+                TokenKind::Identifier if self.current().raw(self.source) == b"lemma" => {
+                    if is_public {
+                        return Err(FrontendFailure::unsupported(
+                            self.current().span(),
+                            "auxiliary specifications are module-private",
+                        ));
+                    }
+                    helpers.push(self.parse_helper()?);
+                }
                 TokenKind::Identifier if self.current().raw(self.source) == b"predicate" => {
                     let item = self.parse_predicate()?;
                     if is_public {
@@ -164,6 +175,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 imports,
                 public,
                 predicates,
+                helpers,
                 structs,
                 enums,
                 functions,
@@ -397,6 +409,13 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             } else {
                 self.parse_logical_expression()?
             };
+            let helper = self.parse_helper_use()?;
+            if helper.is_some() && keyword.kind() != TokenKind::Keyword(Keyword::Requires) {
+                return Err(FrontendFailure::unsupported(
+                    keyword.span(),
+                    "auxiliary candidates currently apply to requires clauses",
+                ));
+            }
             let end = self
                 .expect_punctuation(
                     Punctuation::Semicolon,
@@ -405,6 +424,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 .span()
                 .end();
             clauses.push(super::AstFunctionClause {
+                helper,
                 ensures: keyword.kind() == TokenKind::Keyword(Keyword::Ensures),
                 effect: match keyword.kind() {
                     TokenKind::Keyword(Keyword::Reads) => Some(false),
@@ -673,12 +693,14 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
             while self.current().kind() == TokenKind::Keyword(Keyword::Invariant) {
                 let begin = self.bump().span().start();
                 let expression = self.parse_logical_expression()?;
+                let helper = self.parse_helper_use()?;
                 let end = self
                     .expect_punctuation(Punctuation::Semicolon, "expected `;` after invariant")?
                     .span()
                     .end();
                 invariants.push(super::AstLoopInvariant {
                     expression,
+                    helper,
                     span: span(begin, end),
                 });
             }

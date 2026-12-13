@@ -30,6 +30,24 @@ impl VcNormalizer {
         &self.arena
     }
 
+    /// Build a checked scalar premise from ABI-bound snapshots, sharing the
+    /// same normalization/node budget as the surrounding contract.
+    pub(in crate::verifier) fn snapshot_equality(
+        &mut self,
+        left: crate::VirSpecSnapshot,
+        right: crate::VirSpecSnapshot,
+    ) -> Result<VcTermId, VcLimitError> {
+        self.charge_normalization(3)?;
+        let left = self
+            .arena
+            .intern(VcTerm::Snapshot(left), self.limits.max_nodes)?;
+        let right = self
+            .arena
+            .intern(VcTerm::Snapshot(right), self.limits.max_nodes)?;
+        self.arena
+            .intern(VcTerm::Equal(left, right), self.limits.max_nodes)
+    }
+
     /// Normalizes one root without host recursion. Validated VIR terms point
     /// only to earlier same-clause terms; the explicit stack still treats a
     /// missing child as a closed failure rather than relying on that invariant.

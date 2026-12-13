@@ -160,6 +160,7 @@ pub struct AstFile {
     imports: Vec<(String, ByteSpan)>,
     public: std::collections::BTreeSet<String>,
     predicates: Vec<AstPredicate>,
+    helpers: Vec<AstHelper>,
     structs: Vec<AstStruct>,
     enums: Vec<AstEnum>,
     functions: Vec<AstFunction>,
@@ -309,9 +310,29 @@ pub struct AstFunction {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AstFunctionClause {
+    pub helper: Option<AstHelperUse>,
     pub ensures: bool,
     pub effect: Option<bool>,
     pub expression: AstLogicalExpression,
+    pub span: ByteSpan,
+}
+
+/// A declaration-only auxiliary implication. It has no executable body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AstHelper {
+    pub name: String,
+    pub parameters: Vec<AstParameter>,
+    pub premise: AstLogicalExpression,
+    pub conclusion: AstLogicalExpression,
+    pub dependencies: Vec<String>,
+    pub induction: Option<String>,
+    pub span: ByteSpan,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AstHelperUse {
+    pub name: String,
+    pub arguments: Vec<String>,
     pub span: ByteSpan,
 }
 
@@ -405,6 +426,7 @@ pub struct AstStatement {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AstLoopInvariant {
     pub expression: AstLogicalExpression,
+    pub helper: Option<AstHelperUse>,
     pub span: ByteSpan,
 }
 
@@ -416,6 +438,7 @@ pub enum AstStatementKind {
         locals: Vec<AstLogicalExpression>,
         witnesses: Vec<(String, AstLogicalExpression)>,
         opened: Option<Vec<String>>,
+        helper: Option<AstHelperUse>,
     },
     Assert {
         expression: AstExpression,

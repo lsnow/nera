@@ -978,6 +978,8 @@ fn typed_spec_hir_lowers_into_the_shared_spec_vir_arenas() {
     let mut contracts = base.contracts().to_vec();
     contracts[contract_id.index()].clauses = vec![HirSpecClauseId::new(1)];
     let specs = HirSpecEnvironment {
+        helpers: vec![],
+        helper_applications: vec![],
         predicate_actions: vec![],
         predicate_interfaces: vec![],
         assertions: vec![],

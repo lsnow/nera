@@ -24,7 +24,8 @@ pub(in crate::verifier) fn audit(
     };
     let binding = head.binding.ok_or(PredicateError::MissingAuthority)?;
     let loan = state.loan(id).ok_or(PredicateError::MissingAuthority)?;
-    if !p.folded
+    if !p.valid_opaque_origin(state.next_predicate_scope)
+        || !p.folded
         || p.stale
         || p.opening.is_some()
         || !p.witnesses.is_empty()
@@ -167,6 +168,7 @@ pub(in crate::verifier) fn assume(
         holder,
         InductiveInstance {
             id,
+            opaque_origin: Some(id),
             definition: definition.clone(),
             memory: memory.clone(),
             arguments,
@@ -201,6 +203,7 @@ pub(in crate::verifier) fn export(
     let before = original.construction.carrier().unwrap();
     let after = package.construction.carrier().unwrap();
     if package.id != original.id
+        || package.opaque_origin != original.opaque_origin
         || package.definition != original.definition
         || package.memory != original.memory
         || package.arguments != original.arguments

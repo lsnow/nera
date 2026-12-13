@@ -9,6 +9,7 @@ use crate::{
     VirContract, VirFunctionId, VirSpecSnapshot as S, VirSpecTermId, VirSpecTermKind as T,
 };
 use std::collections::BTreeSet;
+mod auxiliary;
 mod boolean_inputs;
 mod entry;
 use entry::{EntryComparison, import_entry_facts};
@@ -203,6 +204,11 @@ impl PureContract {
                         .span,
                 },
             ));
+            if let Some(premise) = auxiliary::premise(unit, contract, *id, &mut normalizer)? {
+                // Caller-only obligation: do not import a helper premise as a
+                // new assumption in the callee or synthesize caller requires.
+                clauses.push((premise, clauses.last().unwrap().1));
+            }
         }
         if clauses.is_empty() {
             return Ok(None);

@@ -1,5 +1,6 @@
 //! Table-organized typed HIR and all-or-nothing AST elaboration.
 
+mod auxiliary;
 mod body_validation;
 mod borrow_inference;
 mod contract_resources;
@@ -645,6 +646,7 @@ impl Elaborator {
         let program = self.elaborate_candidate(files)?;
         if let Some(predicate) = program.predicates().iter().find(|p| {
             matches!(p.representation, Some(crate::PredicateBody::Inductive(_)))
+                && !auxiliary::declaration_only(&program, p.id)
                 && !program
                     .specs()
                     .predicate_actions
@@ -687,6 +689,7 @@ impl Elaborator {
         }
         self.validate_supported_fields()?;
         self.declare_predicates(files)?;
+        self.declare_helpers(files)?;
         let ast_functions: Vec<_> = files
             .iter()
             .enumerate()
@@ -2037,12 +2040,14 @@ impl Elaborator {
                 locals,
                 witnesses,
                 opened,
+                helper,
             } => self.elaborate_predicate_action(
                 *operation,
                 predicate,
                 locals,
                 witnesses,
                 opened.as_deref(),
+                helper.as_ref(),
                 statement.span,
             )?,
             AstStatementKind::Assert { expression } => {

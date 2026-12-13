@@ -105,6 +105,7 @@ pub enum VirValidationErrorKind {
     PredicateBodyFeatureGated(super::VirPredicateId),
     InvalidPredicateAction(u32),
     InvalidPredicateInterface(u32),
+    InvalidAuxiliarySpecification,
     NonDensePredicateId {
         expected: super::VirPredicateId,
         found: super::VirPredicateId,
@@ -214,7 +215,7 @@ pub enum VirValidationErrorKind {
 }
 
 pub(super) fn validate(unit: &VirUnit) -> Result<(), VirValidationError> {
-    if unit.version != VirUnitVersion::V64 {
+    if unit.version != VirUnitVersion::V70 {
         return Err(program_error(
             VirValidationErrorKind::UnsupportedUnitVersion(unit.version),
         ));

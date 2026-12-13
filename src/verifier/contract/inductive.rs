@@ -20,6 +20,14 @@ pub(in crate::verifier) struct Interface {
     memory: VirMemorySchema,
     requires: VirPredicateInterface,
     ensures: VirPredicateInterface,
+    concatenation: Option<Concatenation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Concatenation {
+    id: u32,
+    helper: crate::predicate_logic::auxiliary::CheckedDeclaration<VirMemoryAccess>,
+    slots: Vec<u32>,
 }
 
 impl Interface {
@@ -33,6 +41,24 @@ impl Interface {
         arguments: &[VirValueId],
         budget: &mut LogicBudget,
     ) -> Result<boundary::PreparedCall, PredicateError> {
+        if let Some(rule) = &self.concatenation {
+            let actuals = rule
+                .slots
+                .iter()
+                .zip(&rule.helper.definition.parameters)
+                .map(|(slot, ty)| typed(*ty, *slot, arguments))
+                .collect::<Result<Vec<_>, _>>()?;
+            return boundary::caller::prepare_concatenation(
+                caller,
+                &self.memory,
+                &self.definition,
+                &self.entry_parameters(arguments)?,
+                binding(&self.requires, arguments)?,
+                (rule.id, &rule.helper, &actuals),
+                budget,
+            )
+            .map_err(resource_error);
+        }
         if self.is_borrowed() {
             return boundary::caller::prepare_borrow_call(
                 caller,
@@ -163,7 +189,49 @@ impl Interface {
             .ok_or(ContractDefinitionError::MissingOrigin(declaration.origin))?
             .source
             .get();
+        let mut concatenation = None;
+        for app in unit
+            .specs
+            .helper_applications
+            .iter()
+            .filter(|a| a.function == function.get())
+        {
+            let helper = unit
+                .specs
+                .helpers
+                .get(app.helper as usize)
+                .ok_or_else(invalid)?;
+            if helper.definition.induction.is_none() {
+                continue;
+            }
+            let crate::predicate_logic::auxiliary::Target::Interface(i) = app.target else {
+                return Err(invalid());
+            };
+            if ensures.in_place
+                || concatenation.is_some()
+                || unit.specs.predicate_interfaces().get(i as usize) != Some(*requires)
+            {
+                return Err(invalid());
+            }
+            let slots = app
+                .parameters
+                .iter()
+                .map(|p| {
+                    abi.parameters()
+                        .get(*p as usize)
+                        .and_then(|b| b.parameter_slots().first())
+                        .copied()
+                        .ok_or_else(invalid)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            concatenation = Some(Concatenation {
+                id: app.helper,
+                helper: helper.clone(),
+                slots,
+            });
+        }
         Ok(Some(Self {
+            concatenation,
             definition: InductiveResourceDefinition {
                 declaration: declaration.id,
                 module,

@@ -670,6 +670,7 @@ impl Elaborator {
         Ok((index, ty, offset))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn elaborate_predicate_action(
         &mut self,
         operation: super::super::AstPredicateOperation,
@@ -677,6 +678,7 @@ impl Elaborator {
         arguments: &[super::super::AstLogicalExpression],
         explicit: &[(String, super::super::AstLogicalExpression)],
         opened: Option<&[String]>,
+        helper: Option<&super::super::AstHelperUse>,
         span: ByteSpan,
     ) -> Result<HirStatementKind, FrontendFailure> {
         use super::super::AstPredicateOperation as Op;
@@ -690,6 +692,16 @@ impl Elaborator {
                 span,
                 "predicate representation is private to its defining module",
             ));
+        }
+        if let Some(helper) = helper {
+            if operation == Op::Finish || !explicit.is_empty() || opened.is_some() {
+                return Err(FrontendFailure::unsupported(
+                    span,
+                    "auxiliary local application requires fold or unfold without witness bindings",
+                ));
+            }
+            return self
+                .elaborate_inductive_transform(predicate, operation, arguments, helper, span);
         }
         if let Some(crate::PredicateBody::Inductive(body)) = &declaration.representation {
             return self.elaborate_inductive_action(

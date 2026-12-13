@@ -49,6 +49,7 @@ impl ModuleGraph {
                 .chain(ast.enums.iter().map(|d| (&d.name, d.span)))
                 .chain(ast.functions.iter().map(|d| (&d.name, d.span)))
                 .chain(ast.predicates.iter().map(|d| (&d.name, d.span)))
+                .chain(ast.helpers.iter().map(|d| (&d.name, d.span)))
             {
                 let key = format!("{path}::{name}");
                 if symbols

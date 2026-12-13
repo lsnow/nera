@@ -31,7 +31,8 @@ pub(in crate::verifier) fn return_at_exit(
     let Construction::Opaque(original_head) = &original.construction else {
         return Err(invalid());
     };
-    if original.definition != *definition
+    if original.opaque_origin != Some(original.id)
+        || original.definition != *definition
         || original.memory != *memory
         || parameters.len() != definition.body.parameters.len()
         || entry.allocation(original_head.allocation) != input.allocation(original_head.allocation)
@@ -77,7 +78,7 @@ pub(in crate::verifier) fn return_at_exit(
         }
     }
     let assumption = AssumedParameter {
-        instance: original.id,
+        origin: original.id,
         definition: original.definition.clone(),
         memory: original.memory.clone(),
         arguments: original.arguments.clone(),

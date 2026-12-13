@@ -1,0 +1,10 @@
+lemma reverse(a:u64,b:u64) { requires a == b; ensures b == a; }
+fn main()->u64 {
+    let mut i=0; let mut j=0;
+    while i<3 {
+        invariant i<=3;
+        invariant j==i using reverse(i,j);
+        i=i+1; j=i;
+    }
+    return 42;
+}

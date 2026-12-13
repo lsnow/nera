@@ -1,0 +1,30 @@
+struct Cell { value:u64, next:ptr<Cell>, }
+predicate Path(root:ptr<Cell>,end:ptr<Cell>) {
+    if (root == end) { }
+    else { owns(root); initialized(root,0usize..1usize); Path(root.next,end); }
+}
+lemma join(a:ptr<Cell>,b:ptr<Cell>,c:ptr<Cell>) {
+    requires (Path(a,b) * Path(b,c)) && outside(Path(a,b),c);
+    ensures Path(a,c); induction a;
+}
+fn main()->u64 {
+    let end=null<Cell>();
+    let first=alloc<Cell>(1); let second=alloc<Cell>(1);
+    let cut=&raw mut *second;
+    first.value=20; first.next=cut;
+    second.value=22; second.next=end;
+    fold Path(cut,second); fold Path(first,second);
+    fold Path(end,end); fold Path(second,end);
+    let returned=keep(first,cut,end);
+    unfold Path(returned,second); unfold Path(second,end);
+    let answer=returned.value+second.value;
+    unfold Path(cut,second); finish Path(cut,second);
+    unfold Path(end,end); finish Path(end,end);
+    free(returned); free(second);
+    finish Path(second,end); finish Path(returned,second);
+    return answer;
+}
+fn keep(head:Own<Cell>,mid:ptr<Cell>,end:ptr<Cell>)->Own<Cell>
+    requires Path(head,end) using join(head,mid,end);
+    ensures Path(result,end);
+{ return head; }

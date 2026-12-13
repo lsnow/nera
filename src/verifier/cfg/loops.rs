@@ -90,6 +90,7 @@ impl<'a, 'u> Induction<'a, 'u> {
 
 struct LoopInduction<'a, 'u> {
     conditional_guards: BTreeMap<crate::VirSpecLoopInvariantId, VcTermId>,
+    helper_premises: BTreeMap<crate::VirSpecLoopInvariantId, VcTermId>,
     registry: Option<&'a super::super::summary::SummaryRegistry>,
     unit: &'a ResolvedVirUnit<'u>,
     function: &'a VirFunction,
@@ -101,6 +102,47 @@ struct LoopInduction<'a, 'u> {
     normalizer: VcNormalizer,
     budget: VcQueryBudget,
     config: CfgAnalysisConfig,
+}
+
+fn helper_premise(
+    unit: &ResolvedVirUnit<'_>,
+    invariant: &crate::VirSpecLoopInvariant,
+    normalizer: &mut VcNormalizer,
+) -> Result<Option<VcTermId>, CfgAnalysisError> {
+    use crate::predicate_logic::auxiliary::{Claim, Target, substitute};
+    let specs = &unit.as_unit().specs;
+    let Some(app) = specs
+        .helper_applications
+        .iter()
+        .find(|a| a.target == Target::Loop(invariant.clause.get()))
+    else {
+        return Ok(None);
+    };
+    let invalid = || CfgAnalysisError::ContractInstantiation;
+    let helper = &specs.helpers[app.helper as usize].definition;
+    let snapshot = |local| {
+        let binding = invariant
+            .boundary
+            .as_ref()?
+            .bindings
+            .iter()
+            .find(|b| b.local == local)?;
+        Some(crate::VirSpecSnapshot::Value {
+            function: invariant.function,
+            value: binding.head,
+        })
+    };
+    match substitute(&helper.premise, &app.parameters) {
+        Some(Claim::True) => Ok(None),
+        Some(Claim::Equal(a, b)) => normalizer
+            .snapshot_equality(
+                snapshot(a).ok_or_else(invalid)?,
+                snapshot(b).ok_or_else(invalid)?,
+            )
+            .map(Some)
+            .map_err(|_| CfgAnalysisError::LoopInvariantBudgetExceeded(invariant.id)),
+        _ => Err(invalid()),
+    }
 }
 
 impl<'a, 'u> LoopInduction<'a, 'u> {
@@ -130,6 +172,7 @@ impl<'a, 'u> LoopInduction<'a, 'u> {
         let mut normalizer = VcNormalizer::new(VcLimits::default());
         let mut clauses = Vec::new();
         let mut conditional_guards = BTreeMap::new();
+        let mut helper_premises = BTreeMap::new();
         for invariant in unit.as_unit().specs.loop_invariants().iter().filter(|i| {
             i.function == function.id
                 && i.boundary.as_ref().unwrap().header == header
@@ -160,6 +203,9 @@ impl<'a, 'u> LoopInduction<'a, 'u> {
                 }
                 _ => return Err(CfgAnalysisError::ContractInstantiation),
             };
+            if let Some(premise) = helper_premise(unit, invariant, &mut normalizer)? {
+                helper_premises.insert(invariant.id, premise);
+            }
             clauses.push((invariant, root));
         }
         let mut budget = VcQueryBudget::new(VcLimits::default());
@@ -170,6 +216,7 @@ impl<'a, 'u> LoopInduction<'a, 'u> {
             repacked_declarations,
             repacked_predicates: BTreeSet::new(),
             conditional_guards,
+            helper_premises,
             registry,
             unit,
             function,
@@ -230,14 +277,26 @@ impl<'a, 'u> LoopInduction<'a, 'u> {
                     })?;
                 for (case_ordinal, state) in successor.state.cases().iter().enumerate() {
                     let status = if let Some(root) = root {
-                        let result = evaluate_bool(
-                            self.normalizer.arena(),
-                            *root,
-                            &BTreeSet::new(),
-                            SnapshotValues::State(state),
-                            self.function,
-                            &mut self.budget,
-                        );
+                        // The helper premise is an edge obligation, never a new
+                        // assumption on the abstract loop head. Check even if
+                        // the goal itself simplifies to true.
+                        let mut check = |term| {
+                            evaluate_bool(
+                                self.normalizer.arena(),
+                                term,
+                                &BTreeSet::new(),
+                                SnapshotValues::State(state),
+                                self.function,
+                                &mut self.budget,
+                            )
+                        };
+                        let result = match self.helper_premises.get(&invariant.id) {
+                            Some(premise) => match check(*premise) {
+                                Some(AbstractBool::True) => check(*root),
+                                other => other,
+                            },
+                            None => check(*root),
+                        };
                         match result {
                             Some(AbstractBool::True) => ObligationStatus::Proven,
                             Some(AbstractBool::False) => ObligationStatus::Refuted,

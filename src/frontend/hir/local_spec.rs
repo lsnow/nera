@@ -17,6 +17,13 @@ impl Elaborator {
             let root = self.observation_root(clause, &invariant.expression, invariant.span);
             self.loop_spec_context = None;
             let root = root?;
+            if let Some(helper) = &invariant.helper {
+                self.bind_helper(
+                    helper,
+                    crate::predicate_logic::auxiliary::Target::Loop(clause.get()),
+                    &invariant.expression,
+                )?;
+            }
             let location = HirSpecLocation::LoopHead { function, loop_id };
             self.specs.clauses.push(HirSpecClause {
                 id: clause,
@@ -44,6 +51,15 @@ impl Elaborator {
         let contract = self.function_declarations[function.index()].contract;
         for clause in clauses {
             if self.predicate_contract(clause)? {
+                if let Some(helper) = &clause.helper {
+                    self.bind_helper(
+                        helper,
+                        crate::predicate_logic::auxiliary::Target::Interface(
+                            (self.specs.predicate_interfaces.len() - 1) as u32,
+                        ),
+                        &clause.expression,
+                    )?;
+                }
                 continue;
             }
             let position = if clause.ensures {
@@ -71,6 +87,13 @@ impl Elaborator {
                 root,
                 span: clause.span,
             });
+            if let Some(helper) = &clause.helper {
+                self.bind_helper(
+                    helper,
+                    crate::predicate_logic::auxiliary::Target::Clause(id.get()),
+                    &clause.expression,
+                )?;
+            }
         }
         Ok(())
     }

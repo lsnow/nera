@@ -627,6 +627,7 @@ impl Parser<'_, '_> {
         } else {
             None
         };
+        let helper = self.parse_helper_use()?;
         let end = self
             .expect_punctuation(
                 Punctuation::Semicolon,
@@ -641,6 +642,7 @@ impl Parser<'_, '_> {
                 locals,
                 witnesses,
                 opened,
+                helper,
             },
             span: span(word.span().start(), end),
         })

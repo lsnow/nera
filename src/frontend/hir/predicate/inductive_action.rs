@@ -8,6 +8,15 @@ pub(super) fn valid(program: &HirProgram, action: &HirPredicateAction) -> bool {
     if action.witnesses != Default::default() {
         return false;
     }
+    if !request.valid_helper(
+        &program.specs().helpers,
+        action.predicate.get(),
+        program
+            .predicate(action.predicate)
+            .map_or(u32::MAX, |p| p.module.get()),
+    ) {
+        return false;
+    }
     let Some(crate::PredicateBody::Inductive(body)) = program
         .predicate(action.predicate)
         .and_then(|p| p.representation.as_ref())

@@ -39,12 +39,17 @@ pub struct CallObservation {
     pub guard: PathCondition,
     pub dependency: Option<SummaryBinding>,
     pub arguments: Vec<(VirValueId, Option<AbstractValue>)>,
+    pub concatenation: Option<crate::verifier::inductive::boundary::ConcatenationWitness>,
     pub mapping_loss: Option<MappingLoss>,
     pub worlds: Vec<WorldInstantiation>,
 }
 impl CallObservation {
     pub fn weight(&self) -> usize {
         1 + self.arguments.len()
+            + self
+                .concatenation
+                .as_ref()
+                .map_or(0, |w| 6 + w.arguments.len())
             + self.guard.facts().map_or(0, |f| f.len())
             + self
                 .worlds

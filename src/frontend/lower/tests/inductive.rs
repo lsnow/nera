@@ -348,6 +348,9 @@ mod actions {
             };
             request.parameters[0] = request.parameters[1];
             request.kind = match request.kind {
+                Kind::Concatenate { .. } | Kind::Split { .. } => {
+                    panic!("fixture has no helper application")
+                }
                 Kind::Fold { .. } => Kind::Fold {
                     carrier: Carrier::Base,
                     witnesses: vec![],

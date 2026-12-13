@@ -42,6 +42,7 @@ pub(super) fn transfer(
         _ => return Err(invalid()),
     };
     if action.witnesses != Default::default()
+        || !request.valid_helper(&unit.specs.helpers, action.predicate.get(), module)
         || !request.valid_sources(body, block, boundary)
         || !request.valid_opened_sources(action, unit.specs.predicate_actions())
     {
@@ -75,6 +76,9 @@ pub(super) fn transfer(
         },
     };
     let kind = match request.kind {
+        Kind::Concatenate { .. } | Kind::Split { .. } => {
+            return Ok(transform(unit, predicate, module, state, &request));
+        }
         Kind::Fold {
             carrier: c,
             witnesses,
@@ -113,4 +117,91 @@ pub(super) fn transfer(
         &request.opened,
     )
     .ok())
+}
+
+/// Located helper selection stays separate from theorem replay and ledger
+/// mutation. Both effects authenticate their inputs against the current state.
+fn transform(
+    unit: &crate::VirUnit,
+    predicate: &crate::VirPredicate,
+    module: u32,
+    state: &ResourceState,
+    request: &crate::InductivePredicateAction<crate::VirValue, PredicateBinding>,
+) -> Option<ResourceState> {
+    use crate::verifier::resource::inductive::transform::{
+        PackageSelection, TransformEffect, TransformRequest, constructor_cut, transfer_transform,
+    };
+    let selection = |holder| {
+        state
+            .inductive_predicate_instance(PredicateHolder(holder))
+            .map(|i| PackageSelection {
+                holder: PredicateHolder(holder),
+                instance: i.id(),
+            })
+    };
+    let mut budget = crate::predicate_logic::LogicBudget::default();
+    let (helper, arguments, effect) = match &request.kind {
+        Kind::Concatenate {
+            helper,
+            arguments,
+            left,
+            right,
+            steps,
+        } => {
+            let left = selection(*left)?;
+            let right = selection(*right)?;
+            let end = constructor_cut(state, left, *steps, &mut budget).ok()?;
+            (
+                *helper,
+                arguments,
+                TransformEffect::Concatenate {
+                    left,
+                    right,
+                    end,
+                    destination: PredicateHolder(request.holder),
+                },
+            )
+        }
+        Kind::Split {
+            helper,
+            arguments,
+            right,
+            steps,
+        } => {
+            let whole = selection(request.holder)?;
+            let cut = constructor_cut(state, whole, *steps, &mut budget).ok()?;
+            (
+                *helper,
+                arguments,
+                TransformEffect::Split {
+                    whole,
+                    cut,
+                    left: PredicateHolder(request.holder),
+                    right: PredicateHolder(*right),
+                },
+            )
+        }
+        _ => return None,
+    };
+    let Some(crate::PredicateBody::Inductive(body)) = &predicate.representation else {
+        return None;
+    };
+    let definition = InductiveResourceDefinition {
+        declaration: predicate.id,
+        module,
+        body: body.as_ref().clone(),
+    };
+    transfer_transform(
+        state,
+        &TransformRequest {
+            definition: &definition,
+            memory: &unit.memory,
+            module,
+            helper: unit.specs.helpers.get(helper as usize)?,
+            arguments,
+            effect,
+        },
+        &mut budget,
+    )
+    .ok()
 }

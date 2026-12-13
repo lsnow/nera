@@ -267,7 +267,7 @@ fn lower_raw_sources(
     )?;
     loop_spec::infer(&runtime, &source_map, &loop_specs, &mut specs);
     Ok(VirUnit {
-        version: VirUnitVersion::V64,
+        version: VirUnitVersion::V70,
         memory: memory.into_schema(),
         borrows,
         runtime,

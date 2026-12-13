@@ -9,6 +9,8 @@ mod tests;
 #[derive(Debug)]
 pub(in crate::verifier) struct PreparedCall {
     caller: ResourceState,
+    // Only the unchanged-owner adapter can resume a suspended decomposition.
+    resume: Option<(ResourceState, ConcatenationWitness)>,
     holder: PredicateHolder,
     head: HeadCarrier,
     hidden: Vec<InductiveInstanceId>,
@@ -61,6 +63,7 @@ pub(in crate::verifier) fn prepare_call(
     }
     Ok(PreparedCall {
         caller: caller.clone(),
+        resume: None,
         holder,
         head: argument_carrier(
             caller, memory, definition, package, parameters, head, budget,
@@ -70,7 +73,115 @@ pub(in crate::verifier) fn prepare_call(
     })
 }
 
+/// Prove the whole precondition in a private view. The verified leaf can
+/// return only that unchanged whole, so the caller keeps its original cut
+/// witness and both responsibilities. Never reconstruct a suffix from raw bits.
+pub(in crate::verifier) fn prepare_concatenation(
+    caller: &ResourceState,
+    memory: &VirMemorySchema,
+    definition: &InductiveResourceDefinition,
+    parameters: &[VirValue],
+    head: PredicateBinding,
+    application: (
+        u32,
+        &crate::predicate_logic::auxiliary::CheckedDeclaration<VirMemoryAccess>,
+        &[VirValue],
+    ),
+    budget: &mut LogicBudget,
+) -> Result<PreparedCall, InductiveCheckError> {
+    use super::super::transform::{
+        PackageSelection, TransformEffect, TransformRequest, transfer_transform,
+    };
+    use crate::predicate_logic::auxiliary::Claim;
+    let invalid = || InductiveCheckError::Resource(PredicateError::InvalidBinding);
+    let (id, helper, arguments) = application;
+    let initial = budget.remaining();
+    let Claim::Spatial(premise) = &helper.definition.premise else {
+        return Err(invalid());
+    };
+    let [prefix, suffix] = premise.segments.as_slice() else {
+        return Err(invalid());
+    };
+    let mut select = |slots: &[u32]| {
+        let values = slots
+            .iter()
+            .map(|s| arguments.get(*s as usize).copied().ok_or_else(invalid))
+            .collect::<Result<Vec<_>, _>>()?;
+        let expected = snapshot(caller, definition, &values, budget)?;
+        let mut found = None;
+        for (holder, package) in &caller.predicates.inductive {
+            budget
+                .charge(1)
+                .map_err(|_| InductiveCheckError::Resource(PredicateError::Budget))?;
+            if package.arguments == expected
+                && package.definition == *definition
+                && package.memory == *memory
+                && found
+                    .replace(PackageSelection {
+                        holder: *holder,
+                        instance: package.id,
+                    })
+                    .is_some()
+            {
+                return Err(invalid());
+            }
+        }
+        found.ok_or_else(invalid)
+    };
+    let left = select(&prefix.arguments)?;
+    let right = select(&suffix.arguments)?;
+    let mut end = &caller.predicates.inductive[&left.holder];
+    let original = end.construction.carrier().ok_or_else(invalid)?;
+    while let Some(step) = end.construction.step() {
+        budget
+            .charge(1)
+            .map_err(|_| InductiveCheckError::Resource(PredicateError::Budget))?;
+        end = caller
+            .predicates
+            .sealed_inductive
+            .get(&step.tail)
+            .ok_or_else(invalid)?;
+    }
+    let view = transfer_transform(
+        caller,
+        &TransformRequest {
+            memory,
+            definition,
+            module: definition.module,
+            helper,
+            arguments,
+            effect: TransformEffect::Concatenate {
+                left,
+                right,
+                end: end.id,
+                destination: left.holder,
+            },
+        },
+        budget,
+    )?;
+    let mut frame = prepare_call(&view, memory, definition, parameters, head, budget)?;
+    if frame.holder != left.holder || &frame.head != original {
+        return Err(invalid());
+    }
+    frame.resume = Some((
+        caller.clone(),
+        ConcatenationWitness {
+            helper: id,
+            arguments: arguments.to_vec(),
+            inputs: [left, right],
+            boundary: end.id,
+            whole: view.predicates.inductive[&left.holder].id,
+            work: initial - budget.remaining(),
+        },
+    ));
+    Ok(frame)
+}
+
 impl PreparedCall {
+    pub(in crate::verifier) fn concatenation(&self) -> Option<&ConcatenationWitness> {
+        self.resume.as_ref().map(|(_, witness)| witness)
+    }
+
     /// Temporary root-only authority for ordinary contract checks. Interior
     /// permissions stay consumed; this view is never committed to the caller.
     pub(in crate::verifier) fn abi_view(&self) -> ResourceState {
@@ -112,7 +223,7 @@ impl PreparedCall {
         {
             return Err(invalid());
         }
-        let mut output = self.caller;
+        let mut output = self.resume.map_or(self.caller, |(state, _)| state);
         let empty = matches!(
             output.predicates.inductive[&self.holder].construction,
             Construction::Base
@@ -222,6 +333,7 @@ pub(in crate::verifier) fn prepare_borrow_call(
     }
     Ok(PreparedCall {
         caller: caller.clone(),
+        resume: None,
         holder,
         head: package.construction.carrier().unwrap().clone(),
         hidden,

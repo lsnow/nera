@@ -1,0 +1,8 @@
+lemma empty() { requires true; ensures true; }
+lemma symmetric(x:u64,y:u64) { requires x == y; ensures y == x; }
+lemma reuse(x:u64,y:u64) { requires x == y; ensures y == x; using symmetric; }
+fn main()->u64 { return same(42,42); }
+fn same(a:u64,b:u64)->u64
+requires true using empty();
+requires b == a using reuse(a,b);
+{ return a; }

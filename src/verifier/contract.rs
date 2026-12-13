@@ -192,6 +192,7 @@ impl ContractState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct InstantiatedContract {
     pub(super) predicates: Vec<predicate::Interface>,
+    pub(super) helper_address_preconditions: Vec<(u32, u32)>,
     pub(super) inductive: Option<inductive::Interface>,
     pub(super) pure: Option<pure::PureContract>,
     pub(super) resources: Option<resources::ResourceContract>,
@@ -234,6 +235,7 @@ impl InstantiatedContract {
         validate_state(&ensures, &signature.results, ContractPosition::Ensures)?;
         Ok(Self {
             predicates: Vec::new(),
+            helper_address_preconditions: Vec::new(),
             inductive: None,
             pure: None,
             resources: None,
@@ -405,13 +407,76 @@ pub(super) fn instantiate_contracts(
                         Ok(Some((offset, access)))
                     })
                     .collect::<Result<_, ContractDefinitionError>>()?;
+                let helper_premise = program
+                    .as_unit()
+                    .specs
+                    .helper_applications
+                    .iter()
+                    .find(|a| {
+                        let crate::predicate_logic::auxiliary::Target::Interface(index) = a.target
+                        else {
+                            return false;
+                        };
+                        program
+                            .as_unit()
+                            .specs
+                            .predicate_interfaces()
+                            .get(index as usize)
+                            == Some(i)
+                    })
+                    .map(|a| {
+                        let helper = &program.as_unit().specs.helpers[a.helper as usize].definition;
+                        let crate::predicate_logic::auxiliary::Claim::Predicate {
+                            predicate, ..
+                        } = helper.premise
+                        else {
+                            return Err(ContractDefinitionError::InvalidRange);
+                        };
+                        super::PredicateDefinition::from_vir(
+                            program.runtime().memory,
+                            &program.as_unit().specs.predicates()[predicate as usize],
+                            helper.module,
+                        )
+                        .map_err(|_| ContractDefinitionError::InvalidRange)
+                    })
+                    .transpose()?;
                 Ok(predicate::Interface {
+                    helper_premise,
                     definition,
                     projections,
                     metadata: i.clone(),
                 })
             })
             .collect::<Result<_, ContractDefinitionError>>()?;
+        for app in program
+            .as_unit()
+            .specs
+            .helper_applications
+            .iter()
+            .filter(|a| a.function == contract.function.get())
+        {
+            let helper = &program.as_unit().specs.helpers[app.helper as usize].definition;
+            if let crate::predicate_logic::auxiliary::Claim::EmptySegment { root, end, .. } =
+                helper.conclusion
+            {
+                let abi = &program
+                    .runtime()
+                    .abis
+                    .function(contract.function)
+                    .ok_or(ContractDefinitionError::InvalidRange)?
+                    .signature;
+                let slot = |index: u32| {
+                    abi.parameters()
+                        .get(app.parameters[index as usize] as usize)
+                        .and_then(|b| b.parameter_slots().first())
+                        .copied()
+                        .ok_or(ContractDefinitionError::InvalidRange)
+                };
+                instantiated
+                    .helper_address_preconditions
+                    .push((slot(root)?, slot(end)?));
+            }
+        }
         instantiated.pure = pure::PureContract::new(program, contract)?;
         instantiated.resources = resources::ResourceContract::new(program, contract)?;
         instantiated.has_frame = contract.clauses.iter().any(|id| {

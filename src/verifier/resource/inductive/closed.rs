@@ -133,6 +133,8 @@ pub(super) fn check(
     // child must not also have an independent visible holder (even for bases).
     let mut seen = BTreeSet::new();
     let mut sealed_uses = BTreeMap::new();
+    let mut opaque_origins = BTreeMap::new();
+    let mut live_ids = BTreeSet::new();
     for (sealed_key, entry) in state
         .predicates
         .inductive
@@ -147,6 +149,15 @@ pub(super) fn check(
         )
     {
         charge(budget)?;
+        if !entry.valid_opaque_origin(state.next_predicate_scope) {
+            return Err(resource(PredicateError::InvalidBinding));
+        }
+        live_ids.insert(entry.id);
+        if let Some(origin) = entry.opaque_origin
+            && opaque_origins.insert(origin, entry.id).is_some()
+        {
+            return Err(resource(PredicateError::AliasedAuthority));
+        }
         if entry.folded
             && let Some(head) = entry.construction.step()
             && instances.contains(&head.tail)
@@ -176,6 +187,14 @@ pub(super) fn check(
     }
     if seen != instances {
         return Err(resource(PredicateError::InvalidBinding));
+    }
+    // A refreshed record may retain its entry obligation, but the retired
+    // source generation must not remain visible or sealed anywhere else.
+    if opaque_origins
+        .iter()
+        .any(|(origin, current)| origin != current && live_ids.contains(origin))
+    {
+        return Err(resource(PredicateError::AliasedAuthority));
     }
     for id in &instances {
         let expected = usize::from(state.predicates.sealed_inductive.contains_key(id));

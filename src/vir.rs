@@ -18,6 +18,7 @@ mod interpreter;
 mod memory;
 mod object_shape;
 pub(crate) use drop_plan::ObjectDropPlan;
+pub(crate) mod auxiliary;
 pub(crate) mod inductive_interface;
 pub(crate) mod inductive_schema;
 mod provenance;
@@ -227,6 +228,18 @@ pub enum VirUnitVersion {
     V63,
     /// Stable opaque responsibilities at explicit loop induction cuts.
     V64,
+    /// Erased finite auxiliary declarations, proofs and application identities.
+    V65,
+    /// Checked structural induction proofs and spatial helper premises.
+    V66,
+    /// Checked decomposition premises and structural split proofs.
+    V67,
+    /// Located auxiliary fold applications with typed substitution and package selectors.
+    V68,
+    /// Located split applications and independently checked output selectors.
+    V69,
+    /// Loop-bound auxiliary applications and separated call witnesses.
+    V70,
 }
 
 /// Stable identifier of a function within one VIR unit.
@@ -359,7 +372,7 @@ impl VirUnit {
         assign_loan_effect_origins(&mut runtime, &source_map);
         let specs = VirSpecEnvironment::implicit(&runtime);
         Self {
-            version: VirUnitVersion::V64,
+            version: VirUnitVersion::V70,
             memory,
             borrows: VirBorrowEnvironment::empty(),
             runtime,

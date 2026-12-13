@@ -1,0 +1,24 @@
+struct Node { value:u64, next:ptr<Node>, }
+predicate Segment(root:ptr<Node>,end:ptr<Node>) {
+    if (root == end) { }
+    else { exists next:ptr<Node>=root.next; owns(root);
+        initialized(root,0usize..1usize); Segment(next,end); }
+}
+lemma empty_segment(p:ptr<Node>,e:ptr<Node>) {
+    requires p == e;
+    ensures Segment(p,e);
+}
+fn main()->u64 {
+    let mut node=alloc<Node>(1);
+    let end=&raw mut *node;
+    fold Segment(node,node);
+    node=observe(node,end);
+    unfold Segment(node,node);
+    finish Segment(node,node);
+    free(node);
+    return 42;
+}
+fn observe(node:Own<Node>,end:ptr<Node>)->Own<Node>
+requires Segment(node,end) using empty_segment(node,end);
+ensures Segment(result,end);
+{ return node; }

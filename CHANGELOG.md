@@ -4,6 +4,13 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Added checked module-private `lemma` declarations, bounded candidate matching,
+  and proof replay for segment concatenation and witnessed splitting.
+- Added two-segment preconditions for unchanged-owner calls, call audit witnesses,
+  and scalar helper checks on loop entry and back edges.
+- Updated HIR to V64, VIR to V70, and resource summaries to v171. The erased
+  runtime format remains v27.
+
 - Added bounded linear inductive predicates, single-step fold/unfold, historical
   field bindings, and independent definition/action/interface validation.
 - Added sealed owner and mutable-borrow leaf-call interfaces, closed-package
@@ -12,7 +19,7 @@ All notable changes to the public Nera preview are documented here.
   checked restoration. Fixed interior borrow ranges and preserved sanitized
   pointer facts across raw-field storage without creating permissions.
 - Updated regression cases and public documentation; resource summary profile
-  is now v164. General list algorithms and auxiliary lemmas remain unsupported.
+  advanced to v164. General list algorithms remain unsupported.
 
 - Added typed raw-pointer links and null values, node storage and call support.
 - Added finite, nonrecursive resource predicates with typed logical parameters,

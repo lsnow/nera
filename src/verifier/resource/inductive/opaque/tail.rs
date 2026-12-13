@@ -73,6 +73,7 @@ pub(in crate::verifier::resource::inductive) fn expose(
         holder,
         InductiveInstance {
             id,
+            opaque_origin: None,
             definition: parent.definition.clone(),
             memory: parent.memory.clone(),
             arguments: arguments.clone(),

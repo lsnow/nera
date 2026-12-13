@@ -19,7 +19,9 @@ pub(super) fn validate(unit: &VirUnit) -> Result<(), VirValidationError> {
                     predicate.id,
                 )));
             }
-            gated.get_or_insert(predicate.id);
+            if !crate::vir::auxiliary::declaration_only(unit, predicate.id) {
+                gated.get_or_insert(predicate.id);
+            }
             continue;
         }
         let crate::PredicateBody::Finite(body) = body else {

@@ -797,8 +797,8 @@ or be used by runtime expressions; refold and finish invalidate them. See the
 [local-action example](../spec/cases/verify/inductive-local.nera).
 
 The executable profile accepts a no-argument `u64` entry with local actions and
-direct calls to verified leaf functions. All inductive declarations must have
-local actions. Finite and inductive actions cannot currently be mixed. Leaf
+direct calls to verified leaf functions. Inductive declarations used only in
+checked spatial lemmas need no local actions. Finite and inductive actions cannot currently be mixed. Leaf
 interfaces support either one owner returned as the same package or one mutable
 reference whose permission is returned implicitly with a `u64` result. Extra
 raw/scalar arguments are direct parameters, and predicate arguments remain
@@ -840,19 +840,52 @@ An opaque owner cannot be directly finished or freed, or use `as`/`with`; it mus
 return the original responsibility. A sealed whole-package borrow permits root
 address observation only, and must end before the owner moves or unfolds.
 General shared package borrows, reborrows, reference storage/returns, and arbitrary
-resource interfaces remain unsupported. Auxiliary lemmas and complete list,
-tree, or graph algorithms are not provided.
+resource interfaces remain unsupported. Complete list, tree, or graph algorithms
+are not provided.
 
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v164; HIR is
-V58, VIR is V64, and the erased runtime dump remains v27.
+execution alone is not a resource proof. Summary schema/profile is v171; HIR is
+V64, VIR is V70, and the erased runtime dump remains v27.
+
+### 17.5 Auxiliary lemmas
+
+A `lemma` is a module-private specification, not a runtime function or an
+axiom. Every declaration must be proved, even when unused. Dependencies must
+be acyclic. The finite rules include scalar equality, equivalent initialized
+footprints for a single owned node, and the empty-segment base case.
+
+```nera
+lemma reverse(a:u64,b:u64) { requires a == b; ensures b == a; }
+```
+
+In a [loop](../spec/cases/verify/auxiliary-loop.nera), `invariant j == i using reverse(i,j);`
+checks the premise and goal at entry and on every back edge. Only retained
+`u64` and `bool` locals are supported here. The premise is not an assumption.
+
+For linear segments, `induction` checks the base case and a step using only
+the strict child from that step. A [concatenation](../spec/cases/verify/auxiliary-concat-apply.nera)
+requires separated packages and an endpoint outside the entire left footprint.
+A [split](../spec/cases/verify/auxiliary-split-apply.nera) requires a `decomposes`
+witness along an authenticated constructor path. A raw address alone cannot
+establish membership. Local `fold` and `unfold` applications require a nonempty
+concrete prefix and leave the transformed packages closed.
+
+At an [unchanged-owner call](../spec/cases/verify/auxiliary-concat-call.nera),
+`requires Path(head,end) using join(head,mid,end);` checks two actual packages
+in a temporary combined view. Only an unchanged return restores the original
+decomposition. This does not support arbitrary multiple owner results.
+
+`using (actuals)` requests a unique match among at most 32 same-module
+candidates of the given arity. An explicit name never falls back to search.
+Ambiguity and exhausted budgets fail closed. Lemmas and applications are erased
+before execution and do not change the physical ABI.
 
 ## 18. Compact grammar
 
 This grammar describes the core runtime subset; predicate and opaque-module
-extensions are described in sections 17.3 and 17.4. Lexical precedence and diagnostic
+extensions and auxiliary lemmas are described in sections 17.3–17.5. Lexical precedence and diagnostic
 recovery are implementation-defined in the preview.
 
 ```text

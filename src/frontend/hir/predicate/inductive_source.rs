@@ -12,6 +12,7 @@ use crate::{
 };
 
 mod bindings;
+mod transform;
 pub(in crate::frontend::hir) use bindings::Bindings;
 
 impl Elaborator {
@@ -98,7 +99,17 @@ impl Elaborator {
         };
         let name = predicate_name(value)
             .ok_or_else(|| bad("inductive action input must name a runtime local"))?;
-        let binding = self.lookup(name, expression.span)?;
+        self.inductive_action_name(name, expected, expression.span)
+    }
+
+    fn inductive_action_name(
+        &self,
+        name: &str,
+        expected: LogicType<HirTypeId>,
+        span: ByteSpan,
+    ) -> Result<HirLocalId, FrontendFailure> {
+        let bad = |message| FrontendFailure::elaboration(span, message);
+        let binding = self.lookup(name, span)?;
         let actual = self.type_definition(binding.value.ty).map(|t| &t.kind);
         let valid = matches!((expected, actual),
             (LogicType::Address(p), Some(HirTypeKind::RawPointer { pointee, .. } | HirTypeKind::Own { pointee } | HirTypeKind::Reference { pointee, .. })) if p == *pointee)
@@ -180,9 +191,20 @@ impl Elaborator {
                 .select_borrowed(predicate, &parameters, head, root as usize)
                 .map_err(|message| FrontendFailure::unsupported(span, message))?;
         }
-        let holder = self.scopes.last().unwrap().inductive_bindings.holder(head);
+        let holder = self
+            .scopes
+            .last()
+            .unwrap()
+            .inductive_bindings
+            .action_holder(predicate, &parameters, head)
+            .map_err(|message| FrontendFailure::unsupported(span, message))?;
         let branch_id = if base { BranchId::Base } else { BranchId::Step };
-        let opaque = self.scopes.last().unwrap().inductive_bindings.opaque(head);
+        let opaque = self
+            .scopes
+            .last()
+            .unwrap()
+            .inductive_bindings
+            .opaque(holder);
         if opaque && (!explicit.is_empty() || opened.is_some()) {
             return Err(FrontendFailure::unsupported(
                 span,

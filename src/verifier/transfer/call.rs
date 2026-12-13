@@ -100,7 +100,7 @@ impl TransferBuilder<'_> {
         let mut predicate_payloads = BTreeSet::new();
         if let Some(contract) = contract {
             for interface in contract.predicates.iter().filter(|i| !i.metadata.ensures) {
-                let status = if interface.export(&mut self.state, arguments, &[]).is_ok() {
+                let status = if interface.export_call(&mut self.state, arguments).is_ok() {
                     predicate_payloads.extend(interface.projected_allocations(
                         &self.state,
                         arguments,
@@ -696,6 +696,7 @@ impl TransferBuilder<'_> {
                 &target.symbol,
                 outcome,
                 CallObservation {
+                    concatenation: None,
                     finding: summary_context.site,
                     case_ordinal: summary_context.case_ordinal,
                     instance_site: context.call_site,

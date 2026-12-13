@@ -102,7 +102,13 @@ pub(super) fn validate_specs(unit: &VirUnit) -> Result<(), VirValidationError> {
             }
         }
     }
-    validate_pure_specs(unit, &functions)
+    validate_pure_specs(unit, &functions)?;
+    if !crate::vir::auxiliary::validate(unit) {
+        return Err(program_error(
+            VirValidationErrorKind::InvalidAuxiliarySpecification,
+        ));
+    }
+    Ok(())
 }
 
 fn validate_contract(

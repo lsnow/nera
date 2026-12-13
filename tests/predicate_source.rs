@@ -346,6 +346,8 @@ fn folded_resources_survive_cfg_projection_without_gaining_permissions() {
 
 fn spec_tables(unit: &VirUnit) -> VirSpecTables {
     VirSpecTables {
+        helpers: unit.specs.helpers.clone(),
+        helper_applications: unit.specs.helper_applications.clone(),
         assertions: unit.specs.assertions().to_vec(),
         contracts: unit.specs.contracts().to_vec(),
         predicates: unit.specs.predicates().to_vec(),

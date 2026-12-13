@@ -564,6 +564,8 @@ impl VirContract {
 /// observe runtime identities but never extend its allocation/loan state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VirSpecEnvironment {
+    pub helpers: Vec<crate::predicate_logic::auxiliary::CheckedDeclaration<crate::VirMemoryAccess>>,
+    pub helper_applications: Vec<crate::predicate_logic::auxiliary::Application>,
     assertions: Vec<VirSpecAssertion>,
     contracts: Vec<VirContract>,
     predicates: Vec<VirPredicate>,
@@ -581,6 +583,8 @@ pub struct VirSpecEnvironment {
 /// [`VirSpecEnvironment::from_tables`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VirSpecTables {
+    pub helpers: Vec<crate::predicate_logic::auxiliary::CheckedDeclaration<crate::VirMemoryAccess>>,
+    pub helper_applications: Vec<crate::predicate_logic::auxiliary::Application>,
     pub assertions: Vec<VirSpecAssertion>,
     pub contracts: Vec<VirContract>,
     pub predicates: Vec<VirPredicate>,
@@ -598,6 +602,8 @@ impl VirSpecEnvironment {
     #[must_use]
     pub const fn empty() -> Self {
         Self {
+            helpers: Vec::new(),
+            helper_applications: Vec::new(),
             assertions: Vec::new(),
             contracts: Vec::new(),
             predicates: Vec::new(),
@@ -627,6 +633,8 @@ impl VirSpecEnvironment {
     #[must_use]
     pub fn from_tables(tables: VirSpecTables) -> Self {
         Self {
+            helpers: tables.helpers,
+            helper_applications: tables.helper_applications,
             assertions: tables.assertions,
             contracts: tables.contracts,
             predicates: tables.predicates,
@@ -799,6 +807,8 @@ impl VirSpecEnvironment {
     pub fn is_empty(&self) -> bool {
         self.contracts.is_empty()
             && self.predicates.is_empty()
+            && self.helpers.is_empty()
+            && self.helper_applications.is_empty()
             && self.predicate_actions.is_empty()
             && self.predicate_interfaces.is_empty()
             && self.binders.is_empty()

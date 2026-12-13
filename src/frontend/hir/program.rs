@@ -129,11 +129,23 @@ pub enum HirVersion {
     V57,
     /// Stable opaque package candidates across structured while loops.
     V58,
+    /// Checked finite auxiliary declarations and explicit contract candidates.
+    V59,
+    /// Spatial auxiliary claims and checked structural induction.
+    V60,
+    /// Decomposition witness premises and checked structural split rules.
+    V61,
+    /// Explicit local concatenation helper applications at fold obligations.
+    V62,
+    /// Explicit local split applications with exact segment candidate selection.
+    V63,
+    /// Loop helper applications and separated call preconditions.
+    V64,
 }
 
 impl HirVersion {
     /// The only supported in-memory schema. Older tags are not compatibility modes.
-    pub const CURRENT: Self = Self::V58;
+    pub const CURRENT: Self = Self::V64;
 }
 
 /// Deterministic module path within one compilation unit.
@@ -1464,6 +1476,12 @@ impl HirProgram {
             )?;
         }
         super::predicate::validate_predicate_actions(self)?;
+        require(
+            super::auxiliary::validate(self),
+            "auxiliary",
+            0,
+            "invalid auxiliary declaration or application",
+        )?;
         validate_specs(self)?;
         Ok(())
     }

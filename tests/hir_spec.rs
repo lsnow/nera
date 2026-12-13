@@ -59,6 +59,8 @@ fn typed_spec_tables() -> HirProgramTables {
     let u64_ty = type_id(&base, HirTypeKind::Integer(nera::HirIntegerType::U64));
 
     tables.specs = HirSpecEnvironment {
+        helpers: vec![],
+        helper_applications: vec![],
         predicate_actions: vec![],
         predicate_interfaces: vec![],
         assertions: vec![],
@@ -283,4 +285,130 @@ fn hir_trust_entries_are_explicitly_scoped_and_policy_checked() {
             .table(),
         "spec clause"
     );
+}
+
+#[test]
+fn auxiliary_induction_is_replayed_when_constructing_hir_tables() {
+    use nera::predicate_logic::auxiliary::{Claim, Proof, induction::IhArgument};
+    for source in [
+        include_str!("../spec/cases/verify/auxiliary-concat.nera"),
+        include_str!("../spec/cases/verify/auxiliary-split.nera"),
+    ] {
+        let output = analyze(&SourceFile::from_text("induction-hir.nera", source));
+        let base = tables(output.hir().expect("checked induction declaration"));
+        HirProgram::from_tables(base.clone()).unwrap();
+        for mutation in 0..4 {
+            let mut forged = base.clone();
+            let h = &mut forged.specs.helpers[0];
+            match mutation {
+                0 => {
+                    let Proof::Induction(p) = &mut h.proof else {
+                        unreachable!()
+                    };
+                    p.step.substitution[0] = IhArgument::Parameter(0);
+                }
+                1 => {
+                    let Claim::Spatial(p) = &mut h.definition.premise else {
+                        unreachable!()
+                    };
+                    p.outside = None;
+                    p.decomposition = None;
+                }
+                2 => h.definition.module = u32::MAX,
+                _ => h.definition.dependencies.push(0),
+            }
+            assert!(
+                HirProgram::from_tables(forged).is_err(),
+                "mutation {mutation}"
+            );
+        }
+    }
+}
+
+#[test]
+fn local_auxiliary_fold_inputs_are_independently_checked_in_hir() {
+    use nera::{HirPredicateActionKind as Action, InductivePredicateActionKind as Kind};
+    let output = analyze(&SourceFile::from_text(
+        "local-helper.nera",
+        include_str!("../spec/cases/verify/auxiliary-concat-apply.nera"),
+    ));
+    let base = tables(output.hir().unwrap());
+    HirProgram::from_tables(base.clone()).unwrap();
+    for mutation in 0..8 {
+        let mut t = base.clone();
+        let action = t.specs.predicate_actions.iter_mut().find(|a| matches!(&a.kind, Action::Inductive(r) if matches!(r.kind,Kind::Concatenate {..}))).unwrap();
+        let Action::Inductive(r) = &mut action.kind else {
+            panic!()
+        };
+        let Kind::Concatenate {
+            helper,
+            arguments,
+            left,
+            right,
+            steps,
+        } = &mut r.kind
+        else {
+            panic!()
+        };
+        match mutation {
+            0 => *helper = 999,
+            1 => {
+                arguments.pop();
+            }
+            2 => r.parameters.swap(0, 1),
+            3 => arguments[0] = arguments[1],
+            4 => *steps = 0,
+            5 => *left = *right,
+            6 => r.holder = 999,
+            _ => t.specs.helpers[0].definition.module = u32::MAX,
+        }
+        assert!(HirProgram::from_tables(t).is_err(), "mutation {mutation}");
+    }
+}
+
+#[test]
+fn local_auxiliary_split_inputs_are_independently_checked_in_hir() {
+    use nera::{HirPredicateActionKind as Action, InductivePredicateActionKind as Kind};
+    let output = analyze(&SourceFile::from_text(
+        "split-helper.nera",
+        include_str!("../spec/cases/verify/auxiliary-split-apply.nera"),
+    ));
+    let base = tables(output.hir().unwrap());
+    HirProgram::from_tables(base.clone()).unwrap();
+    for mutation in 0..8 {
+        let mut t = base.clone();
+        let a = t
+            .specs
+            .predicate_actions
+            .iter_mut()
+            .find(
+                |a| matches!(&a.kind, Action::Inductive(r) if matches!(r.kind, Kind::Split { .. })),
+            )
+            .unwrap();
+        let Action::Inductive(r) = &mut a.kind else {
+            panic!()
+        };
+        let Kind::Split {
+            helper,
+            arguments,
+            right,
+            steps,
+        } = &mut r.kind
+        else {
+            panic!()
+        };
+        match mutation {
+            0 => *helper = 999,
+            1 => {
+                arguments.pop();
+            }
+            2 => r.parameters.swap(0, 1),
+            3 => arguments[0] = arguments[1],
+            4 => *steps = 0,
+            5 => *steps = 4097,
+            6 => *right = r.holder,
+            _ => t.specs.helpers[0].definition.module = u32::MAX,
+        }
+        assert!(HirProgram::from_tables(t).is_err(), "mutation {mutation}");
+    }
 }

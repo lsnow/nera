@@ -50,7 +50,26 @@ impl TransferBuilder<'_> {
             },
         );
         let mut budget = LogicBudget::default();
-        let prepared = interface.prepare_call(&original, arguments, &mut budget);
+        let premises = contract.helper_address_preconditions.iter().all(|(a, b)| {
+            match arguments
+                .get(*a as usize)
+                .and_then(|id| original.value(*id))
+                .zip(
+                    arguments
+                        .get(*b as usize)
+                        .and_then(|id| original.value(*id)),
+                ) {
+                Some((AbstractValue::Pointer(a), AbstractValue::Pointer(b))) => {
+                    original.observed_address_equality(*a, *b) == Some(true)
+                }
+                _ => false,
+            }
+        });
+        let prepared = if premises {
+            interface.prepare_call(&original, arguments, &mut budget)
+        } else {
+            Err(crate::verifier::PredicateError::UnprovedRepresentation)
+        };
         self.require(
             ResourceObligationKind::PredicateInterfaceValid {
                 predicate: interface.predicate(),
@@ -68,6 +87,7 @@ impl TransferBuilder<'_> {
             Outcome::NotClosed
         };
         let mut worlds = Vec::new();
+        let mut concatenation = None;
         if let Ok(prepared) = prepared {
             let before = prepared.abi_view();
             let (_, checks) = check_preconditions(
@@ -99,6 +119,7 @@ impl TransferBuilder<'_> {
                     pointer: results[0].id,
                     permission: results[1].id,
                 };
+                let witness = prepared.concatenation().cloned();
                 let returned = if interface.is_borrowed() {
                     prepared.return_borrowed(result.permission)
                 } else {
@@ -150,6 +171,7 @@ impl TransferBuilder<'_> {
                             }
                         }
                         self.state = returned;
+                        concatenation = witness;
                         outcome = Outcome::Applied;
                     }
                     Err(_) => outcome = Outcome::UnsupportedMapping,
@@ -185,6 +207,7 @@ impl TransferBuilder<'_> {
                 &target.symbol,
                 outcome,
                 CallObservation {
+                    concatenation,
                     finding: summary_context.site,
                     case_ordinal: summary_context.case_ordinal,
                     instance_site: context.call_site,

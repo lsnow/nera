@@ -39,8 +39,8 @@ use std::{fmt, sync::Arc};
 pub(crate) use projection::project;
 pub use validate::SummaryValidationError;
 
-pub const SUMMARY_SCHEMA_VERSION: u32 = 164;
-pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v164";
+pub const SUMMARY_SCHEMA_VERSION: u32 = 171;
+pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v171";
 
 /// Exact content binding, shared by all functions in a report. Debug output is
 /// deliberately abbreviated; the diagnostic checksum is NEVER used for equality

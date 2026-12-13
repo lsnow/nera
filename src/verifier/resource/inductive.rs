@@ -15,6 +15,7 @@ mod checked_borrow;
 mod cleanup;
 mod closed;
 mod contents;
+pub mod decomposition;
 mod empty;
 mod instance;
 mod join;
@@ -22,6 +23,7 @@ mod loops;
 mod opaque;
 mod package;
 mod scalar;
+pub mod transform;
 pub use scalar::ScalarIdentity;
 mod step;
 mod storage;
@@ -346,12 +348,33 @@ struct Observations<'a> {
     shape: &'a ConstructorShape<VirMemoryAccess>,
     head: Option<AbstractAllocationId>,
 }
+
+fn current_address_equality(
+    state: &ResourceState,
+    a: AbstractPointer,
+    b: AbstractPointer,
+) -> Option<bool> {
+    state.observed_address_equality(a, b).or_else(|| {
+        // Live interiors of distinct allocations cannot coincide. Raw labels
+        // alone (including dead or one-past values) establish no such fact.
+        let live = |p: AbstractPointer| {
+            let AbstractProvenance::Known(id) = p.provenance() else {
+                return None;
+            };
+            let allocation = state.allocation(id)?;
+            (allocation.liveness() == LivenessState::Live
+                && p.offset_bytes().upper() < allocation.size_bytes())
+            .then_some(id)
+        };
+        (live(a)? != live(b)?).then_some(false)
+    })
+}
 impl BranchObservations<VirMemoryAccess, BranchAtom, AbstractPointer> for Observations<'_> {
     fn null(&self, _: VirMemoryAccess) -> AbstractPointer {
         AbstractPointer::null()
     }
     fn address_equal(&self, a: &AbstractPointer, b: &AbstractPointer) -> Option<bool> {
-        self.state.observed_address_equality(*a, *b)
+        current_address_equality(self.state, *a, *b)
     }
 
     fn address_field(&self, root: u32, field: u32) -> Result<ActualBranchValue, LogicError> {

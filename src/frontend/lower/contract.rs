@@ -497,6 +497,53 @@ fn lower_hir_specs(
         });
     }
 
+    for helper in &hir.specs().helpers {
+        use crate::predicate_logic::{
+            LogicType as T,
+            auxiliary::{CheckedDeclaration, Definition},
+        };
+        let d = &helper.definition;
+        let span = hir.entry_function().span;
+        let parameters = d
+            .parameters
+            .iter()
+            .map(|t| {
+                Ok(match t {
+                    T::U64 => T::U64,
+                    T::Usize => T::Usize,
+                    T::Bool => T::Bool,
+                    T::Resource(t) => T::Resource(memory.access(*t, span)?),
+                    T::Address(t) => T::Address(memory.access(*t, span)?),
+                })
+            })
+            .collect::<Result<Vec<_>, FrontendFailure>>()?;
+        specs.helpers.push(CheckedDeclaration {
+            definition: Definition {
+                name: d.name.clone(),
+                module: spec_sources
+                    .get(&crate::HirModuleId::new(d.module))
+                    .ok_or_else(|| invalid_hir(span))?
+                    .get(),
+                parameters,
+                premise: d.premise.clone(),
+                conclusion: d.conclusion.clone(),
+                dependencies: d.dependencies.clone(),
+                induction: d.induction,
+            },
+            proof: helper.proof.clone(),
+        });
+    }
+    for application in &hir.specs().helper_applications {
+        let mut application = application.clone();
+        use crate::predicate_logic::auxiliary::Target;
+        if let Target::Clause(id) | Target::Loop(id) = &mut application.target {
+            *id = id
+                .checked_add(clause_base)
+                .ok_or_else(|| invalid_hir(hir.entry_function().span))?;
+        }
+        specs.helper_applications.push(application);
+    }
+
     for binder in &hir.specs().binders {
         let origin = spec_source_origin(binder_module(hir, binder.owner), binder.span)
             .ok_or_else(|| invalid_hir(binder.span))?;

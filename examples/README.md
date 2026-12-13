@@ -21,8 +21,9 @@ not all faults in the model. Stages 1 and 3 originally involved Lean prototypes;
 these commands neither run Lean nor certify those historical proofs. No Lean
 installation is required. The stage 8 example demonstrates contracts and loop
 invariants. Finite and bounded inductive resource predicates have separate
-[conformance examples](../README.md#inductive-resources); independently imported
-module proofs remain unsupported.
+[conformance examples](../README.md#inductive-resources). The [two-segment call](../spec/cases/verify/auxiliary-concat-call.nera)
+and [scalar loop](../spec/cases/verify/auxiliary-loop.nera) demonstrate checked
+auxiliary lemmas. Independently imported module proofs remain unsupported.
 
 ## Build and inspect
 

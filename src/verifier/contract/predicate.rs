@@ -5,6 +5,7 @@ use crate::verifier::{PredicateBinding, PredicateDefinition, PredicateError, Pre
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::verifier) struct Interface {
     pub definition: PredicateDefinition,
+    pub helper_premise: Option<PredicateDefinition>,
     pub metadata: crate::VirPredicateInterface,
     pub projections: Vec<Option<(u64, crate::VirMemoryAccess)>>,
 }
@@ -157,6 +158,23 @@ impl Interface {
                 Some(id)
             })
             .collect()
+    }
+
+    /// A source candidate is usable only after independent VIR proof replay.
+    /// The canonical export checks the concrete carrier, initialization and
+    /// outstanding loans, and consumes exactly the selected closed instance.
+    pub fn export_call(
+        &self,
+        state: &mut ResourceState,
+        values: &[VirValueId],
+    ) -> Result<(), PredicateError> {
+        let Some(premise) = &self.helper_premise else {
+            return self.export(state, values, &[]);
+        };
+        let mut adapter = self.clone();
+        adapter.definition = premise.clone();
+        adapter.helper_premise = None;
+        adapter.export(state, values, &[])
     }
 
     pub fn export(

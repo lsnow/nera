@@ -79,6 +79,12 @@ fn dump_unit(output: &mut String, unit: &VirUnit) -> fmt::Result {
         VirUnitVersion::V59 => writeln!(output, "vir-unit-v59")?,
         VirUnitVersion::V60 => writeln!(output, "vir-unit-v60")?,
         VirUnitVersion::V61 => writeln!(output, "vir-unit-v61")?,
+        VirUnitVersion::V67 => writeln!(output, "vir-unit-v67")?,
+        VirUnitVersion::V70 => writeln!(output, "vir-unit-v70")?,
+        VirUnitVersion::V69 => writeln!(output, "vir-unit-v69")?,
+        VirUnitVersion::V68 => writeln!(output, "vir-unit-v68")?,
+        VirUnitVersion::V66 => writeln!(output, "vir-unit-v66")?,
+        VirUnitVersion::V65 => writeln!(output, "vir-unit-v65")?,
         VirUnitVersion::V64 => writeln!(output, "vir-unit-v64")?,
         VirUnitVersion::V63 => writeln!(output, "vir-unit-v63")?,
         VirUnitVersion::V62 => writeln!(output, "vir-unit-v62")?,
@@ -209,6 +215,12 @@ fn dump_specs(output: &mut String, specs: &super::VirSpecEnvironment) -> fmt::Re
                 body
             )?;
         }
+    }
+    for (id, helper) in specs.helpers.iter().enumerate() {
+        writeln!(output, "auxiliary {id} {helper:?}")?;
+    }
+    for application in &specs.helper_applications {
+        writeln!(output, "auxiliary-application {application:?}")?;
     }
     for interface in specs.predicate_interfaces() {
         writeln!(output, "predicate-interface {:?}", interface)?;

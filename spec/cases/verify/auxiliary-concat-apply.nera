@@ -1,0 +1,38 @@
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+predicate Chain(root:ptr<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>) {
+    if (root == end) { before == last; }
+    else {
+        exists next:ptr<Node>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Chain(next,end,root,last);
+    }
+}
+lemma concatenate(a:ptr<Node>,b:ptr<Node>,c:ptr<Node>,p:ptr<Node>,m:ptr<Node>,q:ptr<Node>) {
+    requires (Chain(a,b,p,m) * Chain(b,c,m,q)) && outside(Chain(a,b,p,m),c);
+    ensures Chain(a,c,p,q);
+    induction a;
+}
+fn main()->u64 {
+    let end=null<Node>();
+    let first=alloc<Node>(1); let second=alloc<Node>(1);
+    let start=&raw mut *first; let last=&raw mut *second;
+    first.value=20; first.prev=end; first.next=last;
+    second.value=22; second.prev=start; second.next=end;
+    fold Chain(last,second,start,start);
+    fold Chain(first,second,end,start);
+    fold Chain(end,end,second,last);
+    fold Chain(second,end,start,last);
+    fold Chain(first,end,end,last) using concatenate(first,second,end,end,start,last);
+    unfold Chain(first,end,end,last);
+    unfold Chain(second,end,start,last);
+    assert first.next == last;
+    assert second.prev == start;
+    let answer=first.value+second.value;
+    unfold Chain(end,end,second,last);
+    finish Chain(end,end,second,last);
+    free(first); free(second);
+    finish Chain(second,end,start,last);
+    finish Chain(first,end,end,last);
+    return answer;
+}

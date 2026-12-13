@@ -132,6 +132,7 @@ pub(super) fn transfer_empty_with_budget(
             *holder,
             InductiveInstance {
                 id,
+                opaque_origin: None,
                 definition: definition.clone(),
                 memory: memory.clone(),
                 arguments,

@@ -35,6 +35,186 @@ struct Tail {
     phase: Phase,
 }
 impl Bindings {
+    /// Exact source selection only. Several segment instances may share a root
+    /// after a split; parameters distinguish them without asserting equality.
+    pub(super) fn action_holder(
+        &self,
+        predicate: HirPredicateId,
+        parameters: &[HirLocalId],
+        root: HirLocalId,
+    ) -> Result<u32, &'static str> {
+        let mut matching = self.entries.iter().filter(|(_, e)| {
+            e.root == root
+                && e.predicate == predicate
+                && e.parameters == parameters
+                && matches!(e.phase, Phase::Closed | Phase::Open)
+        });
+        if let Some((&holder, _)) = matching.next() {
+            if matching.next().is_some() {
+                return Err("inductive action has ambiguous exact package candidates");
+            }
+            return Ok(holder);
+        }
+        // Keep tombstones and the existing changed-arguments rejection. This
+        // fallback cannot create a second package at an occupied source root.
+        Ok(self.holder(root))
+    }
+
+    pub(super) fn split(
+        &mut self,
+        predicate: HirPredicateId,
+        whole: &[HirLocalId],
+        left: &[HirLocalId],
+        right: &[HirLocalId],
+        shape: &crate::predicate_logic::auxiliary::induction::SegmentShape<HirTypeId>,
+    ) -> Result<(u32, u32, u32), &'static str> {
+        let bad = "auxiliary split requires a closed concrete nonempty prefix and an exact sealed suffix candidate";
+        if !self.closed_for_call() || !self.tails.is_empty() {
+            return Err(bad);
+        }
+        let holder = self.action_holder(predicate, whole, whole[shape.root])?;
+        let entry = self.entries.get(&holder).ok_or(bad)?;
+        if entry.predicate != predicate || entry.parameters != whole || entry.phase != Phase::Closed
+        {
+            return Err(bad);
+        }
+        let mut path = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut current = holder;
+        loop {
+            if !seen.insert(current) || seen.len() > 4096 {
+                return Err(bad);
+            }
+            let entry = self.entries.get(&current).ok_or(bad)?;
+            if entry.predicate != predicate
+                || entry.parameters.len() != whole.len()
+                || entry.phase
+                    != if current == holder {
+                        Phase::Closed
+                    } else {
+                        Phase::Hidden
+                    }
+            {
+                return Err(bad);
+            }
+            if current != holder && entry.parameters == right {
+                break;
+            }
+            let Some(Carrier::Step { tail, .. }) = entry.carrier else {
+                return Err(bad);
+            };
+            path.push(current);
+            current = tail;
+        }
+        // The generated empty boundary has a separate synthetic holder even
+        // when its root local also names the right (nonempty) segment.
+        let base_holder = self.opaque_tail(holder)?;
+        let mut base = right.to_vec();
+        base[shape.end] = base[shape.root];
+        if let Some((before, last)) = shape.predecessor {
+            base[last] = base[before];
+        }
+        for id in &path {
+            let e = self.entries.get_mut(id).unwrap();
+            e.parameters[shape.end] = left[shape.end];
+            if let Some((_, last)) = shape.predecessor {
+                e.parameters[last] = left[last];
+            }
+        }
+        let Some(Carrier::Step { tail, .. }) =
+            &mut self.entries.get_mut(path.last().unwrap()).unwrap().carrier
+        else {
+            unreachable!()
+        };
+        *tail = base_holder;
+        self.entries.insert(
+            base_holder,
+            Entry {
+                predicate,
+                root: base[shape.root],
+                parameters: base,
+                carrier: Some(Carrier::Base),
+                phase: Phase::Hidden,
+                opening_action: None,
+            },
+        );
+        self.entries.get_mut(&current).unwrap().phase = Phase::Closed;
+        Ok((holder, current, path.len() as u32))
+    }
+
+    pub(super) fn concatenate(
+        &mut self,
+        predicate: HirPredicateId,
+        left: &[HirLocalId],
+        right: &[HirLocalId],
+        whole: &[HirLocalId],
+        shape: &crate::predicate_logic::auxiliary::induction::SegmentShape<HirTypeId>,
+    ) -> Result<(u32, u32, u32), &'static str> {
+        let bad = "auxiliary concatenation requires a concrete closed left prefix and an independent closed right package";
+        if !self.closed_for_call() || !self.tails.is_empty() {
+            return Err(bad);
+        }
+        let select = |parameters: &[HirLocalId]| {
+            let mut found = self.entries.iter().filter(|(_, e)| {
+                e.predicate == predicate && e.phase == Phase::Closed && e.parameters == parameters
+            });
+            let (&id, _) = found.next()?;
+            found.next().is_none().then_some(id)
+        };
+        let left_holder = select(left).ok_or(bad)?;
+        let right_holder = select(right).ok_or(bad)?;
+        if left_holder == right_holder {
+            return Err(bad);
+        }
+        let mut path = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut current = left_holder;
+        loop {
+            if !seen.insert(current) || seen.len() > 4096 || current == right_holder {
+                return Err(bad);
+            }
+            let entry = self.entries.get(&current).ok_or(bad)?;
+            if entry.predicate != predicate
+                || entry.parameters.len() != whole.len()
+                || entry.phase
+                    != if current == left_holder {
+                        Phase::Closed
+                    } else {
+                        Phase::Hidden
+                    }
+            {
+                return Err(bad);
+            }
+            match entry.carrier {
+                Some(Carrier::Step { tail, .. }) => {
+                    path.push(current);
+                    current = tail;
+                }
+                Some(Carrier::Base) => break,
+                _ => return Err(bad),
+            }
+        }
+        if path.is_empty() {
+            return Err(
+                "auxiliary local concatenation currently requires a nonempty concrete left prefix",
+            );
+        }
+        for holder in &path {
+            let entry = self.entries.get_mut(holder).unwrap();
+            entry.parameters[shape.end] = whole[shape.end];
+            if let Some((_, last)) = shape.predecessor {
+                entry.parameters[last] = whole[last];
+            }
+        }
+        let last = self.entries.get_mut(path.last().unwrap()).unwrap();
+        let Some(Carrier::Step { tail, .. }) = &mut last.carrier else {
+            unreachable!()
+        };
+        *tail = right_holder;
+        self.entries.get_mut(&current).unwrap().phase = Phase::Finished;
+        self.entries.get_mut(&right_holder).unwrap().phase = Phase::Hidden;
+        Ok((left_holder, right_holder, path.len() as u32))
+    }
     /// Carry requests into each branch; these are not resource facts. A branch
     /// may close an incoming opening before merging or returning. Resource joins still
     /// independently reject any open responsibility at an actual merge.
@@ -124,9 +304,9 @@ impl Bindings {
             })
     }
 
-    pub(super) fn opaque(&self, root: HirLocalId) -> bool {
+    pub(super) fn opaque(&self, holder: u32) -> bool {
         self.entries
-            .get(&self.holder(root))
+            .get(&holder)
             .is_some_and(|entry| entry.carrier.is_none())
     }
 
@@ -210,8 +390,10 @@ impl Bindings {
         {
             return;
         }
-        self.entries.get_mut(&holder).unwrap().root = destination;
         for entry in self.entries.values_mut() {
+            if entry.root == source {
+                entry.root = destination;
+            }
             for parameter in &mut entry.parameters {
                 if *parameter == source {
                     *parameter = destination;
@@ -262,7 +444,7 @@ impl Bindings {
         child: &[Option<HirLocalId>],
         operation: Op,
     ) -> Result<Carrier<HirLocalId>, &'static str> {
-        let holder = self.holder(head);
+        let holder = self.action_holder(predicate, parameters, head)?;
         if let Some(entry) = self.entries.get(&holder) {
             let carrier = match entry.carrier {
                 Some(carrier) => carrier,
@@ -477,6 +659,9 @@ impl Bindings {
             return;
         }
         match request.kind {
+            Kind::Concatenate { .. } | Kind::Split { .. } => {
+                unreachable!("recorded by explicit auxiliary binding")
+            }
             Kind::Fold { carrier, .. } => {
                 if let Carrier::Step { tail, .. } = carrier {
                     self.set_phase(tail, Phase::Hidden);
