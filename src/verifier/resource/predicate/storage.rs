@@ -337,162 +337,172 @@ impl ResourceState {
         if roots.len() != projections.len() {
             return Err(PredicateError::InvalidBinding);
         }
-        let mut next = self.clone();
-        let mut bindings = Vec::new();
-        let mut stored = Vec::new();
-        let mut fresh = next
-            .values
-            .keys()
-            .map(|v| v.get())
-            .chain(next.loans.values().flat_map(|loan| {
-                loan.authorities()
-                    .iter()
-                    .filter_map(|authority| match authority {
-                        crate::verifier::resource::AbstractLoanAuthority::Value(value) => {
-                            Some(value.get())
-                        }
-                        crate::verifier::resource::AbstractLoanAuthority::Stored { .. } => None,
-                    })
-            }))
-            .max()
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or(PredicateError::Budget)?;
-        let mut locations = BTreeSet::new();
-        for (root, projection) in roots.iter().zip(projections) {
-            let Some((offset, access)) = projection else {
-                bindings.push(*root);
-                continue;
-            };
-            let Some(AbstractValue::Pointer(pointer)) = next.value(root.pointer).copied() else {
-                return Err(PredicateError::InvalidBinding);
-            };
-            let Some(AbstractValue::Permission(permission)) = next.value(root.permission).copied()
-            else {
-                return Err(PredicateError::MissingAuthority);
-            };
-            let AbstractProvenance::Known(storage) = pointer.provenance() else {
-                return Err(PredicateError::InvalidBinding);
-            };
-            let offset = pointer
-                .offset_bytes()
-                .exact_value()
-                .and_then(|base| base.checked_add(*offset))
-                .ok_or(PredicateError::InvalidBinding)?;
-            let bytes = ByteRange::from_start_and_length(offset, 8)
-                .map_err(|_| PredicateError::InvalidBinding)?;
-            if permission.availability() != PermissionAvailability::Available
-                || permission.access() != AccessPermission::Write
-                || permission.provenance() != pointer.provenance()
-                || !matches!(permission.range(),AbstractByteRange::Exact(range) if range.contains(bytes))
-            {
-                return Err(PredicateError::MissingAuthority);
-            }
-            let key = ResourcePayloadKey::new(offset, *access);
-            if !locations.insert((storage, key)) {
-                return Err(PredicateError::AliasedAuthority);
-            }
-            let allocation = next
-                .allocation(storage)
-                .ok_or(PredicateError::MissingAuthority)?;
-            if allocation.liveness() != LivenessState::Live {
-                return Err(PredicateError::MissingAuthority);
-            }
-            let MovePathState::Available(payload) = allocation.resource_payload(key) else {
-                return Err(PredicateError::MissingAuthority);
-            };
-            let payload = *payload;
-            let binding = PredicateBinding {
-                pointer: VirValueId::new(fresh),
-                permission: VirValueId::new(fresh.checked_add(1).ok_or(PredicateError::Budget)?),
-            };
-            fresh = fresh.checked_add(2).ok_or(PredicateError::Budget)?;
-            if import.is_none()
-                && !next.take_predicate_carrier(storage, key, payload, binding.permission)?
-            {
-                return Err(PredicateError::MissingHolder);
-            }
-            // Import starts from an ordinary ABI payload, whereas export's
-            // sealed carrier was moved by take_predicate_carrier above. In
-            // both cases the actual loan authority must follow the scratch
-            // permission; predicate metadata alone cannot authorize access.
-            if import.is_some()
-                && let PermissionAuthority::Loan(id) = payload.permission().authority()
-                && !next.loans.get_mut(&id).is_some_and(|loan| {
-                    loan.activity() == LoanActivity::Active
-                        && loan.move_authority_from_storage(storage, key, binding.permission)
-                })
-            {
-                return Err(PredicateError::MissingAuthority);
-            }
-            next.values
-                .insert(binding.pointer, AbstractValue::Pointer(payload.pointer()));
-            next.values.insert(
-                binding.permission,
-                AbstractValue::Permission(payload.permission()),
-            );
-            next.allocation_mut(storage)
-                .unwrap()
-                .set_resource_payload(key, MovePathState::Moved)
-                .map_err(|_| PredicateError::InvalidBinding)?;
-            if import.is_some_and(|(_, entry)| entry) {
-                let AbstractProvenance::Known(id) = payload.pointer().provenance() else {
+        self.try_update(|next| {
+            let mut bindings = Vec::new();
+            let mut stored = Vec::new();
+            let mut fresh = next
+                .values
+                .keys()
+                .map(|v| v.get())
+                .chain(next.loans.values().flat_map(|loan| {
+                    loan.authorities()
+                        .iter()
+                        .filter_map(|authority| match authority {
+                            crate::verifier::resource::AbstractLoanAuthority::Value(value) => {
+                                Some(value.get())
+                            }
+                            crate::verifier::resource::AbstractLoanAuthority::Stored { .. } => None,
+                        })
+                }))
+                .max()
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or(PredicateError::Budget)?;
+            let mut locations = BTreeSet::new();
+            for (root, projection) in roots.iter().zip(projections) {
+                let Some((offset, access)) = projection else {
+                    bindings.push(*root);
+                    continue;
+                };
+                let Some(AbstractValue::Pointer(pointer)) = next.value(root.pointer).copied()
+                else {
                     return Err(PredicateError::InvalidBinding);
                 };
+                let Some(AbstractValue::Permission(permission)) =
+                    next.value(root.permission).copied()
+                else {
+                    return Err(PredicateError::MissingAuthority);
+                };
+                let AbstractProvenance::Known(storage) = pointer.provenance() else {
+                    return Err(PredicateError::InvalidBinding);
+                };
+                let offset = pointer
+                    .offset_bytes()
+                    .exact_value()
+                    .and_then(|base| base.checked_add(*offset))
+                    .ok_or(PredicateError::InvalidBinding)?;
+                let bytes = ByteRange::from_start_and_length(offset, 8)
+                    .map_err(|_| PredicateError::InvalidBinding)?;
+                if permission.availability() != PermissionAvailability::Available
+                    || permission.access() != AccessPermission::Write
+                    || permission.provenance() != pointer.provenance()
+                    || !matches!(
+                        permission.range(),
+                        AbstractByteRange::Exact(range) if range.contains(bytes)
+                    )
+                {
+                    return Err(PredicateError::MissingAuthority);
+                }
+                let key = ResourcePayloadKey::new(offset, *access);
+                if !locations.insert((storage, key)) {
+                    return Err(PredicateError::AliasedAuthority);
+                }
                 let allocation = next
-                    .allocation_mut(id)
+                    .allocation(storage)
                     .ok_or(PredicateError::MissingAuthority)?;
-                let whole = ByteRange::new(0, allocation.size_bytes())
+                if allocation.liveness() != LivenessState::Live {
+                    return Err(PredicateError::MissingAuthority);
+                }
+                let MovePathState::Available(payload) = allocation.resource_payload(key) else {
+                    return Err(PredicateError::MissingAuthority);
+                };
+                let payload = *payload;
+                let binding = PredicateBinding {
+                    pointer: VirValueId::new(fresh),
+                    permission: VirValueId::new(
+                        fresh.checked_add(1).ok_or(PredicateError::Budget)?,
+                    ),
+                };
+                fresh = fresh.checked_add(2).ok_or(PredicateError::Budget)?;
+                if import.is_none()
+                    && !next.take_predicate_carrier(storage, key, payload, binding.permission)?
+                {
+                    return Err(PredicateError::MissingHolder);
+                }
+                // Import starts from an ordinary ABI payload, whereas export's
+                // sealed carrier was moved by take_predicate_carrier above. In
+                // both cases the actual loan authority must follow the scratch
+                // permission; predicate metadata alone cannot authorize access.
+                if import.is_some()
+                    && let PermissionAuthority::Loan(id) = payload.permission().authority()
+                    && !next.loans.get_mut(&id).is_some_and(|loan| {
+                        loan.activity() == LoanActivity::Active
+                            && loan.move_authority_from_storage(storage, key, binding.permission)
+                    })
+                {
+                    return Err(PredicateError::MissingAuthority);
+                }
+                next.values
+                    .insert(binding.pointer, AbstractValue::Pointer(payload.pointer()));
+                next.values.insert(
+                    binding.permission,
+                    AbstractValue::Permission(payload.permission()),
+                );
+                next.allocation_mut(storage)
+                    .unwrap()
+                    .set_resource_payload(key, MovePathState::Moved)
                     .map_err(|_| PredicateError::InvalidBinding)?;
-                allocation
-                    .forget_initialization(whole)
+                if import.is_some_and(|(_, entry)| entry) {
+                    let AbstractProvenance::Known(id) = payload.pointer().provenance() else {
+                        return Err(PredicateError::InvalidBinding);
+                    };
+                    let allocation = next
+                        .allocation_mut(id)
+                        .ok_or(PredicateError::MissingAuthority)?;
+                    let whole = ByteRange::new(0, allocation.size_bytes())
+                        .map_err(|_| PredicateError::InvalidBinding)?;
+                    allocation
+                        .forget_initialization(whole)
+                        .map_err(|_| PredicateError::InvalidBinding)?;
+                }
+                stored.push((storage, key, binding));
+                bindings.push(binding);
+            }
+            if let Some((holder, entry)) = import {
+                next.import_predicate_interface_with_arguments(
+                    definition, &bindings, holder, arguments, entry,
+                )?;
+            } else {
+                let holder = next.carried_predicate_holder(definition, &bindings)?;
+                next.check_predicate_arguments(definition, holder, arguments)?;
+                next.export_predicate_interface(definition, &bindings)?;
+            }
+            for (storage, key, binding) in stored {
+                if import.is_some()
+                    && !next.store_predicate_carrier(binding.permission, storage, key)
+                {
+                    return Err(PredicateError::MissingAuthority);
+                }
+                let Some(AbstractValue::Pointer(pointer)) = next.values.remove(&binding.pointer)
+                else {
+                    return Err(PredicateError::InvalidBinding);
+                };
+                let Some(AbstractValue::Permission(permission)) =
+                    next.values.remove(&binding.permission)
+                else {
+                    return Err(PredicateError::InvalidBinding);
+                };
+                // Do not leave a loan pointing at an SSA value that is about to
+                // disappear. The adapter restores the original storage location
+                // even when export has removed the sealed predicate instance.
+                if let PermissionAuthority::Loan(id) = permission.authority()
+                    && !next.loans.get_mut(&id).is_some_and(|loan| {
+                        loan.activity() == LoanActivity::Active
+                            && loan.move_authority_to_storage(binding.permission, storage, key)
+                    })
+                {
+                    return Err(PredicateError::MissingAuthority);
+                }
+                next.allocation_mut(storage)
+                    .unwrap()
+                    .set_resource_payload(
+                        key,
+                        MovePathState::available(TypedResourcePayload::new(pointer, permission)),
+                    )
                     .map_err(|_| PredicateError::InvalidBinding)?;
             }
-            stored.push((storage, key, binding));
-            bindings.push(binding);
-        }
-        if let Some((holder, entry)) = import {
-            next.import_predicate_interface_with_arguments(
-                definition, &bindings, holder, arguments, entry,
-            )?;
-        } else {
-            let holder = next.carried_predicate_holder(definition, &bindings)?;
-            next.check_predicate_arguments(definition, holder, arguments)?;
-            next.export_predicate_interface(definition, &bindings)?;
-        }
-        for (storage, key, binding) in stored {
-            if import.is_some() && !next.store_predicate_carrier(binding.permission, storage, key) {
-                return Err(PredicateError::MissingAuthority);
-            }
-            let Some(AbstractValue::Pointer(pointer)) = next.values.remove(&binding.pointer) else {
-                return Err(PredicateError::InvalidBinding);
-            };
-            let Some(AbstractValue::Permission(permission)) =
-                next.values.remove(&binding.permission)
-            else {
-                return Err(PredicateError::InvalidBinding);
-            };
-            // Do not leave a loan pointing at an SSA value that is about to
-            // disappear. The adapter restores the original storage location
-            // even when export has removed the sealed predicate instance.
-            if let PermissionAuthority::Loan(id) = permission.authority()
-                && !next.loans.get_mut(&id).is_some_and(|loan| {
-                    loan.activity() == LoanActivity::Active
-                        && loan.move_authority_to_storage(binding.permission, storage, key)
-                })
-            {
-                return Err(PredicateError::MissingAuthority);
-            }
-            next.allocation_mut(storage)
-                .unwrap()
-                .set_resource_payload(
-                    key,
-                    MovePathState::available(TypedResourcePayload::new(pointer, permission)),
-                )
-                .map_err(|_| PredicateError::InvalidBinding)?;
-        }
-        *self = next;
-        Ok(())
+            Ok(())
+        })
     }
 }
 
@@ -516,135 +526,138 @@ impl ResourceState {
         if arguments.inputs.len() > MAX_LOGIC_PARAMETERS || !arguments.values.is_empty() {
             return Err(PredicateError::InvalidBinding);
         }
-        let mut next = self.clone();
-        let mut bound = inputs.to_vec();
-        let mut scratch = BTreeMap::new();
-        let mut fresh = next
-            .values
-            .keys()
-            .chain(entry.values.keys())
-            .chain(next.word_origins.keys())
-            .chain(next.bool_origins.keys())
-            .chain(next.word_expressions.keys())
-            .map(|id| id.get())
-            .chain(next.loans.values().flat_map(|loan| {
-                loan.authorities().iter().filter_map(|authority| {
-                    if let crate::verifier::resource::AbstractLoanAuthority::Value(id) = authority {
-                        Some(id.get())
-                    } else {
-                        None
+        self.try_update(|next| {
+            let mut bound = inputs.to_vec();
+            let mut scratch = BTreeMap::new();
+            let mut fresh = next
+                .values
+                .keys()
+                .chain(entry.values.keys())
+                .chain(next.word_origins.keys())
+                .chain(next.bool_origins.keys())
+                .chain(next.word_expressions.keys())
+                .map(|id| id.get())
+                .chain(next.loans.values().flat_map(|loan| {
+                    loan.authorities().iter().filter_map(|authority| {
+                        if let crate::verifier::resource::AbstractLoanAuthority::Value(id) =
+                            authority
+                        {
+                            Some(id.get())
+                        } else {
+                            None
+                        }
+                    })
+                }))
+                .max()
+                .unwrap_or(0);
+            let mut normalized = arguments.clone();
+            for (ty, input) in &mut normalized.inputs {
+                let pointer_slot = match input {
+                    WitnessInput::ResultField { base, .. }
+                    | WitnessInput::Memory {
+                        base,
+                        time: crate::predicate_logic::ObservationTime::Current,
+                        ..
+                    } => Some(*base),
+                    _ => None,
+                };
+                if let Some(slot) = pointer_slot {
+                    if scratch.contains_key(&slot) {
+                        continue;
                     }
-                })
-            }))
-            .max()
-            .unwrap_or(0);
-        let mut normalized = arguments.clone();
-        for (ty, input) in &mut normalized.inputs {
-            let pointer_slot = match input {
-                WitnessInput::ResultField { base, .. }
-                | WitnessInput::Memory {
-                    base,
-                    time: crate::predicate_logic::ObservationTime::Current,
-                    ..
-                } => Some(*base),
-                _ => None,
-            };
-            if let Some(slot) = pointer_slot {
-                if scratch.contains_key(&slot) {
+                    let original = *inputs
+                        .get(slot as usize)
+                        .ok_or(PredicateError::InvalidBinding)?;
+                    let Some(value @ AbstractValue::Pointer(_)) = entry.value(original).copied()
+                    else {
+                        return Err(PredicateError::InvalidBinding);
+                    };
+                    fresh = fresh.checked_add(1).ok_or(PredicateError::Budget)?;
+                    let id = VirValueId::new(fresh);
+                    next.values.insert(id, value);
+                    bound[slot as usize] = id;
+                    scratch.insert(slot, id);
                     continue;
                 }
-                let original = *inputs
-                    .get(slot as usize)
-                    .ok_or(PredicateError::InvalidBinding)?;
-                let Some(value @ AbstractValue::Pointer(_)) = entry.value(original).copied() else {
+                if let WitnessInput::Memory {
+                    base,
+                    offset,
+                    access,
+                    time,
+                } = *input
+                {
+                    if time == crate::predicate_logic::ObservationTime::Current {
+                        continue;
+                    }
+                    let pointer = *inputs
+                        .get(base as usize)
+                        .ok_or(PredicateError::InvalidBinding)?;
+                    let (value, word_origin, bool_origin) =
+                        entry.predicate_memory_snapshot(*ty, pointer, offset, access)?;
+                    fresh = fresh.checked_add(1).ok_or(PredicateError::Budget)?;
+                    let id = VirValueId::new(fresh);
+                    next.values.insert(id, value);
+                    if let Some(origin) = word_origin {
+                        next.set_word_origin(id, origin);
+                    }
+                    if let Some(origin) = bool_origin {
+                        next.set_bool_origin(id, origin);
+                    }
+                    let slot = u32::try_from(bound.len()).map_err(|_| PredicateError::Budget)?;
+                    bound.push(id);
+                    scratch.insert(slot, id);
+                    *input = WitnessInput::Scalar(slot);
+                    continue;
+                }
+                if matches!(
+                    input,
+                    WitnessInput::Result(_) | WitnessInput::ResultField { .. }
+                ) {
+                    continue;
+                }
+                let WitnessInput::Scalar(slot) = input else {
                     return Err(PredicateError::InvalidBinding);
                 };
-                fresh = fresh.checked_add(1).ok_or(PredicateError::Budget)?;
-                let id = VirValueId::new(fresh);
-                next.values.insert(id, value);
-                bound[slot as usize] = id;
-                scratch.insert(slot, id);
-                continue;
-            }
-            if let WitnessInput::Memory {
-                base,
-                offset,
-                access,
-                time,
-            } = *input
-            {
-                if time == crate::predicate_logic::ObservationTime::Current {
+                let original = *inputs
+                    .get(*slot as usize)
+                    .ok_or(PredicateError::InvalidBinding)?;
+                let value = *entry
+                    .value(original)
+                    .ok_or(PredicateError::InvalidBinding)?;
+                if !matches!(
+                    (ty, value),
+                    (LogicType::U64 | LogicType::Usize, AbstractValue::U64(_))
+                        | (LogicType::Bool, AbstractValue::Bool(_))
+                ) {
+                    return Err(PredicateError::InvalidBinding);
+                }
+                if scratch.contains_key(slot) {
                     continue;
                 }
-                let pointer = *inputs
-                    .get(base as usize)
-                    .ok_or(PredicateError::InvalidBinding)?;
-                let (value, word_origin, bool_origin) =
-                    entry.predicate_memory_snapshot(*ty, pointer, offset, access)?;
                 fresh = fresh.checked_add(1).ok_or(PredicateError::Budget)?;
                 let id = VirValueId::new(fresh);
                 next.values.insert(id, value);
-                if let Some(origin) = word_origin {
+                if let Some(origin) = entry.word_origin(original) {
                     next.set_word_origin(id, origin);
                 }
-                if let Some(origin) = bool_origin {
+                if let Some(origin) = entry.bool_origin(original) {
                     next.set_bool_origin(id, origin);
                 }
-                let slot = u32::try_from(bound.len()).map_err(|_| PredicateError::Budget)?;
-                bound.push(id);
-                scratch.insert(slot, id);
-                *input = WitnessInput::Scalar(slot);
-                continue;
+                bound[*slot as usize] = id;
+                scratch.insert(*slot, id);
             }
-            if matches!(
-                input,
-                WitnessInput::Result(_) | WitnessInput::ResultField { .. }
-            ) {
-                continue;
+            apply(next, &bound, &normalized)?;
+            for id in scratch.into_values() {
+                next.forget_predicate_local_alias(id);
+                for allocation in next.allocations.values_mut() {
+                    allocation.initialization_prefixes.forget_value(id);
+                }
+                next.values.remove(&id);
+                next.word_origins.remove(&id);
+                next.bool_origins.remove(&id);
+                next.word_expressions.remove(&id);
             }
-            let WitnessInput::Scalar(slot) = input else {
-                return Err(PredicateError::InvalidBinding);
-            };
-            let original = *inputs
-                .get(*slot as usize)
-                .ok_or(PredicateError::InvalidBinding)?;
-            let value = *entry
-                .value(original)
-                .ok_or(PredicateError::InvalidBinding)?;
-            if !matches!(
-                (ty, value),
-                (LogicType::U64 | LogicType::Usize, AbstractValue::U64(_))
-                    | (LogicType::Bool, AbstractValue::Bool(_))
-            ) {
-                return Err(PredicateError::InvalidBinding);
-            }
-            if scratch.contains_key(slot) {
-                continue;
-            }
-            fresh = fresh.checked_add(1).ok_or(PredicateError::Budget)?;
-            let id = VirValueId::new(fresh);
-            next.values.insert(id, value);
-            if let Some(origin) = entry.word_origin(original) {
-                next.set_word_origin(id, origin);
-            }
-            if let Some(origin) = entry.bool_origin(original) {
-                next.set_bool_origin(id, origin);
-            }
-            bound[*slot as usize] = id;
-            scratch.insert(*slot, id);
-        }
-        apply(&mut next, &bound, &normalized)?;
-        for id in scratch.into_values() {
-            next.forget_predicate_local_alias(id);
-            for allocation in next.allocations.values_mut() {
-                allocation.initialization_prefixes.forget_value(id);
-            }
-            next.values.remove(&id);
-            next.word_origins.remove(&id);
-            next.bool_origins.remove(&id);
-            next.word_expressions.remove(&id);
-        }
-        *self = next;
-        Ok(())
+            Ok(())
+        })
     }
 }

@@ -41,7 +41,10 @@ pub(super) fn validate(
     {
         return Err(E::Version);
     }
-    if summary.binding != SummaryBinding::new(SummaryBinding::unit(program), function, config) {
+    if summary.binding.function != function
+        || summary.binding.config != config
+        || &summary.binding.unit.implementation != program.as_unit()
+    {
         return Err(E::Binding);
     }
     super::inductive::validate(summary, program, function)?;

@@ -207,7 +207,7 @@ fn lower_raw_sources(
         functions: function_abis,
     };
     let mut runtime = RuntimeVirProgram {
-        semantic_profile: crate::VIR_SYSTEM_SEMANTICS_V2,
+        semantic_profile: crate::VirRuntimeSemanticProfile::CURRENT,
         entry: VirFunctionId::new(hir.entry_function_id().get()),
         functions,
         abis,
@@ -267,7 +267,7 @@ fn lower_raw_sources(
     )?;
     loop_spec::infer(&runtime, &source_map, &loop_specs, &mut specs);
     Ok(VirUnit {
-        version: VirUnitVersion::V70,
+        version: VirUnitVersion::CURRENT,
         memory: memory.into_schema(),
         borrows,
         runtime,

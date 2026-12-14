@@ -21,6 +21,10 @@ pub enum InterfaceArtifactVersion {
     V1,
 }
 
+impl InterfaceArtifactVersion {
+    pub const CURRENT: Self = InterfaceArtifactVersion::V1;
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InterfaceSourceIdentity {
     pub logical_name: String,
@@ -270,7 +274,39 @@ pub struct InterfaceArtifact {
     modules: Vec<InterfaceModule>,
 }
 
+/// Public V1 shape only. No source bytes, budgets, proof, or authority.
+/// In particular V1 does not express the full callable contract.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PublicShapeIdentity<'a> {
+    version: InterfaceArtifactVersion,
+    language: &'a str,
+    target: &'a str,
+    runtime: &'a str,
+    instances: &'a [InterfaceInstanceIdentity],
+    modules: &'a [InterfaceModule],
+}
+
+impl fmt::Debug for PublicShapeIdentity<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PublicShapeIdentity")
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
 impl InterfaceArtifact {
+    /// Compare the closed projection without equating the implementations.
+    pub fn public_shape(&self) -> PublicShapeIdentity<'_> {
+        PublicShapeIdentity {
+            version: self.version,
+            language: &self.input.language,
+            target: &self.input.target,
+            runtime: &self.input.runtime,
+            instances: self.instances(),
+            modules: self.modules(),
+        }
+    }
+
     pub const fn version(&self) -> InterfaceArtifactVersion {
         self.version
     }
@@ -288,7 +324,8 @@ impl InterfaceArtifact {
     }
 
     pub fn matches_input(&self, input: &CompilationInput) -> bool {
-        self.input == InterfaceInputIdentity::from_input(input)
+        self.version == InterfaceArtifactVersion::CURRENT
+            && self.input == InterfaceInputIdentity::from_input(input)
     }
 
     /// Reprojects the complete interface; matching input bytes alone cannot
@@ -305,14 +342,22 @@ impl InterfaceArtifact {
         let hir = frontend
             .hir()
             .ok_or(InterfaceArtifactError::MissingTypedHir)?;
-        frontend
+        let vir = frontend
             .vir()
             .ok_or(InterfaceArtifactError::MissingValidatedVir)?;
+        let input = InterfaceInputIdentity::from_input(analysis.input());
+        if input.hir_schema != hir.version().schema_number()
+            || input.vir_schema != vir.as_unit().version.schema_number()
+        {
+            return Err(InterfaceArtifactError::Inconsistent(
+                "interface input schemas do not match the analyzed HIR/VIR",
+            ));
+        }
         let mut projector = Projector::new(hir, analysis)?;
         let modules = projector.modules()?;
         Ok(Self {
-            version: InterfaceArtifactVersion::V1,
-            input: InterfaceInputIdentity::from_input(analysis.input()),
+            version: InterfaceArtifactVersion::CURRENT,
+            input,
             instances: projector.instances.into_iter().collect(),
             modules,
         })
@@ -807,4 +852,52 @@ fn memory_role(
             _ => InterfaceMemoryRole::PlainValue,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{SourceFile, session::CompilerSession};
+
+    #[test]
+    fn checked_source_and_matching_input_cannot_excuse_a_changed_projection() {
+        let session = CompilerSession::single(
+            SourceFile::from_text("input.nera", "fn main()->u64 { return 42; }"),
+            Default::default(),
+        );
+        let analysis = session.analyze("input.nera").unwrap();
+        let checked = session.verify("input.nera").unwrap();
+        let mut artifact = analysis.interface_artifact().unwrap();
+        assert!(
+            checked
+                .checked_interface_evidence(&analysis, &artifact)
+                .is_some()
+        );
+        artifact.modules.clear();
+        assert!(artifact.matches_input(analysis.input()));
+        assert!(
+            checked
+                .checked_interface_evidence(&analysis, &artifact)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn stale_input_schemas_do_not_match_even_with_identical_sources() {
+        let session = CompilerSession::single(
+            SourceFile::from_text("input.nera", "fn main()->u64 { return 42; }"),
+            Default::default(),
+        );
+        let analysis = session.analyze("input.nera").unwrap();
+        let artifact = analysis.interface_artifact().unwrap();
+        for (hir, vir) in [
+            (12, artifact.input.vir_schema),
+            (artifact.input.hir_schema, 18),
+        ] {
+            let mut stale = artifact.clone();
+            stale.input.hir_schema = hir;
+            stale.input.vir_schema = vir;
+            assert!(!stale.matches_input(analysis.input()));
+            assert!(!stale.matches_analysis(&analysis));
+        }
+    }
 }

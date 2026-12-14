@@ -7,6 +7,7 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
     commands[0].extend([
         "verifier::contract",
         "verifier::summary",
+        "verification::scale_tests::resource::",
         "verifier::verify",
         "verifier::transfer::call",
         "verifier::resource::inductive",
@@ -19,6 +20,7 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         "auxiliary_split",
         "auxiliary_local",
         "auxiliary_split_local",
+        "node_relink",
         "contract_baseline",
         "contract_schema",
         "pure_contracts",
@@ -78,6 +80,7 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
     }
     commands[2].extend([
         "auxiliary_specs_preserve_native_results_and_real_resource_cleanup",
+        "node_relink_native_execution_is_distinct_from_resource_proof",
         "contract_baseline_runtime_and_raw_scalar_match_native",
         "entry_contract_snapshots_are_checked_and_erased_by_native",
         "pure_source_contracts_share_interpreter_and_native_execution",
@@ -134,6 +137,7 @@ mod tests {
     #[test]
     fn union_has_unique_targets_and_does_not_invoke_full_gate() {
         let commands = super::test_commands();
+        assert!(commands[0].contains(&"verification::scale_tests::resource::"));
         let targets: Vec<_> = commands[1]
             .windows(2)
             .filter(|pair| pair[0] == "--test")

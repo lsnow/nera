@@ -183,9 +183,8 @@ impl Interface {
         values: &[VirValueId],
         inputs: &[VirValueId],
     ) -> Result<(), PredicateError> {
-        // Atomic even when a later resource or pointer comparison fails.
-        let mut next = state.clone();
-        next.predicate_storage_interface_with_arguments(
+        // Storage projection stages all field and loan changes together.
+        state.predicate_storage_interface_with_arguments(
             &self.definition,
             &self.bindings(values, inputs)?,
             &self.projections,
@@ -198,9 +197,7 @@ impl Interface {
                 },
                 if self.metadata.ensures { values } else { &[] },
             )?,
-        )?;
-        *state = next;
-        Ok(())
+        )
     }
     pub fn export_post(
         &self,
@@ -253,14 +250,13 @@ impl Interface {
                 ))
             })
             .collect::<Result<Vec<_>, PredicateError>>()?;
-        let mut next = state.clone();
-        next.export_predicate_parameters_with_arguments(
-            &self.definition,
-            &parameters,
-            &self.arguments(inputs, results)?,
-        )?;
-        *state = next;
-        Ok(())
+        state.try_update(|next| {
+            next.export_predicate_parameters_with_arguments(
+                &self.definition,
+                &parameters,
+                &self.arguments(inputs, results)?,
+            )
+        })
     }
 
     pub fn import_post(
@@ -317,19 +313,19 @@ impl InstantiatedContract {
         state: &mut ResourceState,
         parameters: &[VirValueId],
     ) -> Result<(), (crate::VirPredicateId, PredicateError)> {
-        let mut next = state.clone();
-        for interface in self.predicates.iter().filter(|i| !i.metadata.ensures) {
-            interface
-                .import(&mut next, parameters, true, &[])
-                .map_err(|error| (interface.definition.id(), error))?;
-        }
-        if let Some(interface) = &self.inductive {
-            interface
-                .install_entry(&mut next, parameters)
-                .map_err(|error| (interface.predicate(), error))?;
-        }
-        *state = next;
-        Ok(())
+        state.try_update(|next| {
+            for interface in self.predicates.iter().filter(|i| !i.metadata.ensures) {
+                interface
+                    .import(next, parameters, true, &[])
+                    .map_err(|error| (interface.definition.id(), error))?;
+            }
+            if let Some(interface) = &self.inductive {
+                interface
+                    .install_entry(next, parameters)
+                    .map_err(|error| (interface.predicate(), error))?;
+            }
+            Ok(())
+        })
     }
     /// Summary inputs describe the existing owner ABI. The call adapter separately
     /// checks and consumes each closed predicate before it can use this view.

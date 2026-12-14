@@ -100,8 +100,15 @@ pub struct PredicateResourceShape {
     pub initialized: Vec<ByteRange>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PredicateError {
+    InductiveDefinition(crate::predicate_logic::inductive::DefinitionError),
+    InductiveBranch(crate::predicate_logic::inductive::evaluation::BranchError),
+    InductiveArguments,
+    NoMatchingCarrier,
+    UnequalAddresses,
+    CallNotClosed,
+    PreconditionsNotEstablished,
     InvalidDefinition,
     Budget,
     PrivateRepresentation,
@@ -120,6 +127,9 @@ pub enum PredicateError {
     UnsupportedStorage,
     InvalidEvidence,
 }
+
+mod failure;
+pub use failure::PredicateFailureClass;
 
 impl fmt::Display for PredicateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1468,8 +1478,7 @@ pub fn transfer_predicate(
             if !instance.borrowed_by.is_empty() {
                 return Err(PredicateError::Borrowed);
             }
-            let instance = output.predicates.finite.remove(source).unwrap();
-            output.predicates.insert_finite(*destination, instance)?;
+            output.predicates.relocate(*source, *destination)?;
         }
         PredicateEffect::Finish { holder } => {
             if module != definition.module {

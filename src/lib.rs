@@ -21,7 +21,9 @@ pub mod session;
 pub mod source;
 pub mod verification;
 pub mod verifier;
+mod versions;
 pub mod vir;
+pub use versions::CompilerVersions;
 
 pub use borrow_interface::{
     BorrowAccess, BorrowGuardAtom, BorrowProjection, BorrowResultAlternative, BorrowResultRelation,
@@ -74,7 +76,7 @@ pub use module_interface::{
     InterfaceInputIdentity, InterfaceInstanceIdentity, InterfaceLayout, InterfaceMemoryRole,
     InterfaceModule, InterfaceModuleIdentity, InterfaceNominalKind, InterfaceParameterEffect,
     InterfacePrecondition, InterfaceSourceIdentity, InterfaceTransferMode, InterfaceType,
-    InterfaceTypeDeclaration, InterfaceVariant,
+    InterfaceTypeDeclaration, InterfaceVariant, PublicShapeIdentity,
 };
 pub use source::SourceFile;
 pub use verifier::{
@@ -89,7 +91,7 @@ pub use verifier::{
     InstructionSequenceTransfer, InstructionTransfer, LivenessState, LoanActivity,
     LoanPrecisionLoss, MemoryFootprint, MovePathState, ObjectState, ObjectStateKey,
     ObligationStatus, OwnershipState, PathCondition, PathFact, PermissionAuthority,
-    PermissionAvailability, ProgramVerification, ResourceCase, ResourceJoinError,
+    PermissionAvailability, ProgramVerification, ResourceCase, ResourceFailure, ResourceJoinError,
     ResourceObligation, ResourceObligationKind, ResourcePayloadKey, ResourceState,
     ResourceStateDefinitionError, SpecFailure, SpecProof, SymbolicRangeBound, TransferError,
     TrustReportEntry, TypedResourcePayload, U64Interval, U64IntervalError,

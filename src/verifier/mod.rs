@@ -45,11 +45,12 @@ pub use resource::{
     MemoryFootprint, MovePathState, ObjectState, ObjectStateKey, OwnershipState, PathCondition,
     PathFact, PermissionAuthority, PermissionAvailability, PredicateBinding, PredicateCallBinding,
     PredicateCallFrame, PredicateDefinition, PredicateEffect, PredicateError, PredicateEvidence,
-    PredicateHolder, PredicateInstance, PredicateResourceShape, PredicateScalarCallBinding,
-    PredicateScalarConstraint, ResourceCase, ResourceJoinError, ResourcePayloadKey, ResourceState,
-    ResourceStateDefinitionError, SymbolicRangeBound, TypedResourcePayload, U64Interval,
-    U64IntervalError, VERIFIER_ACTIVE_VARIANT_MAX_ALTERNATIVES, VERIFIER_BYTE_SET_MAX_RANGES,
-    VERIFIER_MAX_ACTIVE_LOANS_PER_CASE, VERIFIER_MAX_ALIASES_PER_LOAN, VERIFIER_MAX_REBORROW_DEPTH,
+    PredicateFailureClass, PredicateHolder, PredicateInstance, PredicateResourceShape,
+    PredicateScalarCallBinding, PredicateScalarConstraint, ResourceCase, ResourceJoinError,
+    ResourcePayloadKey, ResourceState, ResourceStateDefinitionError, SymbolicRangeBound,
+    TypedResourcePayload, U64Interval, U64IntervalError, VERIFIER_ACTIVE_VARIANT_MAX_ALTERNATIVES,
+    VERIFIER_BYTE_SET_MAX_RANGES, VERIFIER_MAX_ACTIVE_LOANS_PER_CASE,
+    VERIFIER_MAX_ALIASES_PER_LOAN, VERIFIER_MAX_REBORROW_DEPTH,
     VERIFIER_MAX_REGION_CONSTRAINTS_PER_FUNCTION, VERIFIER_OBJECT_OFFSET_MAX_CANDIDATES,
     VERIFIER_OBJECT_STATE_MAX_ENTRIES, VERIFIER_RESOURCE_PAYLOAD_MAX_ENTRIES,
     check_predicate_evidence, enter_predicate_call, enter_predicate_call_with_scalars,
@@ -57,10 +58,10 @@ pub use resource::{
 };
 pub use spec::{SpecFailure, SpecProof, TrustReportEntry};
 pub use transfer::{
-    InstructionSequenceTransfer, InstructionTransfer, ObligationStatus, ResourceObligation,
-    ResourceObligationKind, TransferError, VIR_V0_MAX_ALLOCATION_BYTES, VIR_V0_WORD_BYTES,
-    transfer_instruction, transfer_instruction_sequence, transfer_instruction_sequence_with_memory,
-    transfer_instruction_with_memory,
+    InstructionSequenceTransfer, InstructionTransfer, ObligationStatus, ResourceFailure,
+    ResourceObligation, ResourceObligationKind, TransferError, VIR_V0_MAX_ALLOCATION_BYTES,
+    VIR_V0_WORD_BYTES, transfer_instruction, transfer_instruction_sequence,
+    transfer_instruction_sequence_with_memory, transfer_instruction_with_memory,
 };
 pub use verify::{
     FunctionPostconditionCheck, FunctionVerification, ProgramVerification, VerificationError,

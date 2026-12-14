@@ -146,6 +146,12 @@ pub enum HirVersion {
 impl HirVersion {
     /// The only supported in-memory schema. Older tags are not compatibility modes.
     pub const CURRENT: Self = Self::V64;
+
+    /// Manifest numbering starts at 1. Tags are contiguous and append-only;
+    /// keep their historical zero-based Rust discriminants unchanged.
+    pub const fn schema_number(self) -> u32 {
+        self as u32 + 1
+    }
 }
 
 /// Deterministic module path within one compilation unit.
@@ -2629,6 +2635,23 @@ mod version_tests {
             HirVersion::V18,
             HirVersion::V19,
             HirVersion::V20,
+            HirVersion::V21,
+            HirVersion::V22,
+            HirVersion::V23,
+            HirVersion::V24,
+            HirVersion::V25,
+            HirVersion::V26,
+            HirVersion::V27,
+            HirVersion::V28,
+            HirVersion::V29,
+            HirVersion::V30,
+            HirVersion::V31,
+            HirVersion::V32,
+            HirVersion::V33,
+            HirVersion::V34,
+            HirVersion::V35,
+            HirVersion::V36,
+            HirVersion::V37,
             HirVersion::V38,
             HirVersion::V39,
             HirVersion::V40,
@@ -2649,7 +2672,14 @@ mod version_tests {
             HirVersion::V55,
             HirVersion::V56,
             HirVersion::V57,
+            HirVersion::V58,
+            HirVersion::V59,
+            HirVersion::V60,
+            HirVersion::V61,
+            HirVersion::V62,
+            HirVersion::V63,
         ] {
+            assert_eq!(format!("{old:?}"), format!("V{}", old.schema_number()));
             program.version = old;
             let error = program.validate_tables().expect_err("old schema rejected");
             assert_eq!(error.table, "version");

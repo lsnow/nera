@@ -36,8 +36,16 @@ fn projection_uses_semantic_module_declaration_and_instance_identities() {
     let (analysis, artifact) = artifact(&[("app", APP), ("values", VALUES), ("borrow", BORROW)]);
     assert_eq!(artifact.version(), InterfaceArtifactVersion::V1);
     assert_eq!(artifact.input().capability_profile, "system-v1");
-    assert_eq!(artifact.input().hir_schema, 12);
-    assert_eq!(artifact.input().vir_schema, 18);
+    let versions = nera::CompilerVersions::CURRENT;
+    let profile = analysis.input().effective().profile();
+    let hir = analysis.frontend().hir().unwrap().version();
+    let vir = analysis.frontend().vir().unwrap().as_unit().version;
+    assert_eq!(artifact.version(), versions.interface);
+    assert_eq!((hir, vir), (versions.hir, versions.vir));
+    assert_eq!(artifact.input().hir_schema, hir.schema_number());
+    assert_eq!(artifact.input().vir_schema, vir.schema_number());
+    assert_eq!(artifact.input().hir_schema, profile.hir_schema());
+    assert_eq!(artifact.input().vir_schema, profile.vir_schema());
     assert_eq!(artifact.input().sources.len(), 3);
     assert!(artifact.matches_input(analysis.input()));
     assert!(artifact.matches_analysis(&analysis));
@@ -191,6 +199,7 @@ fn exact_input_binding_and_semantic_interface_mutations_are_distinct() {
     let app_three = APP.replace("1 + 1", "3").replace("[u64; 2]", "[u64; 3]");
     let (_, different_instance) =
         artifact(&[("app", &app_three), ("values", VALUES), ("borrow", BORROW)]);
+    assert_ne!(original.public_shape(), different_instance.public_shape());
     assert_ne!(original.instances(), different_instance.instances());
     assert_ne!(original.modules(), different_instance.modules());
 
@@ -202,6 +211,7 @@ fn exact_input_binding_and_semantic_interface_mutations_are_distinct() {
         ("values", &renamed_values),
         ("borrow", BORROW),
     ]);
+    assert_ne!(original.public_shape(), different_field.public_shape());
     assert_ne!(original.modules(), different_field.modules());
     assert!(original.matches_analysis(&original_analysis));
 }
@@ -228,6 +238,119 @@ fn analysis_budget_is_part_of_identity_but_not_semantic_projection() {
 }
 
 #[test]
+fn equal_public_shape_cannot_bind_evidence_to_a_changed_dependency() {
+    let app = "module app; use lib::value; pub fn main()->u64{return value();}";
+    let lib = "module lib; fn inner()->u64{return 42;} pub fn value()->u64{return inner();}";
+    let build = |text: &str| {
+        let compiler = session(&[("app", app), ("lib", text)], Default::default());
+        let a = compiler.analyze("app").unwrap();
+        let i = a.interface_artifact().unwrap();
+        (a, i, compiler.verify("app").unwrap())
+    };
+    let (a, old, p) = build(lib);
+    let (b, current, q) = build(&lib.replace("42", "43"));
+    assert_eq!(old.public_shape(), current.public_shape());
+    assert_ne!(a.implementation_identity(), b.implementation_identity());
+    assert_ne!(
+        p.checked_interface_evidence(&a, &old).unwrap(),
+        q.checked_interface_evidence(&b, &current).unwrap()
+    );
+    assert!(q.checked_interface_evidence(&b, &old).is_none());
+    assert!(p.checked_interface_evidence(&b, &current).is_none());
+}
+
+#[test]
+fn explicit_contracts_bind_local_evidence_but_remain_outside_v1() {
+    use nera::verifier::summary::SummaryValidationError;
+    let app = include_str!("../spec/cases/modules/arena/app.nera");
+    let forward = include_str!("../spec/cases/modules/arena/forward.nera");
+    let library = include_str!("../spec/cases/modules/arena/arena.nera");
+    let build = |lib: &str| {
+        let compiler = session(
+            &[("app", app), ("arena", lib), ("forward", forward)],
+            Default::default(),
+        );
+        let analysis = compiler.analyze("app").unwrap();
+        assert_eq!(
+            analysis.interface_artifact(),
+            Err(InterfaceArtifactError::Inconsistent(
+                "explicit interface contracts are not part of artifact v1"
+            ))
+        );
+        let preview = compiler.verify("app").unwrap();
+        assert!(
+            preview.is_checked(),
+            "{}",
+            render_text(&preview, Default::default())
+        );
+        (analysis, preview)
+    };
+    let (old, checked) = build(library);
+    let evidence = checked.checked_evidence_identity(&old).unwrap();
+    let (repeat, replay) = build(library);
+    // Formatting may fill a diagnostic cache, never a semantic identity.
+    let (_, first) = checked
+        .verification()
+        .unwrap()
+        .functions()
+        .first_key_value()
+        .unwrap();
+    let _ = first.summary().stable_dump();
+    assert_eq!(Some(evidence), replay.checked_evidence_identity(&repeat));
+    for change in [
+        library.replace("backing[i]=0;", "backing[i]=1;"),
+        library.replace("used", "seen"),
+        library.replace(
+            "ensures result.cursor==0usize;",
+            "ensures result.cursor<=0usize;",
+        ),
+    ] {
+        assert_ne!(change, library);
+        let (new, rechecked) = build(&change);
+        assert_ne!(old.implementation_identity(), new.implementation_identity());
+        assert!(checked.checked_evidence_identity(&new).is_none());
+        assert_ne!(evidence, rechecked.checked_evidence_identity(&new).unwrap());
+        let resolved = new.frontend().vir().unwrap().resolve().unwrap();
+        for (&id, function) in checked.verification().unwrap().functions() {
+            assert_eq!(
+                function
+                    .summary()
+                    .validate_structure(&resolved, id, checked.config()),
+                Err(SummaryValidationError::Binding)
+            );
+        }
+    }
+}
+
+#[test]
+fn proof_context_is_stricter_than_implementation_or_raw_unit_equality() {
+    let source = "module app; pub fn main()->u64{return 42;} // A";
+    let build = |text: &str, request| {
+        let compiler = session(&[("app", text)], request);
+        let analysis = compiler.analyze("app").unwrap();
+        let artifact = analysis.interface_artifact().unwrap();
+        (analysis, artifact, compiler.verify("app").unwrap())
+    };
+    let (a, artifact, p) = build(source, SessionRequest::default());
+    let evidence = p.checked_interface_evidence(&a, &artifact).unwrap();
+    let mut request = SessionRequest::default();
+    request.analysis.max_block_visits += 1;
+    let (b, other, q) = build(source, request);
+    assert_eq!(artifact.public_shape(), other.public_shape());
+    assert_eq!(a.implementation_identity(), b.implementation_identity());
+    assert_ne!(evidence, q.checked_interface_evidence(&b, &other).unwrap());
+    assert!(p.checked_interface_evidence(&b, &other).is_none());
+    let (c, changed, _) = build(&source.replace("// A", "// B"), Default::default());
+    let unit = c.frontend().vir().unwrap().as_unit();
+    assert!(p.matches_unit(unit, p.config()));
+    assert_ne!(a.implementation_identity(), c.implementation_identity());
+    assert!(p.checked_interface_evidence(&c, &changed).is_none());
+    let raw = nera::verification::verify_unit(unit.clone(), p.config());
+    assert!(raw.is_checked());
+    assert!(raw.checked_interface_evidence(&a, &artifact).is_none());
+}
+
+#[test]
 fn artifact_creation_is_not_a_memory_checked_conclusion() {
     let bad = "module app; pub fn main()->u64{let p=alloc<u64>(1);free(p);return *p;}";
     let compiler = session(&[("app", bad)], Default::default());
@@ -245,9 +368,17 @@ fn artifact_creation_is_not_a_memory_checked_conclusion() {
         render_text(&preview, Default::default())
     );
 
+    assert!(analysis.implementation_identity().is_some());
+    assert!(
+        preview
+            .checked_interface_evidence(&analysis, &artifact)
+            .is_none()
+    );
+
     let invalid = session(&[("app", "module app; fn main( {")], Default::default())
         .analyze("app")
         .unwrap();
+    assert!(invalid.implementation_identity().is_none());
     assert_eq!(
         invalid.interface_artifact(),
         Err(InterfaceArtifactError::FrontendNotAccepted)

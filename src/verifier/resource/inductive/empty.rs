@@ -217,8 +217,10 @@ pub(super) fn transfer_empty_with_budget(
             if output.predicates.contains(destination) {
                 return Err(resource(PredicateError::HolderOccupied));
             }
-            let instance = output.predicates.inductive.remove(&holder).unwrap();
-            output.predicates.inductive.insert(*destination, instance);
+            output
+                .predicates
+                .relocate(holder, *destination)
+                .map_err(resource)?;
         }
         EmptyEffect::Finish { .. } => {
             if old.folded {

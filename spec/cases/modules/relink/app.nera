@@ -1,0 +1,15 @@
+module app;
+use forward::make_item;
+use forward::make_pair;
+use forward::attach;
+use forward::detach;
+use forward::drop_item;
+use forward::drop_pair;
+
+fn main()->u64 {
+    let pair=make_pair(); let item=make_item(20);
+    let chain=attach(pair,item);
+    let parts=detach(chain);
+    let value=drop_item(parts.detached);
+    return value+drop_pair(parts.rest);
+}

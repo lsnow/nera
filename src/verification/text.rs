@@ -7,9 +7,12 @@ use crate::{
     BorrowProjection, BorrowResultRelation, BorrowSliceBound, ByteSpan, ObligationStatus,
     VerifierFinding, VirFunctionId, VirLocation, VirOriginKind, VirSourceSpan,
 };
-use condition::condition;
 use source::{SourceLines, visible};
 use std::fmt::Write;
+
+fn condition(obligation: crate::ResourceObligation) -> String {
+    obligation.describe(condition::condition(obligation.kind()))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextReportMode {
@@ -265,7 +268,7 @@ impl Renderer<'_> {
             for obligation in obligations {
                 if self.explain || !obligation.status().is_proven() {
                     let (layer, reason) = match obligation.evidence {
-                        ObligationEvidence::Cfg(c) => ("CFG", condition(c.obligation().kind())),
+                        ObligationEvidence::Cfg(c) => ("CFG", condition(c.obligation())),
                         ObligationEvidence::Postcondition(check) => (
                             "postcondition",
                             self.preview
@@ -322,7 +325,7 @@ impl Renderer<'_> {
                             self.obligation(
                                 "discarded-candidate-attempt/not-additional",
                                 record.obligation().status(),
-                                &condition(record.obligation().kind()),
+                                &condition(record.obligation()),
                                 record.finding(),
                             );
                         }
@@ -342,7 +345,7 @@ impl Renderer<'_> {
                     self.obligation(
                         "historical/not-additional",
                         record.obligation().status(),
-                        &condition(record.obligation().kind()),
+                        &condition(record.obligation()),
                         record.finding(),
                     );
                     writeln!(self.out, "  evidence: {record:?}").unwrap();

@@ -232,12 +232,15 @@ impl CompilerSession {
                 })
                 .unwrap_or_default();
         }
+        // Resolution checked the manifest against this binary. Check each
+        // actual producer against that same profile, including partial outputs.
+        let profile = input.effective().profile();
         if frontend.vir().is_some_and(|unit| {
             unit.as_unit().runtime.semantic_profile != self.config.runtime()
-                || unit.as_unit().version != crate::VirUnitVersion::V70
+                || unit.as_unit().version.schema_number() != profile.vir_schema()
         }) || frontend.hir().is_some_and(|hir| {
             hir.data_layout() != crate::HirTargetDataLayout::x86_64()
-                || hir.version() != crate::HirVersion::CURRENT
+                || hir.version().schema_number() != profile.hir_schema()
         }) {
             return Err(SessionError::ProducerConfigurationMismatch);
         }

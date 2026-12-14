@@ -17,8 +17,17 @@ fn current_profile_is_closed_and_matches_the_compiler_schemas() {
     assert_eq!(profile.profile(), "system-v1");
     assert_eq!(profile.language(), "0.3-draft");
     assert_eq!(profile.runtime(), "system-v2");
-    assert_eq!(profile.hir_schema(), 12);
-    assert_eq!(profile.vir_schema(), 18);
+    let versions = nera::CompilerVersions::CURRENT;
+    assert_eq!(profile.hir_schema(), versions.hir.schema_number());
+    assert_eq!(profile.vir_schema(), versions.vir.schema_number());
+    assert_eq!(
+        format!("V{}", profile.hir_schema()),
+        format!("{:?}", versions.hir)
+    );
+    assert_eq!(
+        format!("V{}", profile.vir_schema()),
+        format!("{:?}", versions.vir)
+    );
     assert_eq!(profile.verifier(), "automatic-memory-v1");
     assert_eq!(profile.interpreter(), "system-v2-interpreter-v1");
     assert_eq!(profile.target(), "x86_64-unknown-linux-gnu");
@@ -99,6 +108,32 @@ fn malformed_unknown_and_incompatible_profiles_fail_closed() {
 }
 
 #[test]
+fn schema_drift_on_either_axis_is_not_a_compatibility_mode() {
+    let current = current_capability_profile().unwrap();
+    let hir = current.hir_schema();
+    let vir = current.vir_schema();
+    for (h, v) in [
+        (12, 18),
+        (hir - 1, vir),
+        (hir, vir - 1),
+        (hir + 1, vir),
+        (hir, vir + 1),
+        (vir, hir),
+    ] {
+        let text = MANIFEST
+            .replace(&format!("hir-schema|{hir}"), &format!("hir-schema|{h}"))
+            .replace(&format!("vir-schema|{vir}"), &format!("vir-schema|{v}"));
+        let parsed = CapabilityProfile::parse(&text).unwrap();
+        let error = parsed.check_implementation().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("unsupported HIR/VIR schema {h}/{v}"))
+        );
+    }
+}
+
+#[test]
 fn registered_borrow_capability_matches_real_consumers() {
     let source = SourceFile::from_text("capability.nera", BORROW_PROGRAM);
     let frontend = nera::analyze(&source);
@@ -110,6 +145,33 @@ fn registered_borrow_capability_matches_real_consumers() {
     );
     let preview = verify_source(&source, Default::default());
     assert!(preview.is_checked());
+    let current = nera::CompilerVersions::CURRENT;
+    let unit = frontend.vir().unwrap();
+    let versions = preview.versions();
+    assert_eq!(frontend.hir().unwrap().version(), current.hir);
+    assert_eq!(unit.as_unit().version, current.vir);
+    assert_eq!(versions.unit, Some(current.vir));
+    assert_eq!(versions.runtime, Some(current.runtime));
+    assert_eq!(
+        nera::VirRuntimeSemanticProfile::canonical_for(current.vir),
+        versions.runtime
+    );
+    assert!(
+        unit.stable_dump()
+            .starts_with(&format!("vir-unit-v{}\n", current.vir.schema_number()))
+    );
+    assert!(
+        unit.runtime()
+            .stable_dump()
+            .starts_with(&format!("runtime-vir-v{}\n", current.runtime_dump))
+    );
+    assert_eq!(
+        versions.summary_profile,
+        format!("nera-resource-summary-v{}", versions.summary_schema)
+    );
+    assert_eq!(versions.summary_schema, current.summary_schema);
+    assert_eq!(versions.relation_kernel, current.relation_kernel);
+    assert_eq!(versions.relation_theory, current.relation_theory);
     assert!(
         nera::verification::render_text(&preview, nera::verification::TextReportMode::Summary)
             .contains("effective capability profile: system-v1")

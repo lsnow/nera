@@ -150,16 +150,16 @@ impl PreviewObligation<'_> {
 
 impl VerificationPreview {
     pub fn versions(&self) -> PreviewVersions {
-        use crate::verifier::{relation, summary};
+        let current = crate::CompilerVersions::CURRENT;
         PreviewVersions {
             report: PREVIEW_REPORT_VERSION,
             compiler: env!("CARGO_PKG_VERSION"),
             unit: self.unit.as_ref().map(|u| u.as_unit().version),
             runtime: self.unit.as_ref().map(|u| u.runtime().semantic_profile),
-            summary_schema: summary::SUMMARY_SCHEMA_VERSION,
-            summary_profile: summary::SUMMARY_VERIFIER_PROFILE,
-            relation_kernel: relation::RELATION_KERNEL_VERSION,
-            relation_theory: relation::audit::RELATION_THEORY,
+            summary_schema: current.summary_schema,
+            summary_profile: current.summary_profile,
+            relation_kernel: current.relation_kernel,
+            relation_theory: current.relation_theory,
             external_solver: false,
         }
     }

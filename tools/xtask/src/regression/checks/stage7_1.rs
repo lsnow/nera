@@ -135,7 +135,7 @@ pub(in crate::regression) fn check_phase7_aggregate_transfer_regression(
     let abi = fs::read_to_string(root.join("src/vir/aggregate_abi.rs"))?;
     let lowering = super::read_rust_module(root, "src/frontend/lower")?;
     let contract = fs::read_to_string(root.join("src/frontend/lower/contract.rs"))?;
-    let transfer = fs::read_to_string(root.join("src/verifier/transfer/call.rs"))?;
+    let transfer = super::read_rust_module(root, "src/verifier/transfer/call")?;
     if !abi.contains("return Ok(VirAbiValue::IndirectAggregate { access });")
         || !abi.contains("VirInterfaceTransfer::Move")
     {

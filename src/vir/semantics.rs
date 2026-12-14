@@ -9,6 +9,16 @@ pub enum VirSemanticProfileId {
     SystemV2,
 }
 
+impl VirSemanticProfileId {
+    /// Capability-manifest identity, not the version of the erased dump.
+    pub const fn manifest_name(self) -> &'static str {
+        match self {
+            Self::SystemV1 => "system-v1",
+            Self::SystemV2 => "system-v2",
+        }
+    }
+}
+
 /// Arithmetic behavior for one unsigned word operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VirArithmeticSemantics {
@@ -94,6 +104,9 @@ pub const VIR_SYSTEM_SEMANTICS_V1: VirRuntimeSemanticProfile = VirRuntimeSemanti
 };
 
 impl VirRuntimeSemanticProfile {
+    pub const CURRENT: Self = Self::canonical_for(VirUnitVersion::CURRENT)
+        .expect("the current VIR unit must define runtime semantics");
+
     #[must_use]
     pub const fn canonical_for(version: VirUnitVersion) -> Option<Self> {
         match version {

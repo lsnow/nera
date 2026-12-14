@@ -39,8 +39,26 @@ mod spec_arithmetic;
 #[path = "support/spec_exists.rs"]
 mod spec_exists;
 
+#[path = "support/node_relink.rs"]
+mod node_relink;
 #[path = "support/opaque_arena.rs"]
 mod opaque_arena;
+
+#[test]
+fn node_relink_native_execution_is_distinct_from_resource_proof() {
+    let output = analyze(&SourceFile::from_text(
+        "node-relink.nera",
+        node_relink::LOCAL,
+    ));
+    let local = output.vir().unwrap();
+    assert_interpreter_matches_native("node-relink", local);
+    assert_program_resource_ledger(local, 3, None);
+
+    // The three-module target is admitted but not statically proved. Do not
+    // weaken the verified-only allocation ledger to admit this probe.
+    let modules = node_relink::modules(node_relink::NODES);
+    assert_interpreter_matches_native("node-relink-modules", &modules);
+}
 
 #[test]
 fn opaque_arena_modules_preserve_native_results_and_real_cleanup() {

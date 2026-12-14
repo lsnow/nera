@@ -312,6 +312,13 @@ fn a_missing_tail_is_an_unproven_action_and_cannot_create_head_authority() {
     *tail = 99;
     assert_local_admitted(&unit);
     let obligations = apply_unit(&unit, loc, &mut state).unwrap();
+    assert_eq!(obligations[0].obligation.failure(), None);
+    assert_eq!(
+        obligations[1].obligation.failure(),
+        Some(crate::ResourceFailure::Predicate(
+            PredicateError::MissingHolder
+        ))
+    );
     assert_eq!(obligations[0].obligation.status(), ObligationStatus::Proven);
     assert_eq!(
         obligations[1].obligation.status(),
@@ -648,19 +655,16 @@ fn located_opened_refold_consumes_ghost_values_without_ssa_and_expires_old_sourc
     assert_local_admitted(&unit);
     let before = state.clone();
     let action = &unit.specs.predicate_actions()[5];
-    assert!(
-        super::inductive::transfer(&unit, action, &unit.specs.predicates()[0], 0, &state)
-            .unwrap()
-            .is_none()
-    );
+    assert!(matches!(
+        super::inductive::transfer(&unit, action, &unit.specs.predicates()[0], 0, &state),
+        Err(ActionFailure::Rejected(_))
+    ));
     assert_eq!(state, before);
     // Referring to the actual current unfold is accepted.
     request_mut(&mut unit.specs.predicate_actions_mut()[5]).opened[0].action = 4;
     let action = &unit.specs.predicate_actions()[5];
     assert!(
-        super::inductive::transfer(&unit, action, &unit.specs.predicates()[0], 0, &state)
-            .unwrap()
-            .is_some()
+        super::inductive::transfer(&unit, action, &unit.specs.predicates()[0], 0, &state).is_ok()
     );
 }
 
@@ -701,14 +705,16 @@ fn independent_vir_and_located_transfer_reject_forged_opened_metadata() {
             "mutation {mutation}"
         );
         assert!(
-            super::inductive::transfer(
-                &unit,
-                &unit.specs.predicate_actions()[3],
-                &unit.specs.predicates()[0],
-                0,
-                &state
-            )
-            .is_err(),
+            matches!(
+                super::inductive::transfer(
+                    &unit,
+                    &unit.specs.predicate_actions()[3],
+                    &unit.specs.predicates()[0],
+                    0,
+                    &state
+                ),
+                Err(ActionFailure::Invalid)
+            ),
             "mutation {mutation}"
         );
     }
@@ -727,7 +733,6 @@ fn opened_refold_rechecks_current_fields_instead_of_treating_snapshot_as_proof()
         0,
         &closed,
     )
-    .unwrap()
     .unwrap();
     let Action::Inductive(request) = &unit.specs.predicate_actions()[3].kind else {
         panic!()
@@ -757,23 +762,20 @@ fn opened_refold_rechecks_current_fields_instead_of_treating_snapshot_as_proof()
             AbstractValue::U64(U64Interval::exact(6)),
         );
     let before = opened.clone();
-    assert!(
+    assert!(matches!(
         super::inductive::transfer(
             &unit,
             &unit.specs.predicate_actions()[3],
             &unit.specs.predicates()[0],
             0,
             &opened
-        )
-        .unwrap()
-        .is_none()
-    );
+        ),
+        Err(ActionFailure::Rejected(_))
+    ));
     assert_eq!(opened, before);
     let mut fresh = unit.specs.predicate_actions()[3].clone();
     request_mut(&mut fresh).opened.clear();
     assert!(
-        super::inductive::transfer(&unit, &fresh, &unit.specs.predicates()[0], 0, &opened)
-            .unwrap()
-            .is_some()
+        super::inductive::transfer(&unit, &fresh, &unit.specs.predicates()[0], 0, &opened).is_ok()
     );
 }

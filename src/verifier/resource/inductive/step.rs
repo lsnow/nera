@@ -373,9 +373,17 @@ pub(super) fn transfer_step_with_budget(
             }
             super::carrier::check_rebinding(input, *source, parent, *head, budget)
                 .map_err(resource)?;
-            let mut moved = output.predicates.inductive.remove(source).unwrap();
-            moved.construction.carrier_mut().unwrap().binding = Some(*head);
-            output.predicates.inductive.insert(*destination, moved);
+            output
+                .predicates
+                .relocate(*source, *destination)
+                .map_err(resource)?;
+            let carrier = output
+                .predicates
+                .inductive
+                .get_mut(destination)
+                .and_then(|moved| moved.construction.carrier_mut())
+                .ok_or(resource(PredicateError::InvalidBinding))?;
+            carrier.binding = Some(*head);
         }
         StepEffect::Finish {
             holder,

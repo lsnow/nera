@@ -49,6 +49,10 @@ fn complete_audit_links_calls_worlds_body_findings_and_existing_memory_traces() 
         );
         let mut calls = 0;
         for f in &audit.functions {
+            let summary = &f.summary;
+            let expected = format!("nera-summary-v{}\n{summary:#?}\n", summary.version);
+            assert_eq!(summary.stable_dump(), expected);
+            assert_eq!(f.metrics.summary_bytes, expected.len());
             assert!(cache.accepts_memory_trace(
                 f.function,
                 &f.provenance,
@@ -112,6 +116,34 @@ fn complete_audit_links_calls_worlds_body_findings_and_existing_memory_traces() 
         assert!(calls > 0);
         interpret(resolved.runtime()).unwrap();
     }
+}
+
+#[test]
+fn cold_and_warm_replay_never_trust_proposed_lengths_or_previous_success() {
+    let input = unit(SOURCE);
+    let resolved = input.resolve().unwrap();
+    let audit = SummaryAudit::from_report(&verify_program(&resolved, Default::default()).unwrap());
+    let cache = RelationReplayCache::new(&resolved, Default::default()).unwrap();
+    assert!(audit.functions.len() > 1);
+    let mut wrong = audit.clone();
+    wrong.functions[0].metrics.summary_bytes += 1;
+    assert!(!cache.accepts_summary_audit(&wrong));
+    assert!(cache.accepts_summary_audit(&audit));
+    assert!(!cache.accepts_summary_audit(&wrong));
+    for change in 0..7 {
+        let mut bad = audit.clone();
+        match change {
+            0 => bad.functions.last_mut().unwrap().metrics.summary_bytes += 1,
+            1 => bad.functions.reverse(),
+            2 => bad.functions.push(bad.functions[0].clone()),
+            3 => bad.memory_checked = !bad.memory_checked,
+            4 => bad.version += 1,
+            5 => bad.functions[0].summary.call_uses.clear(),
+            _ => bad.functions[0].metrics.cfg_visits += 1,
+        }
+        assert!(!cache.accepts_summary_audit(&bad), "change {change}");
+    }
+    assert!(cache.accepts_summary_audit(&audit));
 }
 
 #[test]

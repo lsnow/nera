@@ -4,6 +4,14 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Made resource transitions atomic and added specific failure reasons for
+  predicate actions, calls, and aggregate payload checks.
+- Corrected the capability manifest to match HIR V64 and VIR V70. Separated
+  public interface shape, implementation identity, and local verification
+  evidence. No new proof import mechanism or runtime ABI change.
+- Reduced repeated summary audit formatting while retaining exact evidence
+  checks. Added local and multi-module node relinking regression cases.
+
 - Added checked module-private `lemma` declarations, bounded candidate matching,
   and proof replay for segment concatenation and witnessed splitting.
 - Added two-segment preconditions for unchanged-owner calls, call audit witnesses,

@@ -242,6 +242,19 @@ pub enum VirUnitVersion {
     V70,
 }
 
+impl VirUnitVersion {
+    /// Only this unit schema is admitted, even for identical runtime semantics.
+    pub const CURRENT: Self = Self::V70;
+
+    /// Persisted tags start at 1. Keep the zero-based enum append-only.
+    pub const fn schema_number(self) -> u32 {
+        self as u32 + 1
+    }
+}
+
+/// Erased dump format, independent of the unit schema and runtime semantics.
+pub const RUNTIME_DUMP_VERSION: u32 = 27;
+
 /// Stable identifier of a function within one VIR unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VirFunctionId(u32);
@@ -363,7 +376,7 @@ impl VirUnit {
     ) -> Self {
         let abis = VirAbiEnvironment::identity(&functions);
         let mut runtime = RuntimeVirProgram {
-            semantic_profile: VIR_SYSTEM_SEMANTICS_V2,
+            semantic_profile: VirRuntimeSemanticProfile::CURRENT,
             entry,
             functions,
             abis,
@@ -372,7 +385,7 @@ impl VirUnit {
         assign_loan_effect_origins(&mut runtime, &source_map);
         let specs = VirSpecEnvironment::implicit(&runtime);
         Self {
-            version: VirUnitVersion::V70,
+            version: VirUnitVersion::CURRENT,
             memory,
             borrows: VirBorrowEnvironment::empty(),
             runtime,

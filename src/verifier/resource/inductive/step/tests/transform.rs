@@ -339,6 +339,96 @@ fn transformations_share_one_budget_and_do_not_publish_partial_rebuilds() {
 }
 
 #[test]
+fn final_audit_budget_failure_rolls_back_both_roots_and_all_fresh_ids() {
+    let (f, d, mut state, suffix, _) =
+        nested_with(setup_fixture(super::decomposition::profile()), false);
+    let h = helper(&d, InductionRule::Split);
+    let args = arguments(&f, &suffix);
+    let request = TransformRequest {
+        definition: &d,
+        memory: &f.memory,
+        module: 0,
+        helper: &h,
+        arguments: &args,
+        effect: split(&state, child(&state, 0)),
+    };
+    let before = state.clone();
+    let mut full = LogicBudget::default();
+    let expected = transfer_transform(&state, &request, &mut full).unwrap();
+    // Leave one unit less than this exact successful derivation requires.
+    // Both roots have been staged when the last audit runs out of work.
+    let mut short = LogicBudget::default();
+    short.charge(full.remaining() + 1).unwrap();
+    let prior = short.remaining();
+    let failure = state
+        .try_replace(|s| transfer_transform(s, &request, &mut short))
+        .unwrap_err();
+    assert_eq!(PredicateError::from(failure), PredicateError::Budget);
+    assert!(short.remaining() < prior);
+    assert_eq!(state, before);
+    state
+        .try_replace(|s| transfer_transform(s, &request, &mut LogicBudget::default()))
+        .unwrap();
+    assert_eq!(state, expected);
+    let stale = state.try_replace(|s| transfer_transform(s, &request, &mut LogicBudget::default()));
+    assert!(stale.is_err());
+    assert_eq!(state, expected);
+}
+
+#[test]
+fn replacing_a_path_preserves_unrelated_holders_and_retires_only_the_cut_prefix() {
+    let (f, d, state, suffix, _) =
+        nested_with(setup_fixture(super::decomposition::profile()), false);
+    let args = arguments(&f, &suffix);
+    let mut empty = f.parameters.clone();
+    empty[0] = empty[1];
+    empty[2] = empty[3];
+    let frame = PredicateHolder(91);
+    let state = transfer_empty(
+        &state,
+        &f.memory,
+        &d,
+        0,
+        &EmptyEffect::Fold {
+            holder: frame,
+            parameters: empty,
+            witnesses: vec![],
+        },
+    )
+    .unwrap();
+    let old_root = token(&state, 0);
+    let cut = child(&state, 0);
+    let h = helper(&d, InductionRule::Split);
+    let separated = apply(&state, &f, &d, &h, &args, split(&state, cut)).unwrap();
+    assert_eq!(
+        separated.predicates.inductive[&frame],
+        state.predicates.inductive[&frame]
+    );
+    for (id, record) in &state.predicates.sealed_inductive {
+        if *id != cut {
+            assert_eq!(separated.predicates.sealed_inductive.get(id), Some(record));
+        }
+    }
+    assert!(
+        separated
+            .predicates
+            .inductive
+            .values()
+            .chain(separated.predicates.sealed_inductive.values())
+            .all(|r| r.id != old_root && r.id != cut)
+    );
+    let mut occupied = split(&state, cut);
+    let TransformEffect::Split { right, .. } = &mut occupied else {
+        unreachable!()
+    };
+    *right = frame;
+    assert_eq!(
+        apply(&state, &f, &d, &h, &args, occupied),
+        error(PredicateError::HolderOccupied)
+    );
+}
+
+#[test]
 fn an_open_parents_exposed_tail_cannot_be_replaced_by_a_transform() {
     let (f, d, s, suffix, _) = nested_with(setup_fixture(super::decomposition::profile()), false);
     let opened = run(

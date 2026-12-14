@@ -7,6 +7,8 @@ use super::instance::{Argument, Construction, snapshot_value};
 use super::*;
 use crate::predicate_logic::auxiliary::{self, CheckedDeclaration, Claim, Definitions, Proof};
 use auxiliary::induction::{InductionRule, Segment, SegmentShape, segment_shape};
+mod rewrite;
+use rewrite::PackageRewrite;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PackageSelection {
@@ -134,7 +136,12 @@ pub fn transfer_transform(
         definition: d,
         body: crate::PredicateBody::Inductive(Box::new(d.body.clone())),
     };
-    if !auxiliary::replay(std::slice::from_ref(h), &schema) {
+    let replayed = {
+        #[cfg(test)]
+        let _cost = crate::verification::scale_tests::resource::Span::proof();
+        auxiliary::replay(std::slice::from_ref(h), &schema)
+    };
+    if !replayed {
         return Err(invalid());
     }
     let (Proof::Induction(proof), Claim::Spatial(premise), Claim::Spatial(conclusion)) =
@@ -184,14 +191,12 @@ pub fn transfer_transform(
             if path.whole.arguments != whole_args || path.suffix.arguments != right_args {
                 return Err(invalid());
             }
-            let mut output = prepare(input, &[whole], &[left, right], budget)?;
-            remove_path(&mut output, &path);
+            let mut rewrite = PackageRewrite::prepare([whole], [left, right], &path, budget)?;
             let mut suffix = path.suffix.clone();
-            suffix.id = fresh(&mut output)?;
+            suffix.id = rewrite.fresh()?;
             let right_id = suffix.id;
-            output.predicates.inductive.insert(right, suffix);
             let mut base = path.suffix.clone();
-            base.id = fresh(&mut output)?;
+            base.id = rewrite.fresh()?;
             base.arguments[shape.end] = base.arguments[shape.root].clone();
             if let Some((before, last)) = shape.predecessor {
                 base.arguments[last] = base.arguments[before].clone();
@@ -200,15 +205,11 @@ pub fn transfer_transform(
             base.opaque_origin = None;
             base.witnesses.clear();
             let end = base.id;
-            let prefix = rebuild(&mut output, &path.prefix, base, &left_args, &shape, budget)?;
+            let prefix = rewrite.rebuild(base, &left_args, &shape, budget)?;
             if prefix.arguments != left_args {
                 return Err(invalid());
             }
-            let left_id = prefix.id;
-            output.predicates.inductive.insert(left, prefix);
-            audit(&output, left, left_id, end, request.module, budget)?;
-            audit(&output, right, right_id, right_id, request.module, budget)?;
-            Ok(output)
+            rewrite.finish([(prefix, end), (suffix, right_id)], request.module, budget)
         }
         TransformEffect::Concatenate {
             left,
@@ -230,19 +231,15 @@ pub fn transfer_transform(
                 return Err(invalid());
             }
             outside(input, &path.prefix, &whole_args[shape.end], budget)?;
-            let mut output = prepare(input, &[left, right], &[destination], budget)?;
-            remove_path(&mut output, &path);
+            let mut rewrite = PackageRewrite::prepare([left, right], [destination], &path, budget)?;
             let mut tail = suffix.whole.clone();
-            tail.id = fresh(&mut output)?;
+            tail.id = rewrite.fresh()?;
             let cut = tail.id;
-            let whole = rebuild(&mut output, &path.prefix, tail, &whole_args, &shape, budget)?;
+            let whole = rewrite.rebuild(tail, &whole_args, &shape, budget)?;
             if whole.arguments != whole_args {
                 return Err(invalid());
             }
-            let id = whole.id;
-            output.predicates.inductive.insert(destination, whole);
-            audit(&output, destination, id, cut, request.module, budget)?;
-            Ok(output)
+            rewrite.finish([(whole, cut)], request.module, budget)
         }
         _ => Err(invalid()),
     }
@@ -258,117 +255,6 @@ fn check_definition(
         ));
     }
     Ok(())
-}
-
-fn prepare(
-    input: &ResourceState,
-    sources: &[PackageSelection],
-    destinations: &[PredicateHolder],
-    budget: &mut LogicBudget,
-) -> Result<ResourceState, InductiveCheckError> {
-    for (i, source) in sources.iter().enumerate() {
-        if sources[..i]
-            .iter()
-            .any(|s| s.holder == source.holder || s.instance == source.instance)
-        {
-            return Err(invalid());
-        }
-    }
-    for (i, destination) in destinations.iter().enumerate() {
-        if destinations[..i].contains(destination)
-            || (input.predicates.contains(destination)
-                && !sources.iter().any(|s| s.holder == *destination))
-        {
-            return Err(InductiveCheckError::Resource(
-                PredicateError::HolderOccupied,
-            ));
-        }
-    }
-    if input.predicates.len() - sources.len() + destinations.len() > MAX_PREDICATE_INSTANCES {
-        return Err(InductiveCheckError::Resource(PredicateError::Budget));
-    }
-    // A visible tail may still be reserved by an open parent. Replacing its
-    // identity would invalidate refold/cleanup, so it is not a free input.
-    for record in input
-        .predicates
-        .inductive
-        .values()
-        .chain(input.predicates.sealed_inductive.values())
-    {
-        charge(budget, 1)?;
-        if record.id.0 >= input.next_predicate_scope {
-            return Err(invalid());
-        }
-        if record
-            .construction
-            .step()
-            .is_some_and(|step| sources.iter().any(|s| s.instance == step.tail))
-        {
-            return Err(InductiveCheckError::Resource(
-                PredicateError::OutstandingCleanup,
-            ));
-        }
-    }
-    let mut output = input.clone();
-    for source in sources {
-        output.predicates.inductive.remove(&source.holder);
-    }
-    Ok(output)
-}
-
-fn remove_path(output: &mut ResourceState, path: &CheckedDecomposition<'_>) {
-    for record in path
-        .prefix
-        .iter()
-        .copied()
-        .chain(std::iter::once(path.suffix))
-    {
-        output.predicates.sealed_inductive.remove(&record.id);
-    }
-}
-
-fn fresh(output: &mut ResourceState) -> Result<InductiveInstanceId, InductiveCheckError> {
-    let id = InductiveInstanceId(output.next_predicate_scope);
-    output.next_predicate_scope = output
-        .next_predicate_scope
-        .checked_add(1)
-        .ok_or(InductiveCheckError::Resource(PredicateError::Budget))?;
-    if output.predicates.sealed_inductive.contains_key(&id)
-        || output.predicates.inductive.values().any(|i| i.id == id)
-    {
-        return Err(invalid());
-    }
-    Ok(id)
-}
-
-fn rebuild(
-    output: &mut ResourceState,
-    prefix: &[&InductiveInstance],
-    mut tail: InductiveInstance,
-    target: &[Argument],
-    shape: &SegmentShape<VirMemoryAccess>,
-    budget: &mut LogicBudget,
-) -> Result<InductiveInstance, InductiveCheckError> {
-    for record in prefix.iter().rev() {
-        charge(budget, 1)?;
-        let mut parent = (*record).clone();
-        parent.id = fresh(output)?;
-        parent.arguments[shape.end] = target[shape.end].clone();
-        if let Some((_, last)) = shape.predecessor {
-            parent.arguments[last] = target[last].clone();
-        }
-        parent.construction.step_mut().ok_or_else(invalid)?.tail = tail.id;
-        if output
-            .predicates
-            .sealed_inductive
-            .insert(tail.id, tail)
-            .is_some()
-        {
-            return Err(invalid());
-        }
-        tail = parent;
-    }
-    Ok(tail)
 }
 
 /// The entire left footprint is known here: each prefix head owns its complete
@@ -406,26 +292,5 @@ fn outside(
             return Err(invalid());
         }
     }
-    Ok(())
-}
-
-fn audit(
-    state: &ResourceState,
-    holder: PredicateHolder,
-    instance: InductiveInstanceId,
-    cut: InductiveInstanceId,
-    module: u32,
-    budget: &mut LogicBudget,
-) -> Result<(), InductiveCheckError> {
-    check_decomposition(
-        state,
-        DecompositionRequest {
-            holder,
-            instance,
-            cut,
-            module,
-        },
-        budget,
-    )?;
     Ok(())
 }

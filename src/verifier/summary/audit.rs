@@ -140,112 +140,10 @@ impl SummaryAudit {
     /// Projection only. An audit, even one reconstructed from a diagnostic DTO,
     /// cannot enter the private publication registry.
     pub fn from_report(report: &ProgramVerification) -> Self {
-        #[cfg(test)]
-        crate::verification::scale_tests::assert_not_rendering();
-        let functions = report
-            .functions()
-            .iter()
-            .map(|(&id, f)| {
-                let s = f.summary();
-                let cfg = f.cfg();
-                let requirements = s
-                    .faults
-                    .requirements
-                    .iter()
-                    .map(|r| {
-                        let finding = match r.kind {
-                            EvidenceKind::Cfg => cfg.obligations()[r.index].finding(),
-                            EvidenceKind::Historical => cfg.summary_pending()[r.index].finding(),
-                            EvidenceKind::Postcondition => f.postconditions()[r.index].finding(),
-                            EvidenceKind::Proof => f.proofs()[r.index].finding(),
-                        };
-                        (r.clone(), finding)
-                    })
-                    .collect();
-                let mut metrics = SummaryMetrics {
-                    cfg_visits: cfg.block_visits(),
-                    refinement_visits: cfg.refinement_block_visits(),
-                    call_observations: s.call_uses.len(),
-                    instantiations: s.call_uses.iter().map(|c| c.observation.worlds.len()).sum(),
-                    summary_evidence_weight: s
-                        .call_uses
-                        .iter()
-                        .map(|c| c.observation.weight())
-                        .sum(),
-                    relation_queries: cfg.relation_queries().len(),
-                    provenance_events: cfg.provenance_evidence().len(),
-                    summary_bytes: s.stable_dump().len(),
-                    ..Default::default()
-                };
-                if let Knowledge::Known(alternatives) = &s.normal_returns {
-                    metrics.alternatives = alternatives.len();
-                    for world in alternatives.iter().flat_map(|a| &a.worlds) {
-                        metrics.worlds += 1;
-                        metrics.resources += world.resources.len();
-                        metrics.footprint_entries += effect_weight(&world.effects);
-                    }
-                }
-                let mut issues = std::collections::BTreeSet::new();
-                if cfg
-                    .guarded_precision_losses()
-                    .values()
-                    .flatten()
-                    .any(|loss| {
-                        matches!(
-                            loss,
-                            crate::GuardedStatePrecisionLoss::CaseBudget
-                                | crate::GuardedStatePrecisionLoss::GuardAtomBudget
-                                | crate::GuardedStatePrecisionLoss::GuardProjection
-                        )
-                    })
-                {
-                    issues.insert(SummaryIssue::Guard);
-                }
-                if s.faults.requirements.iter().any(|r| !r.status.is_proven()) {
-                    issues.insert(SummaryIssue::BodyObligation);
-                }
-                if matches!(s.state, SummaryState::Unknown(_)) {
-                    issues.insert(SummaryIssue::Projection);
-                }
-                if !s.audit_complete {
-                    issues.insert(SummaryIssue::EvidenceBudget);
-                }
-                if s.recursion
-                    .as_ref()
-                    .is_some_and(|r| r.outcome != SccOutcome::Closed)
-                {
-                    issues.insert(SummaryIssue::RecursiveNotClosed);
-                }
-                for call in &s.call_uses {
-                    let issue = match call.outcome {
-                        CallSummaryOutcome::Applied | CallSummaryOutcome::Inductive => None,
-                        CallSummaryOutcome::NotClosed => Some(SummaryIssue::DependencyNotClosed),
-                        CallSummaryOutcome::Preconditions => Some(SummaryIssue::CallPrecondition),
-                        CallSummaryOutcome::FreshInstanceFailure => {
-                            Some(SummaryIssue::FreshInstance)
-                        }
-                        CallSummaryOutcome::UnsupportedMapping => {
-                            Some(match call.observation.mapping_loss {
-                                Some(MappingLoss::Guard) => SummaryIssue::Guard,
-                                Some(MappingLoss::AliasFrame) => SummaryIssue::AliasFrame,
-                                _ => SummaryIssue::AbiOrResourceMapping,
-                            })
-                        }
-                    };
-                    issues.extend(issue);
-                }
-                FunctionSummaryAudit {
-                    function: id,
-                    summary: s.clone(),
-                    requirements,
-                    returns: cfg.returns().iter().map(|r| r.finding()).collect(),
-                    queries: cfg.relation_queries().to_vec(),
-                    relations: cfg.relation_evidence().to_vec(),
-                    provenance: cfg.provenance_evidence().to_vec(),
-                    guarded_precision_losses: cfg.guarded_precision_losses().clone(),
-                    metrics,
-                    issues: issues.into_iter().collect(),
-                }
+        let functions = Self::project_functions(report)
+            .map(|mut function| {
+                function.metrics.summary_bytes = function.summary.diagnostic_bytes();
+                function
             })
             .collect();
         Self {
@@ -255,6 +153,141 @@ impl SummaryAudit {
             trust: report.trust_report().clone(),
             memory_checked: report.is_memory_checked_core0(),
         }
+    }
+
+    /// Compare the entire DTO with a fresh replay, one function at a time.
+    /// Only byte lengths are memoized, in the immutable replay's function order.
+    /// Never format a proposed summary or take any measurement on trust.
+    pub(in crate::verifier) fn matches_replay(
+        &self,
+        report: &ProgramVerification,
+        lengths: &[std::sync::OnceLock<usize>],
+    ) -> bool {
+        let Self {
+            version,
+            functions,
+            diagnostics,
+            trust,
+            memory_checked,
+        } = self;
+        *version == SUMMARY_SCHEMA_VERSION
+            && diagnostics == report.diagnostics()
+            && trust == report.trust_report()
+            && *memory_checked == report.is_memory_checked_core0()
+            && functions.len() == report.functions().len()
+            && lengths.len() == functions.len()
+            && Self::project_functions(report)
+                .zip(functions)
+                .zip(lengths)
+                .all(|((mut expected, proposed), length)| {
+                    expected.metrics.summary_bytes =
+                        *length.get_or_init(|| expected.summary.diagnostic_bytes());
+                    expected == *proposed
+                })
+    }
+
+    /// Structural projection has no formatting side effects. Keep the unmeasured
+    /// intermediate private: public audits and replay both require exact bytes.
+    fn project_functions(
+        report: &ProgramVerification,
+    ) -> impl Iterator<Item = FunctionSummaryAudit> {
+        #[cfg(test)]
+        crate::verification::scale_tests::assert_not_rendering();
+        report.functions().iter().map(|(&id, f)| {
+            let s = f.summary();
+            let cfg = f.cfg();
+            let requirements = s
+                .faults
+                .requirements
+                .iter()
+                .map(|r| {
+                    let finding = match r.kind {
+                        EvidenceKind::Cfg => cfg.obligations()[r.index].finding(),
+                        EvidenceKind::Historical => cfg.summary_pending()[r.index].finding(),
+                        EvidenceKind::Postcondition => f.postconditions()[r.index].finding(),
+                        EvidenceKind::Proof => f.proofs()[r.index].finding(),
+                    };
+                    (r.clone(), finding)
+                })
+                .collect();
+            let mut metrics = SummaryMetrics {
+                cfg_visits: cfg.block_visits(),
+                refinement_visits: cfg.refinement_block_visits(),
+                call_observations: s.call_uses.len(),
+                instantiations: s.call_uses.iter().map(|c| c.observation.worlds.len()).sum(),
+                summary_evidence_weight: s.call_uses.iter().map(|c| c.observation.weight()).sum(),
+                relation_queries: cfg.relation_queries().len(),
+                provenance_events: cfg.provenance_evidence().len(),
+                ..Default::default()
+            };
+            if let Knowledge::Known(alternatives) = &s.normal_returns {
+                metrics.alternatives = alternatives.len();
+                for world in alternatives.iter().flat_map(|a| &a.worlds) {
+                    metrics.worlds += 1;
+                    metrics.resources += world.resources.len();
+                    metrics.footprint_entries += effect_weight(&world.effects);
+                }
+            }
+            let mut issues = std::collections::BTreeSet::new();
+            if cfg
+                .guarded_precision_losses()
+                .values()
+                .flatten()
+                .any(|loss| {
+                    matches!(
+                        loss,
+                        crate::GuardedStatePrecisionLoss::CaseBudget
+                            | crate::GuardedStatePrecisionLoss::GuardAtomBudget
+                            | crate::GuardedStatePrecisionLoss::GuardProjection
+                    )
+                })
+            {
+                issues.insert(SummaryIssue::Guard);
+            }
+            if s.faults.requirements.iter().any(|r| !r.status.is_proven()) {
+                issues.insert(SummaryIssue::BodyObligation);
+            }
+            if matches!(s.state, SummaryState::Unknown(_)) {
+                issues.insert(SummaryIssue::Projection);
+            }
+            if !s.audit_complete {
+                issues.insert(SummaryIssue::EvidenceBudget);
+            }
+            if s.recursion
+                .as_ref()
+                .is_some_and(|r| r.outcome != SccOutcome::Closed)
+            {
+                issues.insert(SummaryIssue::RecursiveNotClosed);
+            }
+            for call in &s.call_uses {
+                let issue = match call.outcome {
+                    CallSummaryOutcome::Applied | CallSummaryOutcome::Inductive => None,
+                    CallSummaryOutcome::NotClosed => Some(SummaryIssue::DependencyNotClosed),
+                    CallSummaryOutcome::Preconditions => Some(SummaryIssue::CallPrecondition),
+                    CallSummaryOutcome::FreshInstanceFailure => Some(SummaryIssue::FreshInstance),
+                    CallSummaryOutcome::UnsupportedMapping => {
+                        Some(match call.observation.mapping_loss {
+                            Some(MappingLoss::Guard) => SummaryIssue::Guard,
+                            Some(MappingLoss::AliasFrame) => SummaryIssue::AliasFrame,
+                            _ => SummaryIssue::AbiOrResourceMapping,
+                        })
+                    }
+                };
+                issues.extend(issue);
+            }
+            FunctionSummaryAudit {
+                function: id,
+                summary: s.clone(),
+                requirements,
+                returns: cfg.returns().iter().map(|r| r.finding()).collect(),
+                queries: cfg.relation_queries().to_vec(),
+                relations: cfg.relation_evidence().to_vec(),
+                provenance: cfg.provenance_evidence().to_vec(),
+                guarded_precision_losses: cfg.guarded_precision_losses().clone(),
+                metrics,
+                issues: issues.into_iter().collect(),
+            }
+        })
     }
     pub fn stable_dump(&self) -> String {
         format!("nera-summary-audit-v{}\n{self:#?}\n", self.version)

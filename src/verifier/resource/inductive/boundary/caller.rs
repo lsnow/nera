@@ -30,9 +30,11 @@ pub(in crate::verifier) fn prepare_call(
         return Err(invalid());
     }
     let mut selected = None;
+    let mut has_base = false;
     let arguments = snapshot(caller, definition, parameters, budget)?;
     for (holder, instance) in &caller.predicates.inductive {
         closed::check(caller, instance, budget)?;
+        has_base |= matches!(instance.construction, Construction::Base);
         let candidate = instance
             .construction
             .carrier()
@@ -45,7 +47,13 @@ pub(in crate::verifier) fn prepare_call(
             return Err(invalid());
         }
     }
-    let holder = selected.ok_or_else(invalid)?;
+    // A base package is selected by logical arguments, not a carrier ID.
+    // Different snapshots alone do not establish unequal runtime values.
+    let holder = selected.ok_or(InductiveCheckError::Resource(if has_base {
+        PredicateError::UnprovedRepresentation
+    } else {
+        PredicateError::NoMatchingCarrier
+    }))?;
     check_argument(caller, memory, definition, holder, parameters, head, budget)?;
     let package = &caller.predicates.inductive[&holder];
     let mut hidden = Vec::new();
@@ -126,7 +134,7 @@ pub(in crate::verifier) fn prepare_concatenation(
                 return Err(invalid());
             }
         }
-        found.ok_or_else(invalid)
+        found.ok_or(InductiveCheckError::Resource(PredicateError::MissingHolder))
     };
     let left = select(&prefix.arguments)?;
     let right = select(&suffix.arguments)?;

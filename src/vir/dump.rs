@@ -7,7 +7,7 @@ use super::{
     VirIntegerPredicate, VirIntegerType, VirLoanEffect, VirLoanKind, VirMemoryAccess,
     VirMemorySchema, VirMemoryTypeKind, VirMutability, VirObjectDestinationMode,
     VirObjectSourceMode, VirOriginKind, VirPointerKind, VirSignature, VirTerminator, VirType,
-    VirUnit, VirUnitVersion, VirValue, VirValueId,
+    VirUnit, VirValue, VirValueId,
 };
 use crate::{BorrowGuardAtom, ByteSpan};
 
@@ -19,7 +19,8 @@ pub(super) fn stable_dump(unit: &VirUnit) -> String {
 
 pub(super) fn stable_runtime_dump(runtime: RuntimeVirView<'_>) -> String {
     let mut output = String::new();
-    writeln!(output, "runtime-vir-v27").expect("writing VIR to a String cannot fail");
+    writeln!(output, "runtime-vir-v{}", super::RUNTIME_DUMP_VERSION)
+        .expect("writing VIR to a String cannot fail");
     dump_memory_schema(&mut output, runtime.memory).expect("writing VIR to a String cannot fail");
     writeln!(output, "borrow-regions {{").expect("writing VIR to a String cannot fail");
     dump_borrow_environment(&mut output, runtime.borrows)
@@ -30,78 +31,7 @@ pub(super) fn stable_runtime_dump(runtime: RuntimeVirView<'_>) -> String {
 }
 
 fn dump_unit(output: &mut String, unit: &VirUnit) -> fmt::Result {
-    match unit.version {
-        VirUnitVersion::V1 => writeln!(output, "vir-unit-v1")?,
-        VirUnitVersion::V2 => writeln!(output, "vir-unit-v2")?,
-        VirUnitVersion::V3 => writeln!(output, "vir-unit-v3")?,
-        VirUnitVersion::V4 => writeln!(output, "vir-unit-v4")?,
-        VirUnitVersion::V5 => writeln!(output, "vir-unit-v5")?,
-        VirUnitVersion::V6 => writeln!(output, "vir-unit-v6")?,
-        VirUnitVersion::V7 => writeln!(output, "vir-unit-v7")?,
-        VirUnitVersion::V8 => writeln!(output, "vir-unit-v8")?,
-        VirUnitVersion::V9 => writeln!(output, "vir-unit-v9")?,
-        VirUnitVersion::V10 => writeln!(output, "vir-unit-v10")?,
-        VirUnitVersion::V11 => writeln!(output, "vir-unit-v11")?,
-        VirUnitVersion::V12 => writeln!(output, "vir-unit-v12")?,
-        VirUnitVersion::V13 => writeln!(output, "vir-unit-v13")?,
-        VirUnitVersion::V14 => writeln!(output, "vir-unit-v14")?,
-        VirUnitVersion::V15 => writeln!(output, "vir-unit-v15")?,
-        VirUnitVersion::V16 => writeln!(output, "vir-unit-v16")?,
-        VirUnitVersion::V17 => writeln!(output, "vir-unit-v17")?,
-        VirUnitVersion::V18 => writeln!(output, "vir-unit-v18")?,
-        VirUnitVersion::V19 => writeln!(output, "vir-unit-v19")?,
-        VirUnitVersion::V20 => writeln!(output, "vir-unit-v20")?,
-        VirUnitVersion::V21 => writeln!(output, "vir-unit-v21")?,
-        VirUnitVersion::V22 => writeln!(output, "vir-unit-v22")?,
-        VirUnitVersion::V23 => writeln!(output, "vir-unit-v23")?,
-        VirUnitVersion::V24 => writeln!(output, "vir-unit-v24")?,
-        VirUnitVersion::V27 => writeln!(output, "vir-unit-v27")?,
-        VirUnitVersion::V28 => writeln!(output, "vir-unit-v28")?,
-        VirUnitVersion::V29 => writeln!(output, "vir-unit-v29")?,
-        VirUnitVersion::V30 => writeln!(output, "vir-unit-v30")?,
-        VirUnitVersion::V31 => writeln!(output, "vir-unit-v31")?,
-        VirUnitVersion::V32 => writeln!(output, "vir-unit-v32")?,
-        VirUnitVersion::V33 => writeln!(output, "vir-unit-v33")?,
-        VirUnitVersion::V34 => writeln!(output, "vir-unit-v34")?,
-        VirUnitVersion::V35 => writeln!(output, "vir-unit-v35")?,
-        VirUnitVersion::V36 => writeln!(output, "vir-unit-v36")?,
-        VirUnitVersion::V37 => writeln!(output, "vir-unit-v37")?,
-        VirUnitVersion::V38 => writeln!(output, "vir-unit-v38")?,
-        VirUnitVersion::V40 => writeln!(output, "vir-unit-v40")?,
-        VirUnitVersion::V41 => writeln!(output, "vir-unit-v41")?,
-        VirUnitVersion::V42 => writeln!(output, "vir-unit-v42")?,
-        VirUnitVersion::V44 => writeln!(output, "vir-unit-v44")?,
-        VirUnitVersion::V45 => writeln!(output, "vir-unit-v45")?,
-        VirUnitVersion::V46 => writeln!(output, "vir-unit-v46")?,
-        VirUnitVersion::V48 => writeln!(output, "vir-unit-v48")?,
-        VirUnitVersion::V52 => writeln!(output, "vir-unit-v52")?,
-        VirUnitVersion::V56 => writeln!(output, "vir-unit-v56")?,
-        VirUnitVersion::V59 => writeln!(output, "vir-unit-v59")?,
-        VirUnitVersion::V60 => writeln!(output, "vir-unit-v60")?,
-        VirUnitVersion::V61 => writeln!(output, "vir-unit-v61")?,
-        VirUnitVersion::V67 => writeln!(output, "vir-unit-v67")?,
-        VirUnitVersion::V70 => writeln!(output, "vir-unit-v70")?,
-        VirUnitVersion::V69 => writeln!(output, "vir-unit-v69")?,
-        VirUnitVersion::V68 => writeln!(output, "vir-unit-v68")?,
-        VirUnitVersion::V66 => writeln!(output, "vir-unit-v66")?,
-        VirUnitVersion::V65 => writeln!(output, "vir-unit-v65")?,
-        VirUnitVersion::V64 => writeln!(output, "vir-unit-v64")?,
-        VirUnitVersion::V63 => writeln!(output, "vir-unit-v63")?,
-        VirUnitVersion::V62 => writeln!(output, "vir-unit-v62")?,
-        VirUnitVersion::V58 => writeln!(output, "vir-unit-v58")?,
-        VirUnitVersion::V57 => writeln!(output, "vir-unit-v57")?,
-        VirUnitVersion::V55 => writeln!(output, "vir-unit-v55")?,
-        VirUnitVersion::V54 => writeln!(output, "vir-unit-v54")?,
-        VirUnitVersion::V53 => writeln!(output, "vir-unit-v53")?,
-        VirUnitVersion::V51 => writeln!(output, "vir-unit-v51")?,
-        VirUnitVersion::V50 => writeln!(output, "vir-unit-v50")?,
-        VirUnitVersion::V49 => writeln!(output, "vir-unit-v49")?,
-        VirUnitVersion::V47 => writeln!(output, "vir-unit-v47")?,
-        VirUnitVersion::V43 => writeln!(output, "vir-unit-v43")?,
-        VirUnitVersion::V39 => writeln!(output, "vir-unit-v39")?,
-        VirUnitVersion::V26 => writeln!(output, "vir-unit-v26")?,
-        VirUnitVersion::V25 => writeln!(output, "vir-unit-v25")?,
-    }
+    writeln!(output, "vir-unit-v{}", unit.version.schema_number())?;
     writeln!(output, "memory {{")?;
     dump_memory_schema(output, &unit.memory)?;
     writeln!(output, "}}")?;

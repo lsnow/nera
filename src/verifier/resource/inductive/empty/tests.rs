@@ -359,6 +359,37 @@ fn finite_and_empty_instances_share_holder_space_and_budget() {
         ),
         error(PredicateError::Budget)
     );
+    // A relabel at full capacity needs no new instance. Neither partition
+    // may overwrite the other, even as part of a larger transaction.
+    let before = state.clone();
+    let destination = PredicateHolder(999);
+    let move_finite = PredicateEffect::Move {
+        source: PredicateHolder(0),
+        destination,
+    };
+    let move_empty = EmptyEffect::Move {
+        source: PredicateHolder(1),
+        destination,
+        instance: token(&state, 1),
+    };
+    let rejected = state.try_update(|candidate| {
+        let evidence = transfer_predicate(candidate, &finite, 0, &move_finite)?;
+        check_predicate_evidence(candidate, &evidence)?;
+        *candidate = evidence.output;
+        candidate
+            .try_replace(|s| run(s, &f, &d, move_empty.clone()))
+            .map_err(PredicateError::from)
+    });
+    assert_eq!(rejected, Err(PredicateError::HolderOccupied));
+    assert_eq!(state, before);
+    let relocated = run(&state, &f, &d, move_empty).unwrap();
+    assert_eq!(token(&relocated, 999), token(&state, 1));
+    assert_eq!(relocated.next_predicate_scope, state.next_predicate_scope);
+    assert_eq!(relocated.predicates.finite, state.predicates.finite);
+    assert_eq!(
+        transfer_predicate(&relocated, &finite, 0, &move_finite),
+        Err(PredicateError::HolderOccupied)
+    );
     // The finite path uses the same total before inspecting the new binding.
     assert_eq!(
         transfer_predicate(

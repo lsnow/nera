@@ -1,7 +1,7 @@
 //! Resolution of the one closed production configuration from the capability profile.
 use super::SessionError;
 use crate::{
-    CapabilityProfile, CfgAnalysisConfig, VIR_SYSTEM_SEMANTICS_V2, VirRuntimeSemanticProfile,
+    CapabilityProfile, CfgAnalysisConfig, CompilerVersions, VirRuntimeSemanticProfile,
     current_capability_profile,
 };
 
@@ -46,8 +46,9 @@ impl CompilationConfig {
         self.profile().target()
     }
     pub fn runtime(self) -> VirRuntimeSemanticProfile {
-        debug_assert_eq!(self.profile().runtime(), "system-v2");
-        VIR_SYSTEM_SEMANTICS_V2
+        let runtime = CompilerVersions::CURRENT.runtime;
+        debug_assert_eq!(self.profile().runtime(), runtime.id.manifest_name());
+        runtime
     }
     pub fn verifier(self) -> &'static str {
         self.profile().verifier()

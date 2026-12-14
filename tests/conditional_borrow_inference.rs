@@ -58,7 +58,10 @@ fn boolean_guard_infers_both_shared_sources() {
             })
     );
     let dump = output.vir().unwrap().stable_dump();
-    assert!(dump.starts_with("vir-unit-v70\n"));
+    assert_eq!(
+        output.vir().unwrap().as_unit().version,
+        nera::VirUnitVersion::CURRENT
+    );
     assert!(dump.contains("borrow-result-alt0["));
     assert!(dump.contains("param0=true"));
     assert!(dump.contains("param0=false"));

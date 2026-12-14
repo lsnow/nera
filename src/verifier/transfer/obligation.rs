@@ -4,6 +4,7 @@ use super::{
     ContractFactOrigin, ResourceState, U64Interval, VirContractId, VirLoanId, VirMemoryAccess,
     VirSpecClauseId, VirValueId,
 };
+use crate::verifier::PredicateError;
 
 /// Whether one local proof obligation is discharged by the current facts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -369,11 +370,54 @@ pub enum ResourceObligationKind {
     },
 }
 
+/// The failed check, not a counterexample or a new source of authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ResourceFailure {
+    Predicate(PredicateError),
+    PayloadLocation,
+    PayloadMoved,
+    PayloadUnknown,
+    PayloadReference,
+    PayloadLayout,
+    PayloadProvenance,
+    PayloadAllocation,
+    PayloadOwnership,
+    PayloadNestedResources,
+    PayloadAccess,
+    PayloadInitialization,
+    PayloadValidity,
+    PayloadInstallation,
+}
+
+impl ResourceFailure {
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Predicate(error) => error.class().description(),
+            Self::PayloadLocation => "aggregate storage or exact field offset unavailable",
+            Self::PayloadMoved => "aggregate field was already moved",
+            Self::PayloadUnknown => "aggregate field move state unknown",
+            Self::PayloadReference => "reference payload requirements not established",
+            Self::PayloadLayout => "owner payload layout or alignment mismatch",
+            Self::PayloadProvenance => "owner payload allocation identity unknown",
+            Self::PayloadAllocation => "owner payload allocation facts unavailable",
+            Self::PayloadOwnership => "owner payload permission or liveness not established",
+            Self::PayloadNestedResources => {
+                "cannot establish absence of nested resources in the owned allocation"
+            }
+            Self::PayloadAccess => "owner payload pointee access not established",
+            Self::PayloadInitialization => "owned allocation initialization not established",
+            Self::PayloadValidity => "owned allocation value validity not established",
+            Self::PayloadInstallation => "aggregate result payload installation failed",
+        }
+    }
+}
+
 /// One deterministic obligation record tied to its exact source construct.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ResourceObligation {
     pub(super) kind: ResourceObligationKind,
     pub(super) status: ObligationStatus,
+    failure: Option<ResourceFailure>,
     pub(super) source_span: ByteSpan,
 }
 
@@ -386,8 +430,60 @@ impl ResourceObligation {
         Self {
             kind,
             status,
+            failure: None,
             source_span,
         }
+    }
+
+    pub(in crate::verifier) fn predicate(
+        kind: ResourceObligationKind,
+        result: Result<(), PredicateError>,
+        source_span: ByteSpan,
+    ) -> Self {
+        // Only explicit negative observations justify a refutation. In
+        // particular a failed search, replay or argument snapshot does not.
+        let status = match result {
+            Ok(()) => ObligationStatus::Proven,
+            Err(PredicateError::NoMatchingCarrier | PredicateError::UnequalAddresses) => {
+                ObligationStatus::Refuted
+            }
+            Err(_) => ObligationStatus::Unknown,
+        };
+        Self {
+            kind,
+            status,
+            failure: result.err().map(ResourceFailure::Predicate),
+            source_span,
+        }
+    }
+
+    pub(in crate::verifier) fn aggregate(
+        kind: ResourceObligationKind,
+        (status, check): (ObligationStatus, ResourceFailure),
+        source_span: ByteSpan,
+    ) -> Self {
+        Self {
+            kind,
+            status,
+            failure: (!status.is_proven()).then_some(check),
+            source_span,
+        }
+    }
+
+    /// Present for failed predicate actions, interfaces and aggregate ABI payload checks.
+    pub const fn failure(&self) -> Option<ResourceFailure> {
+        self.failure
+    }
+
+    pub(crate) fn describe(self, mut subject: String) -> String {
+        if let Some(failure) = self.failure {
+            subject.push_str("; ");
+            subject.push_str(failure.description());
+            if let ResourceFailure::Predicate(error) = failure {
+                subject.push_str(&format!(" ({error:?})"));
+            }
+        }
+        subject
     }
 
     #[must_use]

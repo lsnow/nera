@@ -72,46 +72,46 @@ impl ResourceState {
         effect: VirLoanEffect,
         binding: PredicateBinding,
     ) -> Result<(), PredicateError> {
-        let mut next = self.clone();
-        let head = next
-            .predicates
-            .inductive
-            .get(&holder)
-            .and_then(|p| p.construction.carrier())
-            .ok_or(PredicateError::MissingHolder)?;
-        let owner = head.binding.ok_or(PredicateError::MissingAuthority)?;
-        if head.borrowing.is_some()
-            || owner.pointer != effect.source_pointer
-            || owner.permission != effect.source_permission
-            || next.value(owner.permission) != Some(&AbstractValue::Permission(head.permission))
-            || next.value(binding.permission)
-                != Some(&AbstractValue::Permission(loan_permission(
-                    head,
-                    effect.loan,
-                )))
-        {
-            return Err(PredicateError::MissingAuthority);
-        }
-        let consumed_owner = head
-            .permission
-            .with_availability(PermissionAvailability::Consumed);
-        let consumed_loan =
-            loan_permission(head, effect.loan).with_availability(PermissionAvailability::Consumed);
-        next.values
-            .insert(owner.permission, AbstractValue::Permission(consumed_owner));
-        next.values
-            .insert(binding.permission, AbstractValue::Permission(consumed_loan));
-        next.predicates
-            .inductive
-            .get_mut(&holder)
-            .unwrap()
-            .construction
-            .carrier_mut()
-            .unwrap()
-            .borrowing = Some(ClosedBorrow { effect, binding });
-        next.check_inductive_borrow(holder)?;
-        *self = next;
-        Ok(())
+        self.try_update(|next| {
+            let head = next
+                .predicates
+                .inductive
+                .get(&holder)
+                .and_then(|p| p.construction.carrier())
+                .ok_or(PredicateError::MissingHolder)?;
+            let owner = head.binding.ok_or(PredicateError::MissingAuthority)?;
+            if head.borrowing.is_some()
+                || owner.pointer != effect.source_pointer
+                || owner.permission != effect.source_permission
+                || next.value(owner.permission) != Some(&AbstractValue::Permission(head.permission))
+                || next.value(binding.permission)
+                    != Some(&AbstractValue::Permission(loan_permission(
+                        head,
+                        effect.loan,
+                    )))
+            {
+                return Err(PredicateError::MissingAuthority);
+            }
+            let consumed_owner = head
+                .permission
+                .with_availability(PermissionAvailability::Consumed);
+            let consumed_loan = loan_permission(head, effect.loan)
+                .with_availability(PermissionAvailability::Consumed);
+            next.values
+                .insert(owner.permission, AbstractValue::Permission(consumed_owner));
+            next.values
+                .insert(binding.permission, AbstractValue::Permission(consumed_loan));
+            next.predicates
+                .inductive
+                .get_mut(&holder)
+                .unwrap()
+                .construction
+                .carrier_mut()
+                .unwrap()
+                .borrowing = Some(ClosedBorrow { effect, binding });
+            next.check_inductive_borrow(holder)?;
+            Ok(())
+        })
     }
 
     /// Recheck exact loan authority and the whole retained package in a

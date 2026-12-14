@@ -849,6 +849,21 @@ loan conflicts, while package membership requires static verification. Runtime
 execution alone is not a resource proof. Summary schema/profile is v171; HIR is
 V64, VIR is V70, and the erased runtime dump remains v27.
 
+A resource transition publishes its new state only after all required checks
+succeed. A failed transition does not undo earlier program writes, refund proof
+budget, or remove failed obligations. A raw address never supplies ownership.
+For example, after a callee writes a raw field and returns the owner, the
+verifier may be unable to prove the absence of nested resources when that
+owner is passed inside an aggregate. The [multi-module relinking case](../spec/cases/modules/relink/app.nera)
+illustrates this limitation. It is not a verified container implementation.
+
+The compiler distinguishes the public shape of an interface from the complete
+implementation and its verification evidence. Equal public shapes do not make
+proofs interchangeable. The V1 projection does not represent explicit public
+contracts or authorize independent summary imports. Repeated audit checks can
+reuse diagnostic byte counts from the same independently verified report, but
+must still compare the evidence.
+
 ### 17.5 Auxiliary lemmas
 
 A `lemma` is a module-private specification, not a runtime function or an

@@ -114,6 +114,39 @@ fn invalid_local_resources_reach_the_target_action_obligation() {
 }
 
 #[test]
+fn action_reason_reaches_canonical_diagnostic_and_both_text_modes() {
+    use nera::verification::{TextReportMode, render_text, verify_source};
+    let text = SOURCE.replace("node.next=end;", "node.next=&raw mut *node;");
+    let preview = verify_source(
+        &nera::SourceFile::from_text("bad-link.nera", text),
+        Default::default(),
+    );
+    let cfg = preview.verification().unwrap().functions()[&VirFunctionId::new(0)].cfg();
+    let action = cfg
+        .obligations()
+        .iter()
+        .find(|r| {
+            r.obligation().kind() == ResourceObligationKind::PredicateActionValid { action: 1 }
+        })
+        .unwrap();
+    let Some(nera::ResourceFailure::Predicate(error)) = action.obligation().failure() else {
+        panic!("missing action cause")
+    };
+    assert_eq!(action.obligation().status(), ObligationStatus::Unknown);
+    let reason = format!("{} ({error:?})", error.class().description());
+    assert!(
+        preview
+            .diagnostics()
+            .unwrap()
+            .iter()
+            .any(|d| d.finding() == action.finding() && d.message().contains(&reason))
+    );
+    for mode in [TextReportMode::Summary, TextReportMode::Explain] {
+        assert!(render_text(&preview, mode).contains(&reason));
+    }
+}
+
+#[test]
 fn sealed_permissions_and_unfinished_packages_cannot_be_ignored_at_exit() {
     for text in [
         source("let end=null<Node>(); let n=42; fold Chain(end,end,n);"),

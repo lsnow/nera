@@ -37,16 +37,16 @@ mod value;
 use crate::VirPointerDomain;
 use access::{AccessPurpose, ObjectAccessFacts, PermissionAccessContext};
 pub(super) use call::{
-    AggregateEntryLoan, aggregate_abi_payload_status, install_aggregate_abi_payloads,
-    install_aggregate_parameter_payloads,
+    AggregateEntryLoan, aggregate_abi_payload_status, aggregate_payload_check,
+    install_aggregate_abi_payloads, install_aggregate_parameter_payloads,
 };
 pub(super) use call::{ContractTransferContext, reference_ssa_export_status};
 use domain::pointer_range;
 pub use error::TransferError;
 use obligation::ConditionalInstructionTransfer;
 pub use obligation::{
-    InstructionSequenceTransfer, InstructionTransfer, ObligationStatus, ResourceObligation,
-    ResourceObligationKind,
+    InstructionSequenceTransfer, InstructionTransfer, ObligationStatus, ResourceFailure,
+    ResourceObligation, ResourceObligationKind,
 };
 
 use crate::{
@@ -430,6 +430,18 @@ impl<'environment> TransferBuilder<'environment> {
     fn require(&mut self, kind: ResourceObligationKind, status: ObligationStatus) {
         self.obligations
             .push(ResourceObligation::new(kind, status, self.source_span));
+    }
+
+    fn require_predicate(
+        &mut self,
+        kind: ResourceObligationKind,
+        result: Result<(), crate::verifier::PredicateError>,
+    ) {
+        self.obligations.push(ResourceObligation::predicate(
+            kind,
+            result,
+            self.source_span,
+        ));
     }
 
     fn instance_failure(
@@ -1398,6 +1410,13 @@ pub(super) fn object_drop_payload_status(
     state: &ResourceState,
     payload: &TypedResourcePayload,
 ) -> ObligationStatus {
+    object_drop_payload_check(state, payload).0
+}
+
+fn object_drop_payload_check(
+    state: &ResourceState,
+    payload: &TypedResourcePayload,
+) -> (ObligationStatus, ResourceFailure) {
     let empty = match payload.pointer().provenance() {
         AbstractProvenance::Known(id) => state.allocation(id).map_or(
             ObligationStatus::Unknown,
@@ -1405,7 +1424,13 @@ pub(super) fn object_drop_payload_status(
         ),
         _ => ObligationStatus::Unknown,
     };
-    combine_statuses([object_drop_owner_status(state, payload), empty])
+    combine_checks([
+        (
+            object_drop_owner_status(state, payload),
+            ResourceFailure::PayloadOwnership,
+        ),
+        (empty, ResourceFailure::PayloadNestedResources),
+    ])
 }
 
 pub(super) fn object_drop_owner_status(
@@ -2624,13 +2649,7 @@ fn permission_join_status(
     left: AbstractPermission,
     right: AbstractPermission,
 ) -> Result<(ObligationStatus, AbstractByteRange), TransferError> {
-    let provenance = match (left.provenance(), right.provenance()) {
-        (AbstractProvenance::Known(left), AbstractProvenance::Known(right)) if left == right => {
-            ObligationStatus::Proven
-        }
-        (AbstractProvenance::Known(_), AbstractProvenance::Known(_)) => ObligationStatus::Refuted,
-        _ => ObligationStatus::Unknown,
-    };
+    let provenance = provenance_equal_status(left.provenance(), right.provenance());
     let access = match (left.access(), right.access()) {
         (AccessPermission::Read, AccessPermission::Read)
         | (AccessPermission::Write, AccessPermission::Write) => ObligationStatus::Proven,
@@ -2658,14 +2677,7 @@ fn permission_join_status(
     };
     let (range_status, joined) = join_permission_ranges(left.range(), right.range());
 
-    let statuses = [provenance, access, free, authority, range_status];
-    let compatibility = if statuses.contains(&ObligationStatus::Refuted) {
-        ObligationStatus::Refuted
-    } else if statuses.iter().all(|status| status.is_proven()) {
-        ObligationStatus::Proven
-    } else {
-        ObligationStatus::Unknown
-    };
+    let compatibility = combine_statuses([provenance, access, free, authority, range_status]);
     Ok((compatibility, joined))
 }
 
@@ -2709,14 +2721,22 @@ fn join_permission_ranges(
     }
 }
 
+/// Preserve Refuted > Unknown > Proven and the first contributing check.
+fn combine_checks<const N: usize>(
+    checks: [(ObligationStatus, ResourceFailure); N],
+) -> (ObligationStatus, ResourceFailure) {
+    const { assert!(N > 0) };
+    let status = combine_statuses(checks.map(|(status, _)| status));
+    checks
+        .into_iter()
+        .find(|(s, _)| *s == status)
+        .expect("combined status comes from a nonempty set of checks")
+}
+
 fn combine_statuses<const N: usize>(statuses: [ObligationStatus; N]) -> ObligationStatus {
-    if statuses.contains(&ObligationStatus::Refuted) {
-        ObligationStatus::Refuted
-    } else if statuses.iter().all(|status| status.is_proven()) {
-        ObligationStatus::Proven
-    } else {
-        ObligationStatus::Unknown
-    }
+    statuses
+        .into_iter()
+        .fold(ObligationStatus::Proven, combine_pair)
 }
 
 fn offset_alignment(base: GuaranteedAlignment, delta: U64Interval) -> GuaranteedAlignment {

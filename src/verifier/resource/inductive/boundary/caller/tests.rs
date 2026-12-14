@@ -64,6 +64,36 @@ fn empty_input() -> (
 }
 
 #[test]
+fn exhausted_call_snapshot_stays_unknown_and_leaves_the_ledger_intact() {
+    let (state, definition, parameters, head) = empty_input();
+    let before = state.clone();
+    let memory = &state.predicates.inductive.values().next().unwrap().memory;
+    let mut budget = LogicBudget::default();
+    budget.charge(budget.remaining()).unwrap();
+    let error =
+        prepare_call(&state, memory, &definition, &parameters, head, &mut budget).unwrap_err();
+    let obligation = crate::ResourceObligation::predicate(
+        crate::ResourceObligationKind::PredicateInterfaceValid {
+            predicate: definition.declaration,
+            ensures: false,
+        },
+        Err(error.into()),
+        crate::ByteSpan::new(0, 1).unwrap(),
+    );
+    assert_eq!(obligation.status(), crate::ObligationStatus::Unknown);
+    assert_eq!(
+        obligation.failure(),
+        Some(crate::ResourceFailure::Predicate(PredicateError::Budget))
+    );
+    assert!(
+        obligation
+            .describe(String::new())
+            .contains("budget exhausted")
+    );
+    assert_eq!(state, before);
+}
+
+#[test]
 fn empty_call_transfers_only_the_existing_endpoint_owner_once() {
     let (state, definition, parameters, head) = empty_input();
     let (&holder, package) = state.predicates.inductive.iter().next().unwrap();

@@ -269,7 +269,10 @@ fn current_schema_dumps_every_closed_loan_effect_and_reaches_all_consumers() {
     let unit = loan_unit();
     unit.validate().expect("canonical loan schema validates");
     let dump = unit.stable_dump();
-    assert!(dump.starts_with("vir-unit-v70\n"));
+    assert!(dump.starts_with(&format!(
+        "vir-unit-v{}\n",
+        nera::VirUnitVersion::CURRENT.schema_number()
+    )));
     assert!(dump.contains("borrow-regions {"));
     assert!(dump.contains("constraint bconstraint0 owner fn0 bregion1 <= bregion0"));
     for spelling in [

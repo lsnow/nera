@@ -117,7 +117,7 @@ impl<T> Default for PredicateLogic<T> {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LogicError {
     Budget,
     InvalidNode,

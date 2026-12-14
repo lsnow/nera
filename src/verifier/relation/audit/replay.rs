@@ -8,6 +8,8 @@ use super::QueryEvidence;
 pub struct RelationReplayCache<'a, 'unit> {
     _program: &'a crate::ResolvedVirUnit<'unit>,
     verified: crate::ProgramVerification,
+    // Only this replay can populate these slots, never the audit proposal.
+    summary_lengths: Box<[std::sync::OnceLock<usize>]>,
 }
 
 impl<'a, 'unit> RelationReplayCache<'a, 'unit> {
@@ -18,15 +20,19 @@ impl<'a, 'unit> RelationReplayCache<'a, 'unit> {
         &self,
         proposal: &crate::verifier::summary::audit::SummaryAudit,
     ) -> bool {
-        crate::verifier::summary::audit::SummaryAudit::from_report(&self.verified) == *proposal
+        proposal.matches_replay(&self.verified, &self.summary_lengths)
     }
     pub fn new(
         program: &'a crate::ResolvedVirUnit<'unit>,
         config: crate::CfgAnalysisConfig,
     ) -> Result<Self, crate::VerificationError> {
+        let verified = crate::verify_program(program, config)?;
         Ok(Self {
             _program: program,
-            verified: crate::verify_program(program, config)?,
+            summary_lengths: (0..verified.functions().len())
+                .map(|_| std::sync::OnceLock::new())
+                .collect(),
+            verified,
         })
     }
 

@@ -21,7 +21,7 @@ mod validate;
 pub(crate) use effects::EffectKind;
 pub use effects::{CallSummaryOutcome, CallSummaryUse};
 pub(crate) use effects::{EffectJournal, SummaryTransferContext};
-pub(crate) use instantiate::{CallInstantiation, instantiate};
+pub(crate) use instantiate::{CallInstantiation, Instantiation, instantiate};
 pub use recursive::{SccAnalysis, SccCandidate, SccLimits, SccOutcome};
 pub(crate) use registry::{SummaryRegistry, components};
 
@@ -42,21 +42,42 @@ pub use validate::SummaryValidationError;
 pub const SUMMARY_SCHEMA_VERSION: u32 = 171;
 pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v171";
 
-/// Exact content binding, shared by all functions in a report. Debug output is
-/// deliberately abbreviated; the diagnostic checksum is NEVER used for equality
-/// or cache lookup. Full unit equality binds body, ABI, contracts, source, profile
-/// and direct dependency bodies without a hash collision assumption.
+/// One typed implementation snapshot per report. Formatting is lazy and
+/// diagnostic only: neither a Debug string nor its checksum defines identity.
+pub(crate) struct BoundUnit {
+    implementation: crate::VirUnit,
+    checksum: std::sync::OnceLock<u64>,
+}
+impl PartialEq for BoundUnit {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(test)]
+        let _cost = crate::verification::scale_tests::resource::Span::compare();
+        self.implementation == other.implementation
+    }
+}
+impl Eq for BoundUnit {}
+
+/// Closed-unit binding, not a public interface or independent proof.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SummaryBinding {
-    unit: Arc<str>,
+    unit: Arc<BoundUnit>,
     function: VirFunctionId,
     config: CfgAnalysisConfig,
 }
 impl SummaryBinding {
-    pub(crate) fn unit(program: &ResolvedVirUnit<'_>) -> Arc<str> {
-        format!("{:?}", program.as_unit()).into()
+    pub(crate) fn unit(program: &ResolvedVirUnit<'_>) -> Arc<BoundUnit> {
+        #[cfg(test)]
+        let _cost = crate::verification::scale_tests::resource::Span::snapshot();
+        Arc::new(BoundUnit {
+            implementation: program.as_unit().clone(),
+            checksum: std::sync::OnceLock::new(),
+        })
     }
-    pub(crate) fn new(unit: Arc<str>, function: VirFunctionId, config: CfgAnalysisConfig) -> Self {
+    pub(crate) fn new(
+        unit: Arc<BoundUnit>,
+        function: VirFunctionId,
+        config: CfgAnalysisConfig,
+    ) -> Self {
         Self {
             unit,
             function,
@@ -66,12 +87,13 @@ impl SummaryBinding {
 }
 impl fmt::Debug for SummaryBinding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let checksum = self
-            .unit
-            .bytes()
-            .fold(0xcbf29ce484222325_u64, |hash, byte| {
-                (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-            });
+        let checksum = self.unit.checksum.get_or_init(|| {
+            format!("{:?}", self.unit.implementation)
+                .bytes()
+                .fold(0xcbf29ce484222325_u64, |hash, byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+                })
+        });
         f.debug_struct("SummaryBinding")
             .field("diagnostic_checksum", &checksum)
             .field("function", &self.function)
@@ -468,8 +490,33 @@ impl FunctionSummary {
     /// proof format. The binding checksum is only a display label; validation
     /// compares the private exact content, never this checksum.
     pub fn stable_dump(&self) -> String {
-        format!("nera-summary-v{}\n{self:#?}\n", self.version)
+        let mut text = String::new();
+        self.write_dump(&mut text).expect("writing to a String");
+        text
     }
+
+    fn write_dump(&self, out: &mut impl fmt::Write) -> fmt::Result {
+        #[cfg(test)]
+        let _cost = crate::verification::scale_tests::resource::Span::dump();
+        write!(out, "nera-summary-v{}\n{self:#?}\n", self.version)
+    }
+
+    /// Same UTF-8 bytes as stable_dump, without retaining the diagnostic text.
+    fn diagnostic_bytes(&self) -> usize {
+        #[derive(Default)]
+        struct Counter(usize);
+        impl fmt::Write for Counter {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                self.0 = self.0.checked_add(s.len()).ok_or(fmt::Error)?;
+                Ok(())
+            }
+        }
+        let mut bytes = Counter::default();
+        self.write_dump(&mut bytes)
+            .expect("summary length overflow");
+        bytes.0
+    }
+
     pub fn validate_structure(
         &self,
         program: &ResolvedVirUnit<'_>,

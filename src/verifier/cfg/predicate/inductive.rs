@@ -13,10 +13,8 @@ pub(super) fn transfer(
     predicate: &crate::VirPredicate,
     module: u32,
     state: &ResourceState,
-) -> Result<Option<ResourceState>, CfgAnalysisError> {
-    let invalid = || CfgAnalysisError::InvalidFinding {
-        location: action.location,
-    };
+) -> ActionResult {
+    let invalid = || ActionFailure::Invalid;
     let Action::Inductive(request) = &action.kind else {
         return Err(invalid());
     };
@@ -58,7 +56,7 @@ pub(super) fn transfer(
             })
         },
         |head| {
-            Ok::<_, CfgAnalysisError>(PredicateBinding {
+            Ok::<_, ActionFailure>(PredicateBinding {
                 pointer: head.pointer,
                 permission: head.permission,
             })
@@ -77,7 +75,8 @@ pub(super) fn transfer(
     };
     let kind = match request.kind {
         Kind::Concatenate { .. } | Kind::Split { .. } => {
-            return Ok(transform(unit, predicate, module, state, &request));
+            return transform(unit, predicate, module, state, &request)
+                .map_err(ActionFailure::Rejected);
         }
         Kind::Fold {
             carrier: c,
@@ -103,7 +102,7 @@ pub(super) fn transfer(
         module,
         body: body.as_ref().clone(),
     };
-    Ok(transfer_located_action(
+    transfer_located_action(
         state,
         &unit.memory,
         &definition,
@@ -116,7 +115,7 @@ pub(super) fn transfer(
         },
         &request.opened,
     )
-    .ok())
+    .map_err(|error| ActionFailure::Rejected(error.into()))
 }
 
 /// Located helper selection stays separate from theorem replay and ledger
@@ -127,7 +126,7 @@ fn transform(
     module: u32,
     state: &ResourceState,
     request: &crate::InductivePredicateAction<crate::VirValue, PredicateBinding>,
-) -> Option<ResourceState> {
+) -> Result<ResourceState, PredicateError> {
     use crate::verifier::resource::inductive::transform::{
         PackageSelection, TransformEffect, TransformRequest, constructor_cut, transfer_transform,
     };
@@ -138,6 +137,7 @@ fn transform(
                 holder: PredicateHolder(holder),
                 instance: i.id(),
             })
+            .ok_or(PredicateError::MissingHolder)
     };
     let mut budget = crate::predicate_logic::LogicBudget::default();
     let (helper, arguments, effect) = match &request.kind {
@@ -150,7 +150,7 @@ fn transform(
         } => {
             let left = selection(*left)?;
             let right = selection(*right)?;
-            let end = constructor_cut(state, left, *steps, &mut budget).ok()?;
+            let end = constructor_cut(state, left, *steps, &mut budget)?;
             (
                 *helper,
                 arguments,
@@ -169,7 +169,7 @@ fn transform(
             steps,
         } => {
             let whole = selection(request.holder)?;
-            let cut = constructor_cut(state, whole, *steps, &mut budget).ok()?;
+            let cut = constructor_cut(state, whole, *steps, &mut budget)?;
             (
                 *helper,
                 arguments,
@@ -181,10 +181,10 @@ fn transform(
                 },
             )
         }
-        _ => return None,
+        _ => return Err(PredicateError::InvalidEvidence),
     };
     let Some(crate::PredicateBody::Inductive(body)) = &predicate.representation else {
-        return None;
+        return Err(PredicateError::InvalidDefinition);
     };
     let definition = InductiveResourceDefinition {
         declaration: predicate.id,
@@ -197,11 +197,15 @@ fn transform(
             definition: &definition,
             memory: &unit.memory,
             module,
-            helper: unit.specs.helpers.get(helper as usize)?,
+            helper: unit
+                .specs
+                .helpers
+                .get(helper as usize)
+                .ok_or(PredicateError::InvalidEvidence)?,
             arguments,
             effect,
         },
         &mut budget,
     )
-    .ok()
+    .map_err(PredicateError::from)
 }

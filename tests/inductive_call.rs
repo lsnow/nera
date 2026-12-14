@@ -227,6 +227,10 @@ fn old_call_carrier_cannot_be_reused_by_well_typed_vir() {
             .any(|o| matches!(
                 o.obligation().kind(),
                 nera::ResourceObligationKind::PredicateInterfaceValid { ensures: false, .. }
-            ) && o.obligation().status() == nera::ObligationStatus::Refuted)
+            ) && o.obligation().status() == nera::ObligationStatus::Refuted
+                && o.obligation().failure()
+                    == Some(nera::ResourceFailure::Predicate(
+                        nera::verifier::PredicateError::NoMatchingCarrier
+                    )))
     );
 }

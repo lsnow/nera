@@ -306,6 +306,24 @@ fn malformed_reservations_or_lost_responsibility_never_release_a_package() {
 }
 
 #[test]
+fn outer_rejection_discards_a_successful_loan_seal_and_its_consumed_permissions() {
+    let (mut state, effect, binding, holder) = setup();
+    let before = state.clone();
+    let result = state.try_update(|candidate| {
+        candidate.seal_inductive_borrow(holder, effect, binding)?;
+        candidate.check_inductive_borrow(holder)?;
+        assert_ne!(*candidate, before);
+        Err(PredicateError::OutstandingCleanup)
+    });
+    assert_eq!(result, Err(PredicateError::OutstandingCleanup));
+    assert_eq!(state, before);
+    state
+        .seal_inductive_borrow(holder, effect, binding)
+        .unwrap();
+    assert!(state.check_inductive_borrow(holder).is_ok());
+}
+
+#[test]
 fn mismatched_begin_and_end_are_atomic() {
     let (mut state, effect, binding, holder) = setup();
     let wrong = VirLoanEffect {

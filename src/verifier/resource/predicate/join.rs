@@ -148,7 +148,7 @@ impl ResourceState {
             if let Err(error) = result
                 && *error != PredicateError::InvalidBinding
             {
-                return Err(error.clone());
+                return Err(*error);
             }
         }
         let mut a = left.clone();

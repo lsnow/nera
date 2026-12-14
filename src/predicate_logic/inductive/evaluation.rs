@@ -31,7 +31,7 @@ pub trait BranchObservations<T, A: Ord, P> {
     ) -> Result<TypedLogicValue<T, A, ()>, LogicError>;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BranchError {
     Definition(DefinitionError),
     Logic(LogicError),

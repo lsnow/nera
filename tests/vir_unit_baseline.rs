@@ -347,6 +347,15 @@ fn historical_unit_versions_fail_closed_at_the_current_schema_boundary() {
     ] {
         legacy.version = version;
         assert_eq!(
+            format!("{version:?}"),
+            format!("V{}", version.schema_number())
+        );
+        assert!(
+            legacy
+                .stable_dump()
+                .starts_with(&format!("vir-unit-v{}\n", version.schema_number()))
+        );
+        assert_eq!(
             legacy.validate().unwrap_err().kind(),
             &nera::VirValidationErrorKind::UnsupportedUnitVersion(version)
         );

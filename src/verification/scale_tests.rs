@@ -1,6 +1,7 @@
 //! Measurements use the production phases; time/RSS never enter canonical reports.
 use super::*;
 use std::{cell::Cell, time::Instant};
+pub(crate) mod resource;
 #[path = "../../tests/support/summary_scale.rs"]
 mod scale;
 

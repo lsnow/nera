@@ -77,6 +77,19 @@ fn finite_conversion_requires_the_actual_live_closed_source_resource() {
         )
         .unwrap();
         assert!(!report.is_memory_checked_core0(), "{source}");
+        assert!(
+            report
+                .functions()
+                .values()
+                .flat_map(|f| f.cfg().obligations())
+                .any(|o| {
+                    matches!(
+                        o.obligation().failure(),
+                        Some(nera::ResourceFailure::Predicate(_))
+                    ) && o.obligation().status() == nera::ObligationStatus::Unknown
+                }),
+            "{source}"
+        );
     }
     // Without the checked candidate, the different predicate identities cannot
     // cross the call just because their physical representations are equal.
@@ -314,18 +327,21 @@ fn separated_call_preserves_both_packages_and_rechecks_each_actual_cut() {
             report
                 .functions()
                 .values()
-                .any(|f| f
-                    .cfg()
-                    .obligations()
-                    .iter()
-                    .any(|o| !o.obligation().is_proven()
+                .any(
+                    |f| f.cfg().obligations().iter().any(|o| o.obligation().status()
+                        == nera::ObligationStatus::Unknown
+                        && o.obligation().failure()
+                            == Some(nera::ResourceFailure::Predicate(
+                                nera::verifier::PredicateError::MissingHolder
+                            ))
                         && matches!(
                             o.obligation().kind(),
                             nera::ResourceObligationKind::PredicateInterfaceValid {
                                 ensures: false,
                                 ..
                             }
-                        )))
+                        ))
+                )
         );
     }
 }

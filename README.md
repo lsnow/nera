@@ -121,6 +121,22 @@ resource authority; the address alone grants no permission. General recursive
 resource calls, traversal, dynamic list construction, and whole-chain destruction
 remain unsupported.
 
+### What node relinking verifies
+
+The [local example](spec/cases/verify/node-relink.nera) inserts a third node,
+checks the links, detaches the node, and frees all three allocations.
+
+```sh
+cargo run --bin nera -- verify spec/cases/verify/node-relink.nera
+cargo run --bin nera -- run spec/cases/verify/node-relink.nera
+```
+
+Expect `Checked` and a return value of 42. This is a fixed example, not a
+proof for arbitrary list lengths. The [three-module version](spec/cases/modules/relink/app.nera)
+also returns 42, but verification reports `Unproved`: some link facts and
+resource information do not survive calls. See the [walkthrough](examples/README.md#node-relinking-across-modules)
+for both commands.
+
 ### Auxiliary lemmas
 
 A module-private `lemma` must be proved before use. The [two-segment call](spec/cases/verify/auxiliary-concat-call.nera)

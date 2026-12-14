@@ -5,7 +5,7 @@ mod inductive;
 mod tests;
 use crate::VirPredicateActionKind as Action;
 use crate::verifier::{
-    PredicateBinding, PredicateDefinition, PredicateEffect, PredicateHolder,
+    PredicateBinding, PredicateDefinition, PredicateEffect, PredicateError, PredicateHolder,
     check_predicate_evidence, transfer_predicate,
 };
 
@@ -48,26 +48,24 @@ fn apply_unit(
             .ok_or_else(invalid)?
             .source
             .get();
-        let output = match &action.kind {
-            Action::Inductive(_) => inductive::transfer(unit, action, predicate, module, state)?,
-            _ => finite_transfer(unit, action, predicate, module, state)?,
-        };
-        let status = match output {
-            Some(output) => {
-                *state = output;
-                ObligationStatus::Proven
-            }
-            // A failed action grants no authority. Retain its obligation even
-            // if subsequent runtime instructions happen to succeed.
-            None => ObligationStatus::Unknown,
+        // Commit one located action, not the entire location. An earlier
+        // failure remains a separate obligation even if a later action succeeds.
+        let result = state.try_replace(|input| match &action.kind {
+            Action::Inductive(_) => inductive::transfer(unit, action, predicate, module, input),
+            _ => finite_transfer(unit, action, predicate, module, input),
+        });
+        let result = match result {
+            Ok(()) => Ok(()),
+            Err(ActionFailure::Rejected(error)) => Err(error),
+            Err(ActionFailure::Invalid) => return Err(invalid()),
         };
         obligations.push(CfgObligation {
             block,
             origin: CfgObligationOrigin::PredicateAction { id: action.id },
             finding,
-            obligation: ResourceObligation::new(
+            obligation: ResourceObligation::predicate(
                 ResourceObligationKind::PredicateActionValid { action: action.id },
-                status,
+                result,
                 finding.source_span(),
             ),
         });
@@ -75,16 +73,30 @@ fn apply_unit(
     Ok(obligations)
 }
 
+// Malformed validated inputs abort analysis; a failed proof instead emits
+// a located obligation and leaves the input state intact.
+#[derive(Debug)]
+enum ActionFailure {
+    Invalid,
+    Rejected(PredicateError),
+}
+
+impl From<PredicateError> for ActionFailure {
+    fn from(error: PredicateError) -> Self {
+        Self::Rejected(error)
+    }
+}
+
+type ActionResult = Result<ResourceState, ActionFailure>;
+
 fn finite_transfer(
     unit: &crate::VirUnit,
     action: &crate::VirPredicateAction,
     predicate: &crate::VirPredicate,
     module: u32,
     state: &ResourceState,
-) -> Result<Option<ResourceState>, CfgAnalysisError> {
-    let invalid = || CfgAnalysisError::InvalidFinding {
-        location: action.location,
-    };
+) -> ActionResult {
+    let invalid = || ActionFailure::Invalid;
     let definition =
         PredicateDefinition::from_vir(&unit.memory, predicate, module).map_err(|_| invalid())?;
     let bindings = |bindings: &[crate::VirPredicateBinding]| {
@@ -134,11 +146,7 @@ fn finite_transfer(
     } else {
         effect
     };
-    match transfer_predicate(state, &definition, module, &effect) {
-        Ok(evidence) => {
-            check_predicate_evidence(state, &evidence).map_err(|_| invalid())?;
-            Ok(Some(evidence.output))
-        }
-        Err(_) => Ok(None),
-    }
+    let evidence = transfer_predicate(state, &definition, module, &effect)?;
+    check_predicate_evidence(state, &evidence).map_err(|_| invalid())?;
+    Ok(evidence.output)
 }

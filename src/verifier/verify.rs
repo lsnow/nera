@@ -20,7 +20,7 @@ fn analyze_one(
     contracts: &super::contract::InstantiatedContracts,
     config: CfgAnalysisConfig,
     summaries: &super::summary::SummaryRegistry,
-    summary_unit: &std::sync::Arc<str>,
+    summary_unit: &std::sync::Arc<super::summary::BoundUnit>,
 ) -> Result<FunctionVerification, VerificationError> {
     let function = program
         .runtime()
@@ -485,7 +485,7 @@ fn diagnostic_for_obligation(
 ) -> VerifierDiagnostic {
     let obligation = record.obligation();
     let missing = obligation.status() == ObligationStatus::Unknown;
-    let subject = describe_obligation(obligation);
+    let subject = obligation.describe(describe_obligation(obligation));
     let relation_queries: Vec<_> = queries
         .iter()
         .filter(|q| q.finding == record.finding())

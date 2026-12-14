@@ -23,6 +23,10 @@ pub struct CheckedDecomposition<'state> {
 }
 
 impl CheckedDecomposition<'_> {
+    pub(super) fn input(&self) -> &ResourceState {
+        self.state
+    }
+
     pub fn whole(&self) -> InductiveInstanceId {
         self.whole.id
     }
@@ -80,6 +84,8 @@ pub fn check_decomposition<'state>(
     request: DecompositionRequest,
     budget: &mut LogicBudget,
 ) -> Result<CheckedDecomposition<'state>, InductiveCheckError> {
+    #[cfg(test)]
+    let _cost = crate::verification::scale_tests::resource::Span::decomposition();
     if !state.path_condition().is_reachable() {
         return Err(invalid());
     }

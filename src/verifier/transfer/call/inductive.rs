@@ -2,6 +2,7 @@
 //! owner summary mapper must never rebuild hidden children from a root owner.
 use super::*;
 use crate::predicate_logic::LogicBudget;
+use crate::verifier::PredicateError;
 use crate::verifier::contract::{InstantiatedContract, inductive::Interface};
 use crate::verifier::summary::audit::{
     CallObservation, MappingLoss, ResourceSubstitution, WorldInstantiation,
@@ -50,42 +51,47 @@ impl TransferBuilder<'_> {
             },
         );
         let mut budget = LogicBudget::default();
-        let premises = contract.helper_address_preconditions.iter().all(|(a, b)| {
-            match arguments
-                .get(*a as usize)
-                .and_then(|id| original.value(*id))
-                .zip(
-                    arguments
-                        .get(*b as usize)
-                        .and_then(|id| original.value(*id)),
-                ) {
-                Some((AbstractValue::Pointer(a), AbstractValue::Pointer(b))) => {
-                    original.observed_address_equality(*a, *b) == Some(true)
+        let premises = contract
+            .helper_address_preconditions
+            .iter()
+            .try_for_each(|(a, b)| {
+                match arguments
+                    .get(*a as usize)
+                    .and_then(|id| original.value(*id))
+                    .zip(
+                        arguments
+                            .get(*b as usize)
+                            .and_then(|id| original.value(*id)),
+                    ) {
+                    Some((AbstractValue::Pointer(a), AbstractValue::Pointer(b))) => {
+                        match original.observed_address_equality(*a, *b) {
+                            Some(true) => Ok(()),
+                            Some(false) => Err(PredicateError::UnequalAddresses),
+                            None => Err(PredicateError::UnprovedRepresentation),
+                        }
+                    }
+                    _ => Err(PredicateError::InvalidBinding),
                 }
-                _ => false,
-            }
-        });
-        let prepared = if premises {
-            interface.prepare_call(&original, arguments, &mut budget)
-        } else {
-            Err(crate::verifier::PredicateError::UnprovedRepresentation)
-        };
-        self.require(
+            });
+        let prepared =
+            premises.and_then(|()| interface.prepare_call(&original, arguments, &mut budget));
+        self.require_predicate(
             ResourceObligationKind::PredicateInterfaceValid {
                 predicate: interface.predicate(),
                 ensures: false,
             },
-            if prepared.is_ok() {
-                ObligationStatus::Proven
-            } else {
-                ObligationStatus::Refuted
-            },
+            prepared.as_ref().map(|_| ()).map_err(|e| *e),
         );
         let mut outcome = if authorized {
             Outcome::Preconditions
         } else {
             Outcome::NotClosed
         };
+        let mut post = Err(if authorized {
+            PredicateError::PreconditionsNotEstablished
+        } else {
+            PredicateError::CallNotClosed
+        });
         let mut worlds = Vec::new();
         let mut concatenation = None;
         if let Ok(prepared) = prepared {
@@ -173,21 +179,21 @@ impl TransferBuilder<'_> {
                         self.state = returned;
                         concatenation = witness;
                         outcome = Outcome::Applied;
+                        post = Ok(());
                     }
-                    Err(_) => outcome = Outcome::UnsupportedMapping,
+                    Err(error) => {
+                        outcome = Outcome::UnsupportedMapping;
+                        post = Err(error.into());
+                    }
                 }
             }
         }
-        self.require(
+        self.require_predicate(
             ResourceObligationKind::PredicateInterfaceValid {
                 predicate: interface.predicate(),
                 ensures: true,
             },
-            if outcome == Outcome::Applied {
-                ObligationStatus::Proven
-            } else {
-                ObligationStatus::Unknown
-            },
+            post,
         );
         if outcome != Outcome::Applied {
             // No lost package and no available substitute owner on rejection.

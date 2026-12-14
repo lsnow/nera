@@ -80,11 +80,11 @@ impl<'a> QualifiedFacts<'a> {
     ) -> Result<Vec<Option<PredicateLogicValue>>, PredicateError> {
         budget.charge(1).map_err(map_error)?;
         if let Some(error) = &self.failed {
-            return Err(error.clone());
+            return Err(*error);
         }
         let result = self.prepare(queries, budget);
         if let Err(error) = &result {
-            self.failed = Some(error.clone());
+            self.failed = Some(*error);
         }
         result
     }

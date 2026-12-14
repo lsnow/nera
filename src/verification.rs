@@ -3,8 +3,10 @@
 //! A successful analysis is relative to its runtime profile and trust boundary,
 //! not a checked native artifact or a compiler soundness theorem.
 mod command;
+mod identity;
 mod report;
 pub use command::write_report;
+pub use identity::{EvidenceIdentity, ImplementationIdentity};
 mod text;
 pub use report::*;
 pub use text::{TextReportMode, render_text};

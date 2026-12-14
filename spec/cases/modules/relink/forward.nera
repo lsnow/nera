@@ -1,0 +1,18 @@
+module forward;
+use nodes::Node;
+use nodes::Pair;
+use nodes::Triple;
+use nodes::Removed;
+use nodes::single;
+use nodes::adjacent;
+use nodes::insert;
+use nodes::remove;
+use nodes::release;
+use nodes::destroy;
+
+pub fn make_item(value:u64)->Own<Node> { return single(value); }
+pub fn make_pair()->Pair { return adjacent(); }
+pub fn attach(pair:Pair,item:Own<Node>)->Triple { return insert(pair,item); }
+pub fn detach(chain:Triple)->Removed { return remove(chain); }
+pub fn drop_item(item:Own<Node>)->u64 { return release(item); }
+pub fn drop_pair(pair:Pair)->u64 { return destroy(pair); }

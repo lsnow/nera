@@ -29,6 +29,7 @@ pub(crate) use scalar_origin::{
     ScalarOriginRoot, ScalarOriginTransport,
 };
 mod state;
+mod transition;
 use super::relation::{
     difference::{DifferenceLimits, DifferencePremise},
     state::RelationState,

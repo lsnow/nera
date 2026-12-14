@@ -23,7 +23,7 @@ pub(in crate::regression) fn check_phase7_summary_projection(
     ) {
         return Err(format!("summary projection is missing '{marker}'").into());
     }
-    let transfer = fs::read_to_string(root.join("src/verifier/transfer/call.rs"))?;
+    let transfer = super::read_rust_module(root, "src/verifier/transfer/call")?;
     if transfer.contains("validate_structure") || transfer.contains("stable_dump") {
         return Err("call transfer must not treat a structurally valid dump as authority".into());
     }
@@ -155,7 +155,38 @@ pub(in crate::regression) fn check_phase7_summary_architecture(
         (
             "src/verifier/transfer.rs",
             "src/verifier/transfer/call.rs",
-            &["fn call(", "fn install_aggregate_abi_payloads("][..],
+            &["fn call("][..],
+        ),
+        (
+            "src/verifier/transfer/call.rs",
+            "src/verifier/transfer/call/entry.rs",
+            &[
+                "fn install_aggregate_abi_payloads(",
+                "fn install_aggregate_parameter_payloads(",
+            ][..],
+        ),
+        (
+            "src/verifier/transfer/call.rs",
+            "src/verifier/transfer/call/payload.rs",
+            &[
+                "fn aggregate_payload_check(",
+                "fn reference_ssa_export_status(",
+            ][..],
+        ),
+        (
+            "src/verifier/transfer/call.rs",
+            "src/verifier/transfer/call/abi.rs",
+            &["fn plan_call_abi(", "fn consume_call_inputs("][..],
+        ),
+        (
+            "src/verifier/transfer/call.rs",
+            "src/verifier/transfer/call/body.rs",
+            &["fn apply_call_summary(", "fn install_call_worlds("][..],
+        ),
+        (
+            "src/verifier/transfer/call.rs",
+            "src/verifier/transfer/call/opaque.rs",
+            &["fn finish_opaque_call(", "fn invalidate_opaque_frame("][..],
         ),
         (
             "src/verifier/transfer.rs",

@@ -1,0 +1,45 @@
+// R1: concrete ownership and links, not a symbolic insertion contract.
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+predicate Chain(root:ptr<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>) {
+    if (root == end) { before == last; }
+    else {
+        exists next:ptr<Node>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Chain(next,end,root,last);
+    }
+}
+fn main()->u64 {
+    let end=null<Node>();
+    let left=alloc<Node>(1); let right=alloc<Node>(1); let item=alloc<Node>(1);
+    let a=&raw mut *left; let b=&raw mut *right; let x=&raw mut *item;
+    left.value=10; left.prev=end; left.next=b;
+    right.value=12; right.prev=a; right.next=end;
+    item.value=20; item.prev=end; item.next=end;
+
+    item.prev=a; item.next=b;
+    left.next=x; right.prev=x;
+    fold Chain(end,end,right,b);
+    fold Chain(right,end,item,b);
+    fold Chain(item,end,left,b);
+    fold Chain(left,end,end,b);
+    unfold Chain(left,end,end,b);
+    unfold Chain(item,end,left,b);
+    unfold Chain(right,end,item,b);
+    assert left.next == x; assert right.prev == x;
+    assert item.prev == a; assert item.next == b;
+
+    left.next=b; right.prev=a;
+    item.prev=end; item.next=end;
+    assert item.prev == end; assert item.next == end;
+    let value=item.value;
+    free(item);
+    assert left.next == b; assert right.prev == a;
+    let answer=left.value+right.value+value;
+    unfold Chain(end,end,right,b); finish Chain(end,end,right,b);
+    free(right); free(left);
+    finish Chain(right,end,item,b);
+    finish Chain(item,end,left,b);
+    finish Chain(left,end,end,b);
+    return answer;
+}

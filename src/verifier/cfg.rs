@@ -29,7 +29,7 @@ use super::resource::{
 use super::transfer::{
     LoanTransferContext, LoanTransferLimits, ObligationStatus, ResourceObligation,
     ResourceObligationKind, TransferError, abstract_value_matches_type, abstract_value_type,
-    aggregate_abi_payload_status, install_aggregate_abi_payloads, permission_availability_status,
+    aggregate_payload_check, install_aggregate_abi_payloads, permission_availability_status,
     transfer_instruction_with_contracts_and_memory, transfer_instruction_with_loans_and_memory,
     unknown_permission, unknown_value,
 };
@@ -1884,15 +1884,15 @@ fn evaluate_block_step(
                 .collect::<Vec<_>>();
             if let Some(contract) = contracts.and_then(|cs| cs.get(function.contract)) {
                 if let Some(interface) = &contract.inductive {
-                    let status = if interface
-                        .export_post(&mut return_view, context.function_entry, &inputs, values)
-                        .is_ok()
-                    {
+                    let exported = interface.export_post(
+                        &mut return_view,
+                        context.function_entry,
+                        &inputs,
+                        values,
+                    );
+                    if exported.is_ok() {
                         predicate_exports.record_inductive(interface, &return_view, values);
-                        ObligationStatus::Proven
-                    } else {
-                        ObligationStatus::Unknown
-                    };
+                    }
                     obligations.push(cfg_obligation(
                         program,
                         block.id,
@@ -1901,27 +1901,25 @@ fn evaluate_block_step(
                             function: function.id,
                             block: block.id,
                         },
-                        ResourceObligation::new(
+                        ResourceObligation::predicate(
                             ResourceObligationKind::PredicateInterfaceValid {
                                 predicate: interface.predicate(),
                                 ensures: true,
                             },
-                            status,
+                            exported,
                             span,
                         ),
                     )?);
                 }
                 for interface in contract.predicates.iter().filter(|i| i.metadata.ensures) {
-                    let status = if interface
-                        .export_post(
-                            &mut return_view,
-                            values,
-                            &inputs,
-                            &abi.signature,
-                            context.function_entry,
-                        )
-                        .is_ok()
-                    {
+                    let exported = interface.export_post(
+                        &mut return_view,
+                        values,
+                        &inputs,
+                        &abi.signature,
+                        context.function_entry,
+                    );
+                    if exported.is_ok() {
                         predicate_exports
                             .payloads
                             .extend(interface.projected_allocations(&return_view, values, &inputs));
@@ -1935,10 +1933,7 @@ fn evaluate_block_step(
                                 predicate_exports.loans.insert(loan);
                             }
                         }
-                        ObligationStatus::Proven
-                    } else {
-                        ObligationStatus::Unknown
-                    };
+                    }
                     let location = VirLocation::Terminator {
                         function: function.id,
                         block: block.id,
@@ -1948,12 +1943,12 @@ fn evaluate_block_step(
                         block.id,
                         CfgObligationOrigin::Return,
                         location,
-                        ResourceObligation::new(
+                        ResourceObligation::predicate(
                             ResourceObligationKind::PredicateInterfaceValid {
                                 predicate: interface.metadata.predicate,
                                 ensures: true,
                             },
-                            status,
+                            exported,
                             span,
                         ),
                     )?);
@@ -2416,32 +2411,21 @@ fn transfer_return(
                         leaf.access(),
                     ))
                 });
-            let status = match &payload {
-                Some(super::resource::MovePathState::Available(payload)) => {
-                    aggregate_abi_payload_status(
-                        state,
-                        memory,
-                        leaf.access(),
-                        payload,
-                        storage.map(|id| {
-                            (
-                                id,
-                                super::resource::ResourcePayloadKey::new(offset, leaf.access()),
-                            )
-                        }),
-                        matches!(payload.pointer().provenance(), AbstractProvenance::Known(id) if predicate_exports.payloads.contains(&id)),
-                    )
-                }
-                Some(super::resource::MovePathState::Moved) => ObligationStatus::Refuted,
-                Some(super::resource::MovePathState::Unknown) | None => ObligationStatus::Unknown,
-            };
-            obligations.push(ResourceObligation::new(
+            let check = aggregate_payload_check(
+                state,
+                memory,
+                leaf.access(),
+                payload.as_ref(),
+                storage.map(|id| (id, offset)),
+                &predicate_exports.payloads,
+            );
+            obligations.push(ResourceObligation::aggregate(
                 ResourceObligationKind::AggregateAbiPayloadValid {
                     allocation: storage,
                     offset_bytes: storage.map(|_| offset),
                     access: leaf.access(),
                 },
-                status,
+                check,
                 source_span,
             ));
             if leaf.kind() == crate::VirPointerKind::Own

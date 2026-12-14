@@ -1,6 +1,77 @@
 use super::*;
 
 #[test]
+fn predicate_failures_keep_evidence_and_require_positive_refutation() {
+    use crate::predicate_logic::{
+        LogicError,
+        inductive::{DefinitionError, evaluation::BranchError},
+    };
+    use crate::verifier::{
+        PredicateError as E, PredicateFailureClass as C,
+        resource::inductive::InductiveCheckError as I,
+    };
+    let span = ByteSpan::new(8, 13).unwrap();
+    let kind = ResourceObligationKind::PredicateInterfaceValid {
+        predicate: crate::VirPredicateId::new(3),
+        ensures: false,
+    };
+    for (error, class) in [
+        (I::Definition(DefinitionError::Budget).into(), C::Budget),
+        (
+            I::Branch(BranchError::Definition(DefinitionError::Budget)).into(),
+            C::Budget,
+        ),
+        (
+            I::Branch(BranchError::Logic(LogicError::Budget)).into(),
+            C::Budget,
+        ),
+        (
+            I::Branch(BranchError::Constraint(2)).into(),
+            C::InsufficientFacts,
+        ),
+        (E::UnprovedRepresentation, C::InsufficientFacts),
+        (E::MissingAuthority, C::Authority),
+        (E::OutstandingCleanup, C::Cleanup),
+        (E::UnsupportedStorage, C::Unsupported),
+        (E::InvalidEvidence, C::InvalidEvidence),
+        (E::CallNotClosed, C::Dependency),
+        (E::MissingHolder, C::Binding),
+        (E::NoMatchingCarrier, C::Contradiction),
+        (E::UnequalAddresses, C::Contradiction),
+    ] {
+        let check = ResourceObligation::predicate(kind, Err(error), span);
+        assert_eq!(error.class(), class);
+        assert_eq!(check.failure(), Some(ResourceFailure::Predicate(error)));
+        assert_eq!(check.kind(), kind);
+        assert_eq!(check.source_span(), span);
+        assert_eq!(
+            check.status(),
+            if class == C::Contradiction {
+                ObligationStatus::Refuted
+            } else {
+                ObligationStatus::Unknown
+            }
+        );
+    }
+}
+
+#[test]
+fn aggregate_diagnostics_preserve_status_precedence_and_first_cause() {
+    use ObligationStatus::{Proven, Refuted, Unknown};
+    use ResourceFailure::{PayloadAccess, PayloadLayout, PayloadOwnership};
+    let unknown = (Unknown, PayloadOwnership);
+    let refuted = (Refuted, PayloadLayout);
+    assert_eq!(
+        combine_checks([(Proven, PayloadAccess), unknown, (Unknown, PayloadLayout)]),
+        unknown
+    );
+    assert_eq!(
+        combine_checks([unknown, refuted, (Refuted, PayloadAccess)]),
+        refuted
+    );
+}
+
+#[test]
 fn sibling_creation_does_not_turn_joined_or_ended_parent_into_active_authority() {
     let source = "fn main() -> u64 { let mut a=[20,22]; let p=&mut a[..];
         let l=&mut p[..1]; let r=&mut p[1..]; return l[0]+r[0]; }";

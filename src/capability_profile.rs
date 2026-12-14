@@ -302,10 +302,15 @@ impl CapabilityProfile {
     /// Reject a manifest that describes a combination this compiler binary
     /// does not implement. This does not decide whether any source is valid.
     pub fn check_implementation(&self) -> Result<(), CapabilityProfileError> {
+        let current = crate::CompilerVersions::CURRENT;
         let expected = [
             ("profile", self.profile(), "system-v1"),
             ("language", self.language(), "0.3-draft"),
-            ("runtime", self.runtime(), "system-v2"),
+            (
+                "runtime",
+                self.runtime(),
+                current.runtime.id.manifest_name(),
+            ),
             ("verifier", self.verifier(), "automatic-memory-v1"),
             (
                 "interpreter",
@@ -327,10 +332,15 @@ impl CapabilityProfile {
                 )));
             }
         }
-        if self.hir_schema != 12 || self.vir_schema != 18 {
+        if self.hir_schema != current.hir.schema_number()
+            || self.vir_schema != current.vir.schema_number()
+        {
             return Err(CapabilityProfileError::incompatible(format!(
-                "unsupported HIR/VIR schema {}/{}",
-                self.hir_schema, self.vir_schema
+                "unsupported HIR/VIR schema {}/{}; expected {}/{}",
+                self.hir_schema,
+                self.vir_schema,
+                current.hir.schema_number(),
+                current.vir.schema_number()
             )));
         }
         Ok(())

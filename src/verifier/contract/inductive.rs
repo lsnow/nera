@@ -253,29 +253,29 @@ impl Interface {
         inputs: &[VirValueId],
     ) -> Result<(), PredicateError> {
         let parameters = self.entry_parameters(inputs)?;
-        if self.is_borrowed() {
-            *state = boundary::borrowed::assume(
-                state,
+        state.try_replace(|input| {
+            if self.is_borrowed() {
+                return boundary::borrowed::assume(
+                    input,
+                    &self.memory,
+                    &self.definition,
+                    PredicateHolder(self.requires.holder),
+                    &parameters,
+                    binding(&self.requires, inputs)?,
+                );
+            }
+            let (next, _conditional_assumption) = boundary::assume_parameter(
+                input,
                 &self.memory,
                 &self.definition,
                 PredicateHolder(self.requires.holder),
                 &parameters,
                 binding(&self.requires, inputs)?,
-            )?;
-            return Ok(());
-        }
-        let (next, _conditional_assumption) = boundary::assume_parameter(
-            state,
-            &self.memory,
-            &self.definition,
-            PredicateHolder(self.requires.holder),
-            &parameters,
-            binding(&self.requires, inputs)?,
-            &mut LogicBudget::default(),
-        )
-        .map_err(resource_error)?;
-        *state = next;
-        Ok(())
+                &mut LogicBudget::default(),
+            )
+            .map_err(resource_error)?;
+            Ok(next)
+        })
     }
 
     fn check_borrowed_entry(
@@ -329,13 +329,14 @@ impl Interface {
                     .get(self.ensures.bindings[0].1 as usize)
                     .ok_or(PredicateError::InvalidBinding)?,
             };
-            *state = boundary::borrowed::export(
-                state,
-                entry,
-                PredicateHolder(self.requires.holder),
-                head,
-            )?;
-            return Ok(());
+            return state.try_replace(|input| {
+                boundary::borrowed::export(
+                    input,
+                    entry,
+                    PredicateHolder(self.requires.holder),
+                    head,
+                )
+            });
         }
         let mut budget = LogicBudget::default();
         // Recheck the original input mapping as well: a supplied CFG entry
@@ -361,19 +362,19 @@ impl Interface {
                 _ => Err(PredicateError::InvalidBinding),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let next = boundary::return_at_exit(
-            entry,
-            state,
-            &self.memory,
-            &self.definition,
-            PredicateHolder(self.requires.holder),
-            &parameters,
-            binding(&self.ensures, results)?,
-            &mut budget,
-        )
-        .map_err(resource_error)?;
-        *state = next;
-        Ok(())
+        state.try_replace(|current| {
+            boundary::return_at_exit(
+                entry,
+                current,
+                &self.memory,
+                &self.definition,
+                PredicateHolder(self.requires.holder),
+                &parameters,
+                binding(&self.ensures, results)?,
+                &mut budget,
+            )
+            .map_err(resource_error)
+        })
     }
 }
 
@@ -411,17 +412,5 @@ fn binding(
     })
 }
 fn resource_error(error: InductiveCheckError) -> PredicateError {
-    use crate::predicate_logic::{
-        LogicError,
-        inductive::{DefinitionError, evaluation::BranchError},
-    };
-    match error {
-        InductiveCheckError::Resource(error) => error,
-        InductiveCheckError::Definition(DefinitionError::Budget)
-        | InductiveCheckError::Branch(BranchError::Logic(LogicError::Budget)) => {
-            PredicateError::Budget
-        }
-        InductiveCheckError::Definition(_) => PredicateError::InvalidDefinition,
-        _ => PredicateError::InvalidBinding,
-    }
+    error.into()
 }

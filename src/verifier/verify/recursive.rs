@@ -13,7 +13,7 @@ pub(super) fn analyze(
     contracts: &super::super::contract::InstantiatedContracts,
     config: CfgAnalysisConfig,
     published: &mut SummaryRegistry,
-    unit: &Arc<str>,
+    unit: &Arc<crate::verifier::summary::BoundUnit>,
 ) -> Result<BTreeMap<VirFunctionId, FunctionVerification>, VerificationError> {
     let mut fallback = BTreeMap::new();
     for &id in members {

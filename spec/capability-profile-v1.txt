@@ -3,8 +3,8 @@ nera-capability-profile-v1
 profile|system-v1
 language|0.3-draft
 runtime|system-v2
-hir-schema|12
-vir-schema|18
+hir-schema|64
+vir-schema|70
 verifier|automatic-memory-v1
 interpreter|system-v2-interpreter-v1
 target|x86_64-unknown-linux-gnu

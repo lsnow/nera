@@ -84,6 +84,22 @@ with `set -e` treats this nonzero status as failure; disable it for the executio
 line or explicitly capture the status. The build still labels its artifact
 unverified even after a separate successful verification.
 
+## Node relinking across modules
+
+This additional conformance case illustrates why execution and verification
+are separate. From the repository root:
+
+```sh
+d=spec/cases/modules/relink
+cargo run --bin nera -- run --module nodes=$d/nodes.nera --module forward=$d/forward.nera --module app=$d/app.nera --entry app::main
+# Expected: Unproved, exit 1.
+cargo run --bin nera -- verify --module nodes=$d/nodes.nera --module forward=$d/forward.nera --module app=$d/app.nera --entry app::main
+```
+
+The interpreter reports `executed (unverified)` and returns 42. The verifier
+cannot establish all link checks and aggregate transfers across the module
+boundaries. Compare the [checked local example](../README.md#what-node-relinking-verifies).
+
 ## Check all examples
 
 ```sh
