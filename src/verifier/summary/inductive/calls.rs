@@ -9,6 +9,56 @@ use crate::verifier::{AbstractValue, PredicateHolder};
 use crate::{SpannedVirInstruction, VirCallTarget, VirInstruction, VirValue, VirValueId};
 
 #[test]
+fn relay_publication_requires_complete_world_mappings_and_rebased_effects() {
+    let output = crate::analyze(&crate::SourceFile::from_text(
+        "relay.nera",
+        include_str!("../../../../spec/cases/verify/inductive-relay.nera"),
+    ));
+    let unit = output.vir().unwrap().resolve().unwrap();
+    let report = crate::verify_program(&unit, Default::default()).unwrap();
+    assert!(report.is_memory_checked_core0());
+    let summary = |name: &str| {
+        let id = unit
+            .runtime()
+            .functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .id;
+        report.functions()[&id].summary()
+    };
+    let relay = summary("relay");
+    let body = summary("restore");
+    let edge = &relay.call_uses[0].observation;
+    assert!(relay_matches(relay, body, edge));
+    for mutation in 0..8 {
+        let mut candidate = relay.clone();
+        let mut observation = edge.clone();
+        match mutation {
+            0 => {
+                observation.worlds.pop();
+            }
+            1 => observation.worlds[1] = observation.worlds[0].clone(),
+            2 => observation.worlds[0].resources[0].base = 8,
+            3 => observation.worlds[0].results.clear(),
+            4 => observation.worlds[0].effects.may_write = Knowledge::Known(vec![]),
+            5 => candidate.effects = body.effects.clone(), // wrong input ordinal
+            6 => candidate.effects.may_read = Knowledge::Known(vec![]),
+            _ => {
+                let Knowledge::Known(returns) = &mut candidate.normal_returns else {
+                    unreachable!()
+                };
+                returns[0].worlds[0].effects.may_write = Knowledge::Known(vec![]);
+            }
+        }
+        assert!(
+            !relay_matches(&candidate, body, &observation),
+            "mutation {mutation}"
+        );
+    }
+}
+
+#[test]
 fn opaque_head_reads_require_verified_bounded_effects_in_every_return_world() {
     let source = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

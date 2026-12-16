@@ -8,8 +8,11 @@ use forward::drop_pair;
 
 fn main()->u64 {
     let pair=make_pair(); let item=make_item(20);
+    let inserted=&raw mut *item;
     let chain=attach(pair,item);
     let parts=detach(chain);
-    let value=drop_item(parts.detached);
+    let detached=parts.detached;
+    assert inserted == &raw mut *detached;
+    let value=drop_item(detached);
     return value+drop_pair(parts.rest);
 }

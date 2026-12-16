@@ -1,0 +1,58 @@
+// Each relay must restore the same opaque input, including its hidden tail.
+struct Node { value:u64, next:ptr<Node>, }
+predicate Chain(root:ptr<Node>,end:ptr<Node>,limit:u64) {
+    if (root == null<Node>()) { }
+    else { exists next:ptr<Node>=root.next; owns(root);
+        initialized(root,0usize..1usize); Chain(next,end,limit); }
+}
+fn main()->u64 {
+    let end=null<Node>(); let n=42;
+    let node=alloc<Node>(1); node.value=n; node.next=end;
+    fold Chain(end,end,n);
+    fold Chain(node,end,n);
+    let mut outer=alloc<Node>(1); outer.value=0; outer.next=&raw mut *node;
+    fold Chain(outer,end,n);
+    outer=forward(outer,end,n);
+    unfold Chain(outer,end,n);
+    assert outer.next == &raw mut *node;
+    free(outer);
+    unfold Chain(node,end,n);
+    let answer=node.value;
+    assert node.next == end;
+    free(node);
+    unfold Chain(end,end,n); finish Chain(end,end,n);
+    finish Chain(node,end,n);
+    finish Chain(outer,end,n);
+    return answer;
+}
+
+fn forward(tail:Own<Node>,end:ptr<Node>,limit:u64)->Own<Node>
+    requires Chain(tail,end,limit); ensures Chain(result,end,limit);
+{ return relay(limit,tail,end); }
+
+fn relay(limit:u64,tail:Own<Node>,end:ptr<Node>)->Own<Node>
+    requires Chain(tail,end,limit); ensures Chain(result,end,limit);
+{ let out=restore(tail,end,limit); return out; }
+
+fn restore(tail:Own<Node>,end:ptr<Node>,limit:u64)->Own<Node>
+    requires Chain(tail,end,limit); ensures Chain(result,end,limit);
+{
+    let address=&raw mut *tail;
+    if (address != null<Node>()) {
+        unfold Chain(tail,end,limit);
+        let next=tail.next;
+        if (next != null<Node>()) {
+            let view=&mut *next;
+            let saved=view.value;
+            view.value=7;
+            assert view.value == 7;
+            view.value=saved;
+            fold Chain(tail,end,limit);
+            return tail;
+        } else {
+            fold Chain(tail,end,limit);
+            return tail;
+        }
+    }
+    return tail;
+}

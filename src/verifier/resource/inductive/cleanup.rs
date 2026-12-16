@@ -11,12 +11,22 @@ pub struct InductiveOpeningId(pub(super) u64);
 pub(super) struct Opening {
     pub id: InductiveOpeningId,
     pub source_action: Option<u32>,
-    pub tail_finished: bool,
+    pub tail: TailReceipt,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum TailReceipt {
+    #[default]
+    Pending,
+    Finished,
+    /// An authenticated replacement absorbed the old child into a new
+    /// segment. Only the removed head's cleanup is still owed here.
+    Reassigned,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TailDisposition {
-    /// The exact child has successfully finished its own responsibility.
+    /// No child retained here: requires an actual finish or reassignment receipt.
     Finished,
     /// Keep the exact exposed child as an independent explicit responsibility.
     /// This does not transport a runtime carrier or permit a function exit.
@@ -94,9 +104,9 @@ pub(super) fn check_finish(
         return Err(PredicateError::UnsupportedStorage);
     }
     match tail {
-        TailDisposition::Finished if opening.tail_finished => Ok(()),
+        TailDisposition::Finished if opening.tail != TailReceipt::Pending => Ok(()),
         TailDisposition::Retain { holder }
-            if !opening.tail_finished
+            if opening.tail == TailReceipt::Pending
                 && state
                     .predicates
                     .inductive
@@ -127,7 +137,7 @@ impl ResourceState {
                 && head.tail == finished
                 && let Some(opening) = &mut parent.opening
             {
-                opening.tail_finished = true;
+                opening.tail = TailReceipt::Finished;
             }
         }
     }

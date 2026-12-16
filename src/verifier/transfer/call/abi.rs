@@ -274,6 +274,27 @@ impl TransferBuilder<'_> {
         Ok(false)
     }
 
+    // Moving a permission between SSA slots is not a memory access, but
+    // handing its owner to another body permits writes and destruction.
+    // Check the caller's loans before any summary or fallback takes over.
+    fn moved_owner_loan_status(
+        &self,
+        pointer: AbstractPointer,
+        permission: AbstractPermission,
+    ) -> ObligationStatus {
+        super::super::owner_loan_access_status(
+            &self.state,
+            LoanAccess {
+                pointer,
+                envelope: exact_abstract_range(permission.range()),
+                range: permission.range(),
+                required: AccessPermission::Write,
+            },
+            self.relation_limits,
+            &self.relations,
+        )
+    }
+
     fn plan_call_move(
         &mut self,
         site: CallSite<'_>,
@@ -297,6 +318,27 @@ impl TransferBuilder<'_> {
                 })
                 .map(|slot| slot as usize),
         );
+        if matches!(
+            binding.value(),
+            crate::VirAbiValue::Pointer { .. } | crate::VirAbiValue::Slice { .. }
+        ) && (!self.state.loans().is_empty() || !self.state.loan_precision_losses().is_empty())
+        {
+            let [pointer_slot, .., permission_slot] = binding.parameter_slots() else {
+                return Err(site.shape_error());
+            };
+            let pointer = pointer_fact(&self.state, arguments[*pointer_slot as usize])?;
+            let argument = arguments[*permission_slot as usize];
+            let permission = permission_fact(&self.state, argument)?;
+            self.require(
+                ResourceObligationKind::LoanCompatible {
+                    loan: None,
+                    permission: argument,
+                    access: exact_abstract_range(permission.range()),
+                    required: AccessPermission::Write,
+                },
+                self.moved_owner_loan_status(pointer, permission),
+            );
+        }
         if let crate::VirAbiValue::IndirectAggregate { access } = binding.value() {
             let [pointer_slot, permission_slot] = binding.parameter_slots() else {
                 return Err(site.shape_error());
@@ -341,28 +383,38 @@ impl TransferBuilder<'_> {
                     .offset_bytes()
                     .exact_value()
                     .and_then(|base| base.checked_add(leaf.bytes().start_bytes()));
+                let mut check = aggregate_payload_check(
+                    &self.state,
+                    self.memory,
+                    leaf.access(),
+                    payload.as_ref(),
+                    object.allocation_id.zip(offset),
+                    &exports.payloads,
+                );
+                if leaf.kind() == VirPointerKind::Own
+                    && let Some(MovePathState::Available(payload)) = payload
+                    && let AbstractProvenance::Known(allocation) = payload.pointer().provenance()
+                {
+                    // The storage check above covers the aggregate, not the
+                    // allocation owned by this field.
+                    check = super::super::combine_checks([
+                        check,
+                        (
+                            self.moved_owner_loan_status(payload.pointer(), payload.permission()),
+                            ResourceFailure::PayloadOwnership,
+                        ),
+                    ]);
+                    plan.transfers.aggregate.insert(allocation);
+                }
                 self.obligations.push(ResourceObligation::aggregate(
                     ResourceObligationKind::AggregateAbiPayloadValid {
                         allocation: object.allocation_id,
                         offset_bytes: offset,
                         access: leaf.access(),
                     },
-                    aggregate_payload_check(
-                        &self.state,
-                        self.memory,
-                        leaf.access(),
-                        payload.as_ref(),
-                        object.allocation_id.zip(offset),
-                        &exports.payloads,
-                    ),
+                    check,
                     self.source_span,
                 ));
-                if leaf.kind() == VirPointerKind::Own
-                    && let Some(MovePathState::Available(payload)) = payload
-                    && let AbstractProvenance::Known(allocation) = payload.pointer().provenance()
-                {
-                    plan.transfers.aggregate.insert(allocation);
-                }
             }
         }
         Ok(())

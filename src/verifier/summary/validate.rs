@@ -30,6 +30,9 @@ pub(super) fn validate(
     config: CfgAnalysisConfig,
 ) -> Result {
     use SummaryValidationError as E;
+    if summary.link_requirements != summary.link_shape {
+        return Err(E::Evidence);
+    }
     if summary.recursion != summary.recursion_shape {
         return Err(E::Evidence);
     }
@@ -107,6 +110,14 @@ pub(super) fn validate(
         memory: program.runtime().memory,
     };
     let names = cx.resources(&summary.input_resources, true)?;
+    cx.links(&summary.link_requirements, &summary.input_resources)?;
+    if !summary.link_requirements.is_empty()
+        && (summary.inductive.is_some()
+            || function.id == program.runtime().entry
+            || summary.recursion.is_some())
+    {
+        return Err(E::Evidence);
+    }
     if summary
         .input_resources
         .iter()
@@ -141,6 +152,7 @@ pub(super) fn validate(
                 return Err(E::Evidence);
             }
             let names = cx.resources(&world.resources, false)?;
+            cx.links(&world.links, &world.resources)?;
             if summary.return_guards.get(world.return_evidence) != Some(&alternative.guard) {
                 return Err(E::Guard);
             }
@@ -424,6 +436,53 @@ impl Validator<'_> {
         Ok(())
     }
 
+    fn links(&self, facts: &[RawLink], resources: &[ResourcePostState]) -> Result {
+        use SummaryValidationError as E;
+        if facts.is_empty() {
+            return Ok(());
+        }
+        if facts.len() > self.summary.binding.config.max_summary_evidence
+            || self.summary.inductive.is_some()
+        {
+            return Err(E::Evidence);
+        }
+        let live = resources
+            .iter()
+            .filter(|r| {
+                r.liveness == LivenessState::Live
+                    && r.ownership == OwnershipState::Owned
+                    && r.size > 0
+            })
+            .map(|r| (&r.name, r))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let mut seen = BTreeSet::new();
+        for link in facts {
+            let source = live.get(&link.source).ok_or(E::Resource)?;
+            self.location(link.range.start(), link.access, source.size)?;
+            let layout = self.memory.layout(link.access.layout).ok_or(E::Path)?;
+            if !source.object_precise
+                || !seen.insert((&link.source, link.range))
+                || self.memory.access(link.access.ty) != Some(link.access)
+                || !matches!(
+                    self.memory.kind(link.access.ty),
+                    Some(crate::VirMemoryTypeKind::Pointer {
+                        kind: crate::VirPointerKind::Raw,
+                        ..
+                    })
+                )
+                || layout.size_bytes != link.range.length()
+                || source.alignment < layout.alignment
+                || !link.range.start().is_multiple_of(layout.alignment)
+                || !source.initialization.initialized().contains(link.range)
+                || !source.validity.contains(link.range)
+                || matches!(&link.target,LinkTarget::Base(name) if !live.contains_key(name))
+            {
+                return Err(E::Path);
+            }
+        }
+        Ok(())
+    }
+
     fn resources(
         &self,
         resources: &[ResourcePostState],
@@ -594,6 +653,15 @@ impl Validator<'_> {
                     permission,
                 } = &payload.state
                 {
+                    if matches!(
+                        self.memory.kind(payload.access.ty),
+                        Some(VirMemoryTypeKind::Pointer {
+                            kind: crate::VirPointerKind::Raw,
+                            ..
+                        })
+                    ) {
+                        return Err(E::Path);
+                    }
                     self.pointer(pointer, &names)?;
                     self.permission(permission, &names)?;
                     if matches!(permission.authority, SummaryAuthority::InputPayloadLoan(_))

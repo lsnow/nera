@@ -1,8 +1,8 @@
 //! Executable-profile admission, separate from constructor proof rules.
 use crate::predicate_logic::inductive::InductiveSchema;
 
-/// Local actions and explicit induction cuts, plus leaf calls returning one
-/// unchanged owner package or its borrowed parameter. Admission never proves resources.
+/// Local actions, explicit induction cuts and acyclic owner forwarding.
+/// Borrowed packages remain leaf-only. Admission never proves resources.
 pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
     use crate::{PredicateBody, VirInstruction as I, VirPredicateActionKind as A};
     let Some(entry) = unit
@@ -16,6 +16,7 @@ pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
     if !entry.signature.parameters.is_empty()
         || entry.signature.results != [crate::VirType::U64]
         || unit.specs.predicate_actions().is_empty()
+        || !rooted_calls(unit)
     {
         return false;
     }
@@ -36,16 +37,8 @@ pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
             if !interfaces.is_empty() || !block.parameters.is_empty() {
                 return false;
             }
-        } else {
-            if !unchanged_interface(unit, function, &interfaces) {
-                return false;
-            }
-            // Only leaf callees actually used by the entry are admitted. This
-            // excludes SCCs and unrelated declarations from the bounded profile.
-            if !entry.blocks.iter().flat_map(|b| &b.instructions).any(|i|
-                matches!(&i.instruction, I::Call { target, .. } if target.symbol == function.name)) {
-                return false;
-            }
+        } else if !unchanged_interface(unit, function, &interfaces) {
+            return false;
         }
         // Active borrowed interfaces still have a straight-line body.
         if interfaces.iter().any(|i| i.in_place) && function.blocks.len() != 1 {
@@ -74,15 +67,7 @@ pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
                                 | crate::VirIntegerPredicate::NotEqual
                         );
                     }
-                    I::Call { target, .. } => {
-                        return function.id == entry.id
-                            && unit.runtime.functions.iter().any(|callee| {
-                                callee.id != entry.id
-                                    && callee.name == target.symbol
-                                    && callee.signature == target.signature
-                                    && callee.contract == target.contract
-                            });
-                    }
+                    I::Call { .. } => return true, // checked by rooted_calls
                     I::ObjectDrop { access, .. }
                     | I::ObjectTransfer { access, .. }
                     | I::ResourceStorageReset { access, .. } => {
@@ -137,6 +122,95 @@ pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
     })
 }
 
+/// Require one rooted DAG, not just a reachable set: a reachable cycle is
+/// still recursion, and a disconnected acyclic declaration is not a client.
+fn rooted_calls(unit: &crate::VirUnit) -> bool {
+    use crate::VirInstruction as I;
+    use std::collections::BTreeMap;
+    let functions = &unit.runtime.functions;
+    let names: BTreeMap<_, _> = functions.iter().map(|f| (&f.name, f)).collect();
+    let mut incoming: BTreeMap<_, usize> = functions.iter().map(|f| (f.id, 0)).collect();
+    if names.len() != functions.len() || incoming.len() != functions.len() {
+        return false;
+    }
+    let mut edges = BTreeMap::new();
+    for f in functions {
+        let mut children = Vec::new();
+        for i in f.blocks.iter().flat_map(|b| &b.instructions) {
+            let I::Call { target, .. } = &i.instruction else {
+                continue;
+            };
+            let Some(callee) = names.get(&target.symbol) else {
+                return false;
+            };
+            if callee.id == unit.runtime.entry
+                || callee.signature != target.signature
+                || callee.contract != target.contract
+            {
+                return false;
+            }
+            if f.id != unit.runtime.entry && (!children.is_empty() || !owner_relay(unit, f, callee))
+            {
+                return false;
+            }
+            *incoming.get_mut(&callee.id).unwrap() += 1;
+            children.push(callee.id);
+        }
+        edges.insert(f.id, children);
+    }
+    covers_dag(incoming, edges, vec![unit.runtime.entry])
+}
+
+/// A relay only moves the owner through one call. In particular it cannot
+/// open the package, concatenate segments, borrow it, or touch its heap.
+/// Actual argument snapshots and the returned permission are checked by the
+/// resource adapter, not inferred from these syntactic restrictions.
+fn owner_relay(unit: &crate::VirUnit, f: &crate::VirFunction, callee: &crate::VirFunction) -> bool {
+    use crate::VirInstruction as I;
+    let [block] = f.blocks.as_slice() else {
+        return false;
+    };
+    let pre = |id| {
+        unit.specs
+            .predicate_interfaces()
+            .iter()
+            .find(|i| i.function == id && !i.ensures)
+    };
+    let (Some(source), Some(target)) = (pre(f.id), pre(callee.id)) else {
+        return false;
+    };
+    if source.predicate != target.predicate
+        || unit.specs.helper_applications.iter().any(|app| {
+            (app.function == f.id.get() || app.function == callee.id.get())
+                && unit
+                    .specs
+                    .helpers
+                    .get(app.helper as usize)
+                    .is_none_or(|helper| helper.definition.induction.is_some())
+        })
+        || unit
+            .specs
+            .predicate_interfaces()
+            .iter()
+            .any(|i| (i.function == f.id || i.function == callee.id) && i.in_place)
+        || unit
+            .specs
+            .predicate_actions()
+            .iter()
+            .any(|a| a.location.function() == f.id)
+    {
+        return false;
+    }
+    let crate::VirTerminator::Return { values } = &block.terminator.terminator else {
+        return false;
+    };
+    block.instructions.iter().all(|i| match &i.instruction {
+        I::Call { results, .. } => matches!((results.as_slice(), values.as_slice()), ([pointer, _], [returned, _]) if pointer.id == *returned),
+        I::Constant { .. } | I::PermissionMove { .. } => true,
+        _ => false,
+    })
+}
+
 /// Only explicit, independently validated invariant cuts may break cycles.
 fn acyclic_between_invariants(unit: &crate::VirUnit, function: &crate::VirFunction) -> bool {
     use crate::VirTerminator;
@@ -183,10 +257,18 @@ fn acyclic_between_invariants(unit: &crate::VirUnit, function: &crate::VirFuncti
         }
         edges.insert(block.id, targets);
     }
-    let mut ready: Vec<_> = incoming
+    let ready = incoming
         .iter()
         .filter_map(|(id, n)| (*n == 0).then_some(*id))
         .collect();
+    edges.len() == function.blocks.len() && covers_dag(incoming, edges, ready)
+}
+
+fn covers_dag<T: Copy + Ord>(
+    mut incoming: std::collections::BTreeMap<T, usize>,
+    edges: std::collections::BTreeMap<T, Vec<T>>,
+    mut ready: Vec<T>,
+) -> bool {
     let mut visited = 0;
     while let Some(id) = ready.pop() {
         visited += 1;
@@ -198,7 +280,7 @@ fn acyclic_between_invariants(unit: &crate::VirUnit, function: &crate::VirFuncti
             }
         }
     }
-    visited == function.blocks.len()
+    visited == incoming.len()
 }
 
 fn unchanged_interface(

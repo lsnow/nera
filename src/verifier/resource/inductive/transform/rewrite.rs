@@ -89,18 +89,7 @@ impl<'a, const N: usize> PackageRewrite<'a, N> {
     }
 
     pub(super) fn fresh(&mut self) -> Result<InductiveInstanceId, InductiveCheckError> {
-        let output = &mut self.candidate;
-        let id = InductiveInstanceId(output.next_predicate_scope);
-        output.next_predicate_scope = output
-            .next_predicate_scope
-            .checked_add(1)
-            .ok_or(InductiveCheckError::Resource(PredicateError::Budget))?;
-        if output.predicates.sealed_inductive.contains_key(&id)
-            || output.predicates.inductive.values().any(|i| i.id == id)
-        {
-            return Err(invalid());
-        }
-        Ok(id)
+        self.candidate.fresh_inductive_id()
     }
 
     pub(super) fn rebuild(

@@ -156,6 +156,32 @@ impl AbstractAllocation {
         self.scalar_contents.4.clear();
     }
 
+    /// Only current, valid typed cells. The caller must still translate both
+    /// allocation identities; no pointer capabilities leave the CFG here.
+    pub(in crate::verifier) fn raw_observations<'a>(
+        &'a self,
+        memory: &'a crate::VirMemorySchema,
+    ) -> impl Iterator<Item = (ByteRange, VirMemoryAccess, AbstractPointer)> + 'a {
+        let AddressContents(cells) = &self.scalar_contents.4;
+        cells.keys().filter_map(|&(range, access)| {
+            let pointer = self.address_content(range, access)?;
+            self.accepts_empty_raw_slot(memory, access, range)
+                .then_some((range, access, pointer))
+        })
+    }
+
+    /// Locations only: raw addresses and their origins stay local to the CFG.
+    pub(in crate::verifier) fn observed_empty_raw_slots<'a>(
+        &'a self,
+        memory: &'a crate::VirMemorySchema,
+    ) -> impl Iterator<Item = ResourcePayloadKey> + 'a {
+        self.raw_observations(memory)
+            .filter_map(|(range, access, _)| {
+                let key = ResourcePayloadKey::new(range.start(), access);
+                (!self.object_state().resource_payloads().contains_key(&key)).then_some(key)
+            })
+    }
+
     pub(in crate::verifier) fn address_content(
         &self,
         range: ByteRange,

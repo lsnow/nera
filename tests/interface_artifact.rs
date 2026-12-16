@@ -260,6 +260,43 @@ fn equal_public_shape_cannot_bind_evidence_to_a_changed_dependency() {
 }
 
 #[test]
+fn opaque_types_must_not_be_projected_as_transparent_structs_in_v1() {
+    let project = |lib: &str| {
+        session(
+            &[
+                (
+                    "app",
+                    "module app; use lib::make; fn main()->u64 {return make();}",
+                ),
+                ("lib", lib),
+            ],
+            Default::default(),
+        )
+        .analyze("app")
+        .unwrap()
+        .interface_artifact()
+    };
+    let source = "module lib; pub opaque struct Hidden { private_value:u64, } pub fn make()->u64 {return 42;}";
+    let transparent = project(&source.replace("opaque ", "")).unwrap();
+    let ty = transparent
+        .modules()
+        .iter()
+        .flat_map(|m| &m.types)
+        .next()
+        .unwrap();
+    let InterfaceNominalKind::Struct { fields } = &ty.kind else {
+        panic!()
+    };
+    assert_eq!(fields[0].name, "private_value");
+    assert_eq!(
+        project(source),
+        Err(InterfaceArtifactError::Inconsistent(
+            "opaque types are not part of artifact v1"
+        ))
+    );
+}
+
+#[test]
 fn explicit_contracts_bind_local_evidence_but_remain_outside_v1() {
     use nera::verifier::summary::SummaryValidationError;
     let app = include_str!("../spec/cases/modules/arena/app.nera");

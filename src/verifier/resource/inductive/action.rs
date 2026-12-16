@@ -65,7 +65,7 @@ pub fn transfer_action(
 }
 
 // Binding and branch validation share one operation budget.
-fn transfer_action_with_budget(
+pub(super) fn transfer_action_with_budget(
     input: &ResourceState,
     memory: &VirMemorySchema,
     definition: &InductiveResourceDefinition,

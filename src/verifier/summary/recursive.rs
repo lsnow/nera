@@ -218,6 +218,7 @@ fn same_resources(a: &ReturnWorld, b: &ReturnWorld) -> bool {
     // Exact resource/loan must-fact equality is a conservative subdomain.
     // No fieldwise permission join can mix two incompatible resource worlds.
     a.resources == b.resources
+        && a.links == b.links
         && a.borrow_restoration == b.borrow_restoration
         && a.values.len() == b.values.len()
 }
@@ -237,6 +238,7 @@ pub(crate) fn covers(candidate: &FunctionSummary, observed: &FunctionSummary) ->
         || candidate.results != observed.results
         || candidate.inputs != observed.inputs
         || candidate.input_resources != observed.input_resources
+        || candidate.link_requirements != observed.link_requirements
     {
         return false;
     }

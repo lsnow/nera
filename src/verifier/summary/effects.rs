@@ -11,6 +11,10 @@ use std::cell::RefCell;
 pub(crate) enum EffectKind {
     Read,
     Write,
+    // The pointer anchors the sealed input, not the hidden child. Never
+    // fabricate a loan ID or treat these bytes as a field of the root.
+    ChildRead,
+    ChildWrite,
     Free,
     Allocate,
 }
@@ -64,6 +68,53 @@ impl SummaryTransferContext<'_> {
             journal.incomplete = true;
         } else {
             journal.events.push(event);
+        }
+    }
+    /// Preserve the closed callee's full may-effects, not just the net heap
+    /// difference (which is empty for an unchanged package). The adapter has
+    /// checked the one-owner profile and the actual opaque input at offset 0.
+    pub(crate) fn forward_owner_effects(
+        self,
+        root: AbstractPointer,
+        input: &InductiveInput,
+        effects: &SummaryEffects,
+    ) {
+        for (effects, direct, child) in [
+            (&effects.may_read, EffectKind::Read, EffectKind::ChildRead),
+            (
+                &effects.may_write,
+                EffectKind::Write,
+                EffectKind::ChildWrite,
+            ),
+        ] {
+            let Knowledge::Known(ranges) = effects else {
+                self.journal.borrow_mut().incomplete = true;
+                return;
+            };
+            for footprint in ranges {
+                let kind = match &footprint.resource {
+                    ResourceName::Input {
+                        parameter,
+                        payload_offsets,
+                    } if *parameter == input.pointer && payload_offsets.is_empty() => direct,
+                    ResourceName::InductiveChild { parameter } if *parameter == input.pointer => {
+                        child
+                    }
+                    _ => {
+                        self.journal.borrow_mut().incomplete = true;
+                        return;
+                    }
+                };
+                let SummaryRange::Exact(range) = footprint.range else {
+                    self.journal.borrow_mut().incomplete = true;
+                    return;
+                };
+                self.record(EffectEvent {
+                    kind,
+                    pointer: Some(root),
+                    range: AbstractByteRange::Exact(range),
+                });
+            }
         }
     }
     pub fn call(

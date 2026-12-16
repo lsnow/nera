@@ -1,0 +1,18 @@
+// Two independent calls, distinct allocations, same relative address facts.
+struct Record { peer:ptr<Record>, value:u64, }
+fn main()->u64 {
+    let a=alloc<Record>(1); let b=alloc<Record>(1);
+    a.peer=&raw mut *b; a.value=10; b.peer=null<Record>(); b.value=11;
+    let first=consume(b,a);
+    let c=alloc<Record>(1); let d=alloc<Record>(1);
+    c.peer=&raw mut *d; c.value=9; d.peer=null<Record>(); d.value=12;
+    let second=consume(d,c);
+    return first+second;
+}
+fn consume(target:Own<Record>,source:Own<Record>)->u64 {
+    assert source.peer == &raw mut *target;
+    assert target.peer == null<Record>();
+    let sum=source.value+target.value;
+    free(source); free(target);
+    return sum;
+}

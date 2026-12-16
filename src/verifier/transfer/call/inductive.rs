@@ -120,7 +120,8 @@ impl TransferBuilder<'_> {
                 let summary = closed.unwrap();
                 let root = prepared.root();
                 // authorizes_call limits outputs to one owner pair and all
-                // worlds to the original package, allowing only bounded head reads.
+                // worlds to the original package with bounded restored effects.
+                let forwarded = prepared.forwarded_owner();
                 let result = crate::verifier::PredicateBinding {
                     pointer: results[0].id,
                     permission: results[1].id,
@@ -158,6 +159,8 @@ impl TransferBuilder<'_> {
                             for (alternative, body) in alternatives.iter().enumerate() {
                                 for world in &body.worlds {
                                     worlds.push(WorldInstantiation {
+                                        entry_links: Vec::new(),
+                                        exit_links: Vec::new(),
                                         alternative,
                                         return_evidence: world.return_evidence,
                                         guard: body.guard.clone(),
@@ -175,6 +178,9 @@ impl TransferBuilder<'_> {
                                     });
                                 }
                             }
+                        }
+                        if let (Some(root), Some(journal)) = (forwarded, context.summary) {
+                            journal.forward_owner_effects(root, input, &summary.effects);
                         }
                         self.state = returned;
                         concatenation = witness;

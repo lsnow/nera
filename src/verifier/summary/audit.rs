@@ -8,6 +8,7 @@ use crate::{ProgramVerification, VerifierFinding, VirValueId};
 pub enum MappingLoss {
     Guard,
     AliasFrame,
+    LinkRequirement,
     AbiOrResource,
 }
 
@@ -21,6 +22,10 @@ pub struct ResourceSubstitution {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorldInstantiation {
+    /// Checked in the pre-consumption and post-installation states respectively.
+    /// Coordinates refer to this world's resource substitution, not SSA IDs.
+    pub entry_links: Vec<RawLink>,
+    pub exit_links: Vec<RawLink>,
     pub alternative: usize,
     pub return_evidence: usize,
     pub guard: Vec<SummaryGuard>,
@@ -57,6 +62,8 @@ impl CallObservation {
                 .map(|w| {
                     1 + w.guard.len()
                         + w.resources.len()
+                        + w.entry_links.len()
+                        + w.exit_links.len()
                         + w.results.len()
                         + effect_weight(&w.effects)
                 })

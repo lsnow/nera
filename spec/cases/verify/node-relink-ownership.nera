@@ -1,0 +1,63 @@
+// Transfer a node into a pair and back out while a different segment stays live.
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+predicate Chain(root:ptr<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>) {
+    if (root == end) { before == last; }
+    else {
+        exists next:ptr<Node>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Chain(next,end,root,last);
+    }
+}
+fn main()->u64 {
+    let end=null<Node>();
+    let left=alloc<Node>(1); let right=alloc<Node>(1); let item=alloc<Node>(1);
+    let a=&raw mut *left; let b=&raw mut *right; let x=&raw mut *item;
+    left.value=10; left.prev=end; left.next=b;
+    right.value=12; right.prev=a; right.next=end;
+    item.value=20; item.prev=end; item.next=end;
+
+    // This segment has the same external neighbors, but does not own item.
+    let other=alloc<Node>(1); let y=&raw mut *other;
+    other.value=99; other.prev=a; other.next=b;
+    fold Chain(b,b,other,y);
+    fold Chain(other,b,left,y);
+    unfold Chain(other,b,left,y);
+
+    fold Chain(end,end,right,b);
+    fold Chain(right,end,left,b);
+    fold Chain(left,end,end,b);
+    unfold Chain(left,end,end,b);
+    unfold Chain(right,end,left,b);
+    item.prev=a; item.next=b;
+    left.next=x; right.prev=x;
+    fold Chain(right,end,item,b);
+    fold Chain(item,end,left,b);
+    fold Chain(left,end,end,b);
+
+    unfold Chain(left,end,end,b);
+    unfold Chain(item,end,left,b);
+    unfold Chain(right,end,item,b);
+    left.next=b; right.prev=a;
+    item.prev=end; item.next=end;
+    fold Chain(right,end,left,b);
+    fold Chain(left,end,end,b);
+
+    // Of the main chain, only the detached node is writable and releasable here.
+    item.value=21;
+    let detached=item.value;
+    free(item);
+    finish Chain(item,end,left,b);
+    unfold Chain(left,end,end,b);
+    unfold Chain(right,end,left,b);
+    assert left.next == b; assert right.prev == a;
+    assert other.prev == a; assert other.next == b;
+    let answer=left.value+right.value+detached;
+    unfold Chain(b,b,other,y); finish Chain(b,b,other,y);
+    free(other); finish Chain(other,b,left,y);
+    unfold Chain(end,end,right,b); finish Chain(end,end,right,b);
+    free(right); free(left);
+    finish Chain(right,end,left,b);
+    finish Chain(left,end,end,b);
+    return answer;
+}

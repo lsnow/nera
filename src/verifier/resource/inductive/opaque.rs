@@ -190,7 +190,7 @@ pub(super) fn transfer(
         changed.opening = Some(cleanup::Opening {
             id,
             source_action: None,
-            tail_finished: false,
+            tail: cleanup::TailReceipt::Pending,
         });
         changed.construction = Construction::OpaqueOpen(Box::new(opening));
         Ok(output)
@@ -201,7 +201,10 @@ pub(super) fn transfer(
         let carrier = &opening.carrier;
         if parent.folded
             || tail_holder != opening.tail_holder
-            || parent.opening.as_ref().is_none_or(|o| o.tail_finished)
+            || parent
+                .opening
+                .as_ref()
+                .is_none_or(|o| o.tail != cleanup::TailReceipt::Pending)
             || !input
                 .allocation(carrier.allocation)
                 .is_some_and(|a| opening.restored(a))

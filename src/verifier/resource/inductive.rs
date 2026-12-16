@@ -22,6 +22,7 @@ mod join;
 mod loops;
 mod opaque;
 mod package;
+pub(in crate::verifier) mod relink;
 mod scalar;
 pub mod transform;
 pub use scalar::ScalarIdentity;
@@ -382,6 +383,42 @@ impl BranchObservations<VirMemoryAccess, BranchAtom, AbstractPointer> for Observ
             .head
             .filter(|_| root == self.shape.root)
             .ok_or(LogicError::Unbound)?;
+        let (pointee, cell, access) = self.address_cell(field)?;
+        let address = self
+            .state
+            .allocation(id)
+            .and_then(|a| a.address_content(cell, access))
+            .ok_or(LogicError::Unproved)?;
+        if let AbstractProvenance::Known(target) = address.provenance()
+            && self
+                .state
+                .allocation(target)
+                .is_none_or(|a| a.liveness() != LivenessState::Live)
+        {
+            return Err(LogicError::Unproved);
+        }
+        Ok(BranchValue::Address {
+            pointee,
+            value: address,
+        })
+    }
+
+    fn scalar_field(
+        &self,
+        root: u32,
+        offset: u64,
+        access: VirMemoryAccess,
+        time: ObservationTime,
+    ) -> Result<TypedLogicValue<VirMemoryAccess, BranchAtom, ()>, LogicError> {
+        self.observe_scalar(root, offset, access, time)
+    }
+}
+
+impl Observations<'_> {
+    fn address_cell(
+        &self,
+        field: u32,
+    ) -> Result<(VirMemoryAccess, ByteRange, VirMemoryAccess), LogicError> {
         let schema = crate::vir::inductive_schema::Schema(self.memory);
         let pointee = schema
             .raw_field(self.shape.pointee, field)
@@ -420,25 +457,9 @@ impl BranchObservations<VirMemoryAccess, BranchAtom, AbstractPointer> for Observ
             .size_bytes;
         let cell =
             ByteRange::from_start_and_length(offset, size).map_err(|_| LogicError::Unbound)?;
-        let address = self
-            .state
-            .allocation(id)
-            .and_then(|a| a.address_content(cell, access))
-            .ok_or(LogicError::Unproved)?;
-        if let AbstractProvenance::Known(target) = address.provenance()
-            && self
-                .state
-                .allocation(target)
-                .is_none_or(|a| a.liveness() != LivenessState::Live)
-        {
-            return Err(LogicError::Unproved);
-        }
-        Ok(BranchValue::Address {
-            pointee,
-            value: address,
-        })
+        Ok((pointee, cell, access))
     }
-    fn scalar_field(
+    fn observe_scalar(
         &self,
         root: u32,
         offset: u64,

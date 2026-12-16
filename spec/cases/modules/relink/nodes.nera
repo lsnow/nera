@@ -8,17 +8,23 @@ pub struct Removed { rest:Pair, detached:Own<Node>, }
 pub fn single(value:u64)->Own<Node> {
     let p=alloc<Node>(1);
     p.value=value; p.prev=null<Node>(); p.next=null<Node>();
+    assert p.prev == null<Node>(); assert p.next == null<Node>();
     return p;
 }
 pub fn adjacent()->Pair {
     let left=single(10); let right=single(12);
     left.next=&raw mut *right; right.prev=&raw mut *left;
+    assert left.prev == null<Node>(); assert right.next == null<Node>();
+    assert left.next == &raw mut *right; assert right.prev == &raw mut *left;
     return Pair { left:left, right:right, };
 }
 pub fn insert(pair:Pair,item:Own<Node>)->Triple {
     let left=pair.left; let right=pair.right;
     item.prev=&raw mut *left; item.next=&raw mut *right;
     left.next=&raw mut *item; right.prev=&raw mut *item;
+    assert left.prev == null<Node>(); assert right.next == null<Node>();
+    assert left.next == &raw mut *item; assert right.prev == &raw mut *item;
+    assert item.prev == &raw mut *left; assert item.next == &raw mut *right;
     return Triple { left:left, item:item, right:right, };
 }
 pub fn remove(chain:Triple)->Removed {
@@ -27,6 +33,9 @@ pub fn remove(chain:Triple)->Removed {
     assert item.prev == &raw mut *left; assert item.next == &raw mut *right;
     left.next=&raw mut *right; right.prev=&raw mut *left;
     item.prev=null<Node>(); item.next=null<Node>();
+    assert left.prev == null<Node>(); assert right.next == null<Node>();
+    assert left.next == &raw mut *right; assert right.prev == &raw mut *left;
+    assert item.prev == null<Node>(); assert item.next == null<Node>();
     let rest=Pair { left:left, right:right, };
     return Removed { rest:rest, detached:item, };
 }

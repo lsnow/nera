@@ -147,7 +147,7 @@ pub(crate) fn project(
             ),
         })
         .collect();
-    let input_resources = projector.resources(entry);
+    let input_resources = projector.resources(entry, None);
     let input_shape = input_resources.iter().map(|r| r.name.clone()).collect();
     let input_names = projector.names.clone();
     // World-relative effects are a bounded projection of the shared journal,
@@ -267,7 +267,7 @@ pub(crate) fn project(
         if !conditional_borrow_world_matches(abi, &guard, &values, program.runtime().memory) {
             projector.losses.insert(SummaryLoss::ResourceProjection);
         }
-        let resources = projector.resources(state);
+        let resources = projector.resources(state, Some(program.runtime().memory));
         let mut borrow_restoration = Vec::new();
         for (&loan, &index) in &projector.loans.clone() {
             if let Some(current) = state.loan(loan)
@@ -343,7 +343,18 @@ pub(crate) fn project(
                 exit,
             });
         }
+        let links = if inductive.is_none() {
+            links::observe(
+                state,
+                program.runtime().memory,
+                &projector.names,
+                binding.config.max_summary_evidence,
+            )
+        } else {
+            Vec::new()
+        };
         let world = ReturnWorld {
+            links,
             effects: if effects_fit {
                 projector.effects(&cfg.summary_events).0
             } else {
@@ -508,6 +519,8 @@ pub(crate) fn project(
         results: function.signature.results.clone(),
         inputs,
         input_resources,
+        link_requirements: Vec::new(),
+        link_shape: Vec::new(),
         input_shape,
         effects,
         normal_returns: Knowledge::Known(alternatives),
@@ -811,18 +824,28 @@ impl Projector<'_> {
                 unknown = true;
                 continue;
             };
-            let name = if let AbstractAllocationId::InductiveLoan { parent, .. } = id {
+            let child_root = match (event.kind, id) {
+                (EffectKind::ChildRead | EffectKind::ChildWrite, root) => Some(root),
+                (
+                    EffectKind::Read | EffectKind::Write,
+                    AbstractAllocationId::InductiveLoan { parent, .. },
+                ) => Some(AbstractAllocationId::External(parent)),
+                (_, AbstractAllocationId::InductiveLoan { .. }) => {
+                    unknown = true;
+                    continue;
+                }
+                _ => None,
+            };
+            let name = if let Some(root) = child_root {
                 let Some(ResourceName::Input {
                     parameter,
                     payload_offsets,
-                }) = self.names.get(&AbstractAllocationId::External(parent))
+                }) = self.names.get(&root)
                 else {
                     unknown = true;
                     continue;
                 };
-                if !matches!(event.kind, EffectKind::Read | EffectKind::Write)
-                    || !payload_offsets.is_empty()
-                {
+                if !payload_offsets.is_empty() {
                     unknown = true;
                     continue;
                 }
@@ -841,12 +864,12 @@ impl Projector<'_> {
                 range: self.range(event.range),
             };
             match event.kind {
-                EffectKind::Read => {
+                EffectKind::Read | EffectKind::ChildRead => {
                     if !reads.contains(&footprint) {
                         reads.push(footprint);
                     }
                 }
-                EffectKind::Write => {
+                EffectKind::Write | EffectKind::ChildWrite => {
                     if !writes.contains(&footprint) {
                         writes.push(footprint);
                     }
@@ -1102,7 +1125,11 @@ impl Projector<'_> {
             }
         }
     }
-    fn resources(&mut self, state: &ResourceState) -> Vec<ResourcePostState> {
+    fn resources(
+        &mut self,
+        state: &ResourceState,
+        exit_memory: Option<&crate::VirMemorySchema>,
+    ) -> Vec<ResourcePostState> {
         let mut resources = Vec::new();
         for (id, name) in self.names.clone() {
             let Some(allocation) = state.allocation(id) else {
@@ -1122,7 +1149,7 @@ impl Projector<'_> {
                         .unwrap_or(Knowledge::Unknown),
                 })
                 .collect();
-            let payloads = allocation
+            let mut payloads: Vec<_> = allocation
                 .object_state()
                 .resource_payloads()
                 .iter()
@@ -1139,6 +1166,25 @@ impl Projector<'_> {
                     },
                 })
                 .collect();
+            // Symbolic inputs need not have preseeded move paths. A current
+            // typed address observation proves absence of authority, not the
+            // address itself. Never mutate the sealed heap to export this fact.
+            if let Some(memory) = exit_memory
+                && matches!(name, ResourceName::Input { .. })
+            {
+                let remaining = crate::verifier::VERIFIER_RESOURCE_PAYLOAD_MAX_ENTRIES
+                    .saturating_sub(payloads.len());
+                payloads.extend(
+                    allocation
+                        .observed_empty_raw_slots(memory)
+                        .take(remaining)
+                        .map(|key| PayloadState {
+                            offset: key.offset_bytes(),
+                            access: key.access(),
+                            state: SummaryMovePath::Moved,
+                        }),
+                );
+            }
             let storage = match (&name, id) {
                 (ResourceName::Input { .. }, _) => ResourceStorage::Input,
                 (_, AbstractAllocationId::VirAllocationSite(_)) => ResourceStorage::Heap,
@@ -1667,7 +1713,8 @@ mod tests {
                                 AbstractProvenance::Known(id),
                                 ResourceName::Fresh(0),
                             );
-                            let resources = projector.resources(state);
+                            let resources =
+                                projector.resources(state, Some(resolved.runtime().memory));
                             let object = resources
                                 .iter()
                                 .find(|r| r.name == ResourceName::Fresh(0))

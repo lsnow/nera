@@ -183,6 +183,96 @@ pub(super) fn callable_profile(summary: &FunctionSummary) -> bool {
     })) && seen.len() == package.returns.len()
 }
 
+/// Publication checks the actual callee worlds, independently of the event
+/// journal. For a pure relay only the physical input coordinate may change.
+pub(super) fn relay_matches(
+    relay: &FunctionSummary,
+    body: &FunctionSummary,
+    edge: &audit::CallObservation,
+) -> bool {
+    let (Some(outer), Some(inner)) = (&relay.inductive, &body.inductive) else {
+        return false;
+    };
+    let ([to], [from]) = (outer.inputs.as_slice(), inner.inputs.as_slice()) else {
+        return false;
+    };
+    if outer.in_place
+        || inner.in_place
+        || from.predicate != to.predicate
+        || !body.closed
+        || body.state != SummaryState::Closed
+        || !body.audit_complete
+        || edge.concatenation.is_some()
+        || edge.mapping_loss.is_some()
+        || edge.worlds.len() != body.return_count
+        || edge.worlds.is_empty()
+    {
+        return false;
+    }
+    let Knowledge::Known(alternatives) = &body.normal_returns else {
+        return false;
+    };
+    use crate::verifier::{AbstractProvenance, AbstractValue};
+    let Some((_, Some(AbstractValue::Pointer(root)))) = edge.arguments.get(from.pointer) else {
+        return false;
+    };
+    let AbstractProvenance::Known(allocation) = root.provenance() else {
+        return false;
+    };
+    let formal = ResourceName::Input {
+        parameter: from.pointer,
+        payload_offsets: vec![],
+    };
+    let Some(input) = body.input_resources.iter().find(|r| r.name == formal) else {
+        return false;
+    };
+    let mapping = audit::ResourceSubstitution {
+        formal,
+        allocation,
+        base: 0,
+        size: input.size,
+    };
+    let mut observed = edge.worlds.iter();
+    for (index, alternative) in alternatives.iter().enumerate() {
+        for world in &alternative.worlds {
+            let Some(actual) = observed.next() else {
+                return false;
+            };
+            if actual.resources.as_slice() != std::slice::from_ref(&mapping)
+                || !matches!(actual.results.as_slice(), [AbstractValue::Pointer(p), AbstractValue::Permission(q)]
+                    if p == root && q.provenance() == root.provenance() && q.availability() == PermissionAvailability::Available)
+                || actual.alternative != index
+                || actual.return_evidence != world.return_evidence
+                || actual.guard != alternative.guard
+                || actual.effects != world.effects
+                || world.effects != body.effects
+            {
+                return false;
+            }
+        }
+    }
+    let mut expected = body.effects.clone();
+    for effects in [&mut expected.may_read, &mut expected.may_write] {
+        let Knowledge::Known(ranges) = effects else {
+            return false;
+        };
+        for range in ranges {
+            match &mut range.resource {
+                ResourceName::Input { parameter, .. }
+                | ResourceName::InductiveChild { parameter }
+                    if *parameter == from.pointer =>
+                {
+                    *parameter = to.pointer
+                }
+                _ => return false,
+            }
+        }
+    }
+    observed.next().is_none()
+        && relay.effects == expected
+        && matches!(&relay.normal_returns, Knowledge::Known(returns) if returns.iter().flat_map(|a| &a.worlds).all(|w| w.effects == expected))
+}
+
 pub(in crate::verifier) fn authorizes_call(
     summary: &FunctionSummary,
     interface: &Interface,

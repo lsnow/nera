@@ -52,12 +52,100 @@ fn node_relink_native_execution_is_distinct_from_resource_proof() {
     ));
     let local = output.vir().unwrap();
     assert_interpreter_matches_native("node-relink", local);
-    assert_program_resource_ledger(local, 3, None);
+    assert_program_resource_ledger(local, 3, Some(321));
 
-    // The three-module target is admitted but not statically proved. Do not
-    // weaken the verified-only allocation ledger to admit this probe.
+    // Execution and the verified-only ledger remain distinct checks. P4
+    // establishes the consumer links before admitting this program here.
     let modules = node_relink::modules(node_relink::NODES);
     assert_interpreter_matches_native("node-relink-modules", &modules);
+    // The client releases the original item (third allocation), then the
+    // restored pair in its original left/right allocation order.
+    assert_program_resource_ledger(&modules, 3, Some(312));
+}
+
+#[test]
+fn n01_node_window_erases_proof_actions_and_keeps_native_cleanup() {
+    let name = "node-window.nera";
+    let source = include_str!("../spec/cases/verify/node-window.nera");
+    let output = analyze(&SourceFile::from_text(name, source));
+    let window = output.vir().unwrap();
+    assert_interpreter_matches_native("node-window", window);
+    assert_program_resource_ledger(window, 7, Some(7654321));
+
+    // Remove only ghost actions. Keep runtime assertions and every write.
+    let plain = source
+        .lines()
+        .map(|line| {
+            if ["fold ", "unfold ", "finish "]
+                .iter()
+                .any(|prefix| line.trim_start().starts_with(prefix))
+            {
+                " ".repeat(line.len())
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_ne!(plain, source);
+    let plain = analyze(&SourceFile::from_text(name, plain));
+    let plain = plain.vir().unwrap();
+    let assembly = |unit: &ValidatedVirUnit| {
+        let resolved = unit.resolve().unwrap();
+        let machine = X86_64_UNKNOWN_LINUX_GNU
+            .codegen_program(resolved.runtime())
+            .unwrap();
+        X86_64_UNKNOWN_LINUX_GNU.emit_assembly(&machine).unwrap()
+    };
+    assert_eq!(assembly(window), assembly(plain));
+}
+
+#[test]
+fn n02_detached_node_has_its_original_native_allocation() {
+    let source = include_str!("../spec/cases/verify/node-relink-ownership.nera");
+    let output = analyze(&SourceFile::from_text("node-relink-ownership.nera", source));
+    let unit = output.vir().unwrap();
+    assert_interpreter_matches_native("node-relink-ownership", unit);
+    // The third allocation is the input node. It must be released first,
+    // not one of the remaining pair or the independent fourth allocation.
+    assert_program_resource_ledger(unit, 4, Some(3421));
+}
+
+#[test]
+fn n04_ended_node_loans_allow_detached_then_remaining_cleanup() {
+    let source = include_str!("../spec/cases/verify/node-lifetime.nera");
+    let output = analyze(&SourceFile::from_text("node-lifetime.nera", source));
+    let unit = output.vir().unwrap();
+    assert_interpreter_matches_native("node-lifetime", unit);
+    assert_program_resource_ledger(unit, 3, Some(321));
+}
+
+#[test]
+fn n05_native_replacements_check_cleanup_independently_of_return_value() {
+    let replace = include_str!("../spec/cases/verify/node-relink-replace.nera");
+    let frame = include_str!("../spec/cases/verify/node-relink-frame.nera");
+    for (name, source, count, order) in [
+        ("node-relink-replace", replace, 3, 321),
+        ("node-relink-frame", frame, 5, 35214),
+    ] {
+        let output = analyze(&SourceFile::from_text(format!("{name}.nera"), source));
+        let unit = output.vir().unwrap();
+        assert_interpreter_matches_native(name, unit);
+        assert_program_resource_ledger(unit, count, Some(order));
+    }
+    // A different but legal cleanup order keeps the sum and counts. The
+    // independent ledger must nevertheless detect the changed identities.
+    let swapped = replace.replace("free(right); free(left);", "free(left); free(right);");
+    assert_ne!(swapped, replace);
+    let output = analyze(&SourceFile::from_text("swapped.nera", swapped));
+    let unit = output.vir().unwrap();
+    assert_program_resource_ledger(unit, 3, Some(312));
+    let resolved = unit.resolve().unwrap();
+    let machine = X86_64_UNKNOWN_LINUX_GNU
+        .codegen_program(resolved.runtime())
+        .unwrap();
+    let assembly = X86_64_UNKNOWN_LINUX_GNU.emit_assembly(&machine).unwrap();
+    assert_eq!(run_resource_ledger(&assembly, 3, Some(321)), 124);
 }
 
 #[test]
@@ -128,6 +216,21 @@ fn inductive_unknown_tail_call_preserves_native_result_and_real_cleanup() {
             .is_memory_checked_core0()
     );
     assert_interpreter_matches_native("inductive-call", unit);
+    assert_program_resource_ledger(unit, 2, None);
+}
+
+#[test]
+fn inductive_relays_preserve_hidden_tail_and_exact_cleanup() {
+    let source = include_str!("../spec/cases/verify/inductive-relay.nera");
+    let output = analyze(&SourceFile::from_text("inductive-relay.nera", source));
+    let unit = output.vir().unwrap();
+    let program = unit.resolve().unwrap();
+    assert!(
+        nera::verify_program(&program, Default::default())
+            .unwrap()
+            .is_memory_checked_core0()
+    );
+    assert_interpreter_matches_native("inductive-relay", unit);
     assert_program_resource_ledger(unit, 2, None);
 }
 
@@ -1949,49 +2052,47 @@ fn assert_program_resource_ledger(
         .codegen_program(resolved.runtime())
         .unwrap();
     let assembly = X86_64_UNKNOWN_LINUX_GNU.emit_assembly(&machine).unwrap();
-    for omit_cleanup in [false, true] {
-        let artifact = NativeArtifact::create("resource-ledger");
-        let asm = artifact.directory.join("program.s");
-        let assembly = if omit_cleanup {
-            assembly.replace("call free@PLT", "nop")
-        } else {
-            assembly.clone()
-        };
-        std::fs::write(&asm, assembly).unwrap();
-        let mut command = Command::new("cc");
-        command.arg(format!("-DEXPECTED_ALLOCATIONS={allocations}"));
-        if let Some(order) = order {
-            command.arg(format!("-DEXPECTED_RELEASE_ORDER={order}"));
-        }
-        let build = command
-            .args([
-                "-no-pie",
-                "-std=c11",
-                "-Wl,--wrap=aligned_alloc",
-                "-Wl,--wrap=free",
-            ])
-            .arg(&asm)
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/count_resource.c"))
-            .arg("-o")
-            .arg(artifact.executable())
-            .output()
-            .unwrap();
-        std::fs::remove_file(&asm).unwrap();
-        assert!(
-            build.status.success(),
-            "{}",
-            String::from_utf8_lossy(&build.stderr)
-        );
-        let status = Command::new(artifact.executable()).status().unwrap();
-        assert_eq!(
-            status.code(),
-            Some(if omit_cleanup && allocations > 0 {
-                122
-            } else {
-                expected
-            })
-        );
+    assert_eq!(run_resource_ledger(&assembly, allocations, order), expected);
+    let omitted = assembly.replace("call free@PLT", "nop");
+    assert_eq!(
+        run_resource_ledger(&omitted, allocations, order),
+        if allocations > 0 { 122 } else { expected }
+    );
+}
+
+fn run_resource_ledger(assembly: &str, allocations: usize, order: Option<u64>) -> i32 {
+    let artifact = NativeArtifact::create("resource-ledger");
+    let asm = artifact.directory.join("program.s");
+    std::fs::write(&asm, assembly).unwrap();
+    let mut command = Command::new("cc");
+    command.arg(format!("-DEXPECTED_ALLOCATIONS={allocations}"));
+    if let Some(order) = order {
+        command.arg(format!("-DEXPECTED_RELEASE_ORDER={order}"));
     }
+    let build = command
+        .args([
+            "-no-pie",
+            "-std=c11",
+            "-Wl,--wrap=aligned_alloc",
+            "-Wl,--wrap=free",
+        ])
+        .arg(&asm)
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/count_resource.c"))
+        .arg("-o")
+        .arg(artifact.executable())
+        .output()
+        .unwrap();
+    std::fs::remove_file(&asm).unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    Command::new(artifact.executable())
+        .status()
+        .unwrap()
+        .code()
+        .expect("ledger process terminated by signal")
 }
 
 #[test]

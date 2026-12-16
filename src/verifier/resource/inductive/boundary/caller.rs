@@ -210,6 +210,18 @@ impl PreparedCall {
         view
     }
 
+    /// Only a directly forwarded opaque owner anchors a caller-relative
+    /// footprint. A concrete client or temporary concatenation is not a relay.
+    pub(in crate::verifier) fn forwarded_owner(&self) -> Option<AbstractPointer> {
+        (self.resume.is_none()
+            && self.borrowed.is_none()
+            && matches!(
+                self.caller.predicates.inductive[&self.holder].construction,
+                Construction::Opaque(_)
+            ))
+        .then_some(self.head.pointer)
+    }
+
     pub(in crate::verifier) fn root(&self) -> AbstractAllocationId {
         self.head.allocation
     }

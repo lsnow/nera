@@ -1,0 +1,92 @@
+// A real caller establishes a cut, edits only the window, then rejoins it.
+struct Entry { value:u64, back:ptr<Entry>, onward:ptr<Entry>, }
+predicate Span(root:ptr<Entry>,end:ptr<Entry>,before:ptr<Entry>,last:ptr<Entry>) {
+    if (root == end) { before == last; }
+    else {
+        exists step:ptr<Entry>=root.onward;
+        owns(root); initialized(root,0usize..1usize);
+        root.back == before;
+        Span(step,end,root,last);
+    }
+}
+lemma cut(a:ptr<Entry>,b:ptr<Entry>,c:ptr<Entry>,p:ptr<Entry>,m:ptr<Entry>,q:ptr<Entry>) {
+    requires Span(a,c,p,q) && decomposes(Span(a,c,p,q),b,m);
+    ensures Span(a,b,p,m) * Span(b,c,m,q);
+    induction a;
+}
+lemma join_segments(a:ptr<Entry>,b:ptr<Entry>,c:ptr<Entry>,p:ptr<Entry>,m:ptr<Entry>,q:ptr<Entry>) {
+    requires (Span(a,b,p,m) * Span(b,c,m,q)) && outside(Span(a,b,p,m),c);
+    ensures Span(a,c,p,q);
+    induction a;
+}
+fn main()->u64 {
+    let end=null<Entry>();
+    let lead=alloc<Entry>(1); let pre=alloc<Entry>(1);
+    let left=alloc<Entry>(1); let right=alloc<Entry>(1);
+    let post=alloc<Entry>(1); let last=alloc<Entry>(1); let item=alloc<Entry>(1);
+    let h=&raw mut *lead; let p=&raw mut *pre;
+    let a=&raw mut *left; let b=&raw mut *right;
+    let q=&raw mut *post; let z=&raw mut *last; let x=&raw mut *item;
+    lead.value=1; lead.back=end; lead.onward=p;
+    pre.value=2; pre.back=h; pre.onward=a;
+    left.value=10; left.back=p; left.onward=b;
+    right.value=12; right.back=a; right.onward=q;
+    post.value=3; post.back=b; post.onward=z;
+    last.value=4; last.back=q; last.onward=end;
+    item.value=20; item.back=end; item.onward=end;
+    assert item.back == end; assert item.onward == end;
+    fold Span(end,end,last,z);
+    fold Span(last,end,post,z);
+    fold Span(post,end,right,z);
+    fold Span(right,end,left,z);
+    fold Span(left,end,pre,z);
+    fold Span(pre,end,lead,z);
+    fold Span(lead,end,end,z);
+    unfold Span(lead,end,end,z) using cut(lead,left,end,end,pre,z);
+    unfold Span(left,end,pre,z);
+    unfold Span(right,end,left,z);
+    item.back=a; item.onward=b; left.onward=x; right.back=x;
+    fold Span(right,end,item,z);
+    fold Span(item,end,left,z);
+    fold Span(left,end,pre,z);
+    fold Span(lead,end,end,z) using join_segments(lead,left,end,end,pre,z);
+    unfold Span(lead,end,end,z) using cut(lead,left,end,end,pre,z);
+    unfold Span(left,end,pre,z);
+    unfold Span(item,end,left,z);
+    unfold Span(right,end,item,z);
+    assert left.onward == x; assert item.back == a;
+    assert item.onward == b; assert right.back == x;
+    assert left.back == p; assert right.onward == q;
+    left.onward=b; right.back=a; item.back=end; item.onward=end;
+    fold Span(right,end,left,z);
+    fold Span(left,end,pre,z);
+    assert item.back == end; assert item.onward == end;
+    let saved=item.value; free(item);
+    finish Span(item,end,left,z);
+    fold Span(lead,end,end,z) using join_segments(lead,left,end,end,pre,z);
+    unfold Span(lead,end,end,z) using cut(lead,left,end,end,pre,z);
+    fold Span(lead,end,end,z) using join_segments(lead,left,end,end,pre,z);
+    unfold Span(lead,end,end,z);
+    unfold Span(pre,end,lead,z);
+    unfold Span(left,end,pre,z);
+    unfold Span(right,end,left,z);
+    unfold Span(post,end,right,z);
+    unfold Span(last,end,post,z);
+    unfold Span(end,end,last,z);
+    finish Span(end,end,last,z);
+    assert lead.onward == p; assert pre.back == h;
+    assert pre.onward == a; assert left.back == p;
+    assert left.onward == b; assert right.back == a;
+    assert right.onward == q; assert post.back == b;
+    assert post.onward == z; assert last.back == q;
+    assert lead.back == end; assert last.onward == end;
+    let answer=left.value+right.value+saved;
+    free(last); free(post); free(right); free(left); free(pre); free(lead);
+    finish Span(last,end,post,z);
+    finish Span(post,end,right,z);
+    finish Span(right,end,left,z);
+    finish Span(left,end,pre,z);
+    finish Span(pre,end,lead,z);
+    finish Span(lead,end,end,z);
+    return answer;
+}

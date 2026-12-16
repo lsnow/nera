@@ -185,7 +185,7 @@ pub(super) fn transfer_empty_with_budget(
             opened.opening = Some(super::cleanup::Opening {
                 id: opening,
                 source_action: None,
-                tail_finished: false,
+                tail: Default::default(),
             });
         }
         EmptyEffect::Refold {

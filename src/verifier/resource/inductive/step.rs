@@ -171,11 +171,7 @@ pub(super) fn transfer_step_with_budget(
             let AbstractProvenance::Known(allocation) = pointer.provenance() else {
                 unreachable!()
             };
-            let id = InductiveInstanceId(output.next_predicate_scope);
-            output.next_predicate_scope = output
-                .next_predicate_scope
-                .checked_add(1)
-                .ok_or(resource(PredicateError::Budget))?;
+            let id = output.fresh_inductive_id()?;
             // Fold replaces one visible tail by one visible parent. Hidden
             // concrete construction records do not consume explicit-holder
             // capacity; they are backed by the existing allocation-slot budget.
@@ -295,7 +291,7 @@ pub(super) fn transfer_step_with_budget(
             opened.opening = Some(Opening {
                 id: opening,
                 source_action: None,
-                tail_finished: false,
+                tail: cleanup::TailReceipt::Pending,
             });
             output.predicates.inductive.insert(*holder, opened);
         }
@@ -309,7 +305,9 @@ pub(super) fn transfer_step_with_budget(
         } => {
             let parent = checked_parent(input, memory, definition, *holder, *instance)?;
             let head = check_opening(parent, *opening).map_err(resource)?;
-            if parent.stale || parent.opening.as_ref().unwrap().tail_finished {
+            if parent.stale
+                || parent.opening.as_ref().unwrap().tail != cleanup::TailReceipt::Pending
+            {
                 return Err(resource(PredicateError::InvalidBinding));
             }
             let child = ClosedPackage::visible(input, *tail, head.tail, budget)?;
@@ -432,7 +430,7 @@ impl ResourceState {
             return None;
         }
         let head = parent.construction.step()?;
-        if parent.opening.as_ref()?.tail_finished {
+        if parent.opening.as_ref()?.tail != cleanup::TailReceipt::Pending {
             return None;
         }
         let child = head.tail;

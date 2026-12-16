@@ -9,6 +9,7 @@ pub(crate) struct SummaryRegistry {
     // function's evidence/resources on each iteration.
     entries: BTreeMap<String, std::sync::Arc<FunctionSummary>>,
     assumptions: BTreeSet<String>,
+    pub(crate) links: links::Plan,
 }
 impl SummaryRegistry {
     pub fn new(binding: SummaryBinding) -> Self {
@@ -16,6 +17,7 @@ impl SummaryRegistry {
             binding,
             entries: BTreeMap::new(),
             assumptions: BTreeSet::new(),
+            links: Default::default(),
         }
     }
     pub fn get(&self, target: &crate::VirCallTarget) -> Option<&FunctionSummary> {
@@ -164,8 +166,37 @@ impl SummaryRegistry {
         self.entries
             .insert(name.into(), std::sync::Arc::new(summary.clone()));
     }
+    // A relay has exactly one real dependency. The declaration, observed
+    // edge and registered body must agree before publishing its own summary.
+    fn inductive_dependency_ready(&self, summary: &FunctionSummary) -> bool {
+        match (
+            summary.dependencies.as_slice(),
+            summary.call_uses.as_slice(),
+        ) {
+            ([], []) => true,
+            ([dep], [call]) => {
+                dep.state == SummaryState::Closed
+                    && call.outcome == CallSummaryOutcome::Applied
+                    && call.observation.dependency.as_ref() == Some(&dep.binding)
+                    && !self.is_inductive(&call.symbol)
+                    && self.entries.get(&call.symbol).is_some_and(|body| {
+                        body.binding == dep.binding
+                            && super::inductive::relay_matches(summary, body, &call.observation)
+                    })
+            }
+            _ => false,
+        }
+    }
+
     fn ready(&self, summary: &FunctionSummary) -> bool {
-        (summary.inductive.is_none() || super::inductive::callable_profile(summary))
+        self.links
+            .get(&summary.binding.function)
+            .map_or(&[][..], Vec::as_slice)
+            == summary.link_requirements
+            && summary.link_requirements == summary.link_shape
+            && (summary.inductive.is_none()
+                || (super::inductive::callable_profile(summary)
+                    && self.inductive_dependency_ready(summary)))
             && summary.audit_complete
             && summary.binding.unit == self.binding.unit
             && summary.binding.config == self.binding.config

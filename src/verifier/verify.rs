@@ -1,3 +1,4 @@
+mod links;
 mod recursive;
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -125,7 +126,7 @@ fn analyze_one(
     let proofs = prove_function_specs(program, function, &cfg, config)
         .ok_or(VerificationError::InvalidFinding)?;
 
-    let summary = super::summary::project(
+    let mut summary = super::summary::project(
         program,
         function,
         &cfg,
@@ -138,6 +139,15 @@ fn analyze_one(
         error,
     })?;
 
+    if let Some(facts) = summaries.links.get(&id) {
+        summary.bind_links(facts);
+        summary
+            .validate_structure(program, id, config)
+            .map_err(|error| VerificationError::Summary {
+                function: id,
+                error,
+            })?;
+    }
     Ok(FunctionVerification {
         summary,
         cfg,
@@ -371,6 +381,9 @@ pub fn verify_program(
             summaries.close(&function.name, &mut verification.summary);
             functions.insert(id, verification);
         }
+    }
+    if let Some(replayed) = links::refine(program, &contracts, config, &summary_unit, &functions) {
+        functions = replayed;
     }
     // Provisional SCC findings never escape. Diagnostics belong only to the
     // final closed replay or the untouched published-registry fallback.

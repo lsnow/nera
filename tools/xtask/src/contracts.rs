@@ -11,6 +11,7 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         "verifier::verify",
         "verifier::transfer::call",
         "verifier::resource::inductive",
+        "verifier::cfg::predicate::inductive::tests::",
         "frontend::hir::validation::spec",
         "vir::validate::spec",
     ]);
@@ -21,6 +22,7 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         "auxiliary_local",
         "auxiliary_split_local",
         "node_relink",
+        "interface_artifact",
         "contract_baseline",
         "contract_schema",
         "pure_contracts",
@@ -81,6 +83,11 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
     commands[2].extend([
         "auxiliary_specs_preserve_native_results_and_real_resource_cleanup",
         "node_relink_native_execution_is_distinct_from_resource_proof",
+        "n01_node_window_erases_proof_actions_and_keeps_native_cleanup",
+        "n02_detached_node_has_its_original_native_allocation",
+        "n04_ended_node_loans_allow_detached_then_remaining_cleanup",
+        "n05_native_replacements_check_cleanup_independently_of_return_value",
+        "inductive_relays_preserve_hidden_tail_and_exact_cleanup",
         "contract_baseline_runtime_and_raw_scalar_match_native",
         "entry_contract_snapshots_are_checked_and_erased_by_native",
         "pure_source_contracts_share_interpreter_and_native_execution",
@@ -138,6 +145,7 @@ mod tests {
     fn union_has_unique_targets_and_does_not_invoke_full_gate() {
         let commands = super::test_commands();
         assert!(commands[0].contains(&"verification::scale_tests::resource::"));
+        assert!(commands[0].contains(&"verifier::cfg::predicate::inductive::tests::"));
         let targets: Vec<_> = commands[1]
             .windows(2)
             .filter(|pair| pair[0] == "--test")
@@ -150,6 +158,8 @@ mod tests {
                 .collect::<std::collections::BTreeSet<_>>()
                 .len()
         );
+        assert!(targets.contains(&"node_relink"));
+        assert!(targets.contains(&"interface_artifact"));
         assert!(targets.contains(&"contract_arena"));
         assert!(targets.contains(&"opaque_arena"));
         assert!(targets.contains(&"predicate_source"));

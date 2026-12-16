@@ -128,6 +128,14 @@ pub(in crate::verifier) fn check(
         let kind = match event.kind {
             EffectKind::Read => 0,
             EffectKind::Write => 1,
+            EffectKind::ChildRead | EffectKind::ChildWrite => {
+                // An input range cannot authorize a hidden descendant.
+                let index = usize::from(event.kind == EffectKind::ChildWrite);
+                if !declarations[index].is_empty() && statuses[index].is_proven() {
+                    statuses[index] = ObligationStatus::Unknown;
+                }
+                continue;
+            }
             // Lifetime and free authority remain checked by real transfer;
             // a writes declaration neither suppresses nor authorizes them.
             EffectKind::Free | EffectKind::Allocate => continue,

@@ -81,6 +81,7 @@ pub struct SegmentShape<T> {
     pub root: usize,
     pub end: usize,
     pub predecessor: Option<(usize, usize)>,
+    pub back_field: Option<u32>,
     pub field: u32,
 }
 
@@ -152,11 +153,11 @@ pub fn segment_shape<T: Copy + Eq>(d: &InductiveDefinition<T>) -> Option<Segment
     if *field_root as usize != root {
         return None;
     }
-    let predecessor = if d.parameters.len() == 2 {
+    let (predecessor, back_field) = if d.parameters.len() == 2 {
         if !d.base.relations.is_empty() || !d.step.relations.is_empty() {
             return None;
         }
-        None
+        (None, None)
     } else {
         let [relation] = d.step.relations.as_slice() else {
             return None;
@@ -186,9 +187,10 @@ pub fn segment_shape<T: Copy + Eq>(d: &InductiveDefinition<T>) -> Option<Segment
         {
             return None;
         }
-        Some((before, last))
+        (Some((before, last)), Some(back_field))
     };
     Some(SegmentShape {
+        back_field,
         ty,
         root,
         end,

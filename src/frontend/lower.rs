@@ -129,7 +129,7 @@ fn lower_sources(
             let declaration = hir.predicate(crate::HirPredicateId::new(id.get()));
             let mut failure = FrontendFailure::unsupported(
                 declaration.map_or(hir.entry_function().span, |p| p.span),
-                "inductive predicate definitions require recursive resource validation; program is outside the bounded acyclic action profile or unchanged-package leaf-call profile",
+                "inductive predicate definitions require recursive resource validation; program is outside the bounded acyclic action profile, unchanged-owner relay profile or borrowed leaf-call profile",
             );
             if modules {
                 failure.source = declaration.map(|p| VirSourceId::new(p.module.get()));

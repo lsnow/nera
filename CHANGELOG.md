@@ -4,6 +4,15 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Added checked local insertion and removal in doubly linked segments and
+  acyclic forwarding of unchanged sealed owners.
+- Verified the three-module relinking example using per-call raw link checks
+  and actual owner transfers. These checks do not authorize summary imports.
+- Fixed loan checks when moving owners, including owners inside aggregates.
+  V1 interface projection now rejects opaque types instead of exposing fields.
+- Updated the resource summary profile to v176. HIR V64, VIR V70 and the
+  erased runtime format v27 are unchanged.
+
 - Made resource transitions atomic and added specific failure reasons for
   predicate actions, calls, and aggregate payload checks.
 - Corrected the capability manifest to match HIR V64 and VIR V70. Separated

@@ -29,7 +29,7 @@ the verifier, and the direct x86_64 Linux backend, but it is not production-read
 - Finite resource predicates, scoped logical witnesses, and opaque module
   representations, including a checked arena interface.
 - Linear inductive resource predicates with checked single-step fold/unfold,
-  sealed leaf-call interfaces, and resource-authorized raw-address borrows.
+  sealed owner forwarding, and resource-authorized raw-address borrows.
 - Checked module-private lemmas for segment concatenation, splitting, and
   scalar loop invariants.
 - Typed raw-pointer node links and null values without implicit ownership.
@@ -131,11 +131,15 @@ cargo run --bin nera -- verify spec/cases/verify/node-relink.nera
 cargo run --bin nera -- run spec/cases/verify/node-relink.nera
 ```
 
-Expect `Checked` and a return value of 42. This is a fixed example, not a
-proof for arbitrary list lengths. The [three-module version](spec/cases/modules/relink/app.nera)
-also returns 42, but verification reports `Unproved`: some link facts and
-resource information do not survive calls. See the [walkthrough](examples/README.md#node-relinking-across-modules)
-for both commands.
+Expect `Checked` and a return value of 42. The [three-module version](spec/cases/modules/relink/app.nera)
+also verifies: the implementation checks the links, and the client checks that
+removal returns the node it inserted. The verifier checks every call in this
+closed program, not an independently imported contract. See the
+[walkthrough](examples/README.md#node-relinking-across-modules) for both commands.
+
+The [segment example](spec/cases/verify/node-window.nera) isolates the two
+neighbors, inserts and removes a node, and rejoins the segments after each
+edit. This does not provide arbitrary list traversal or destruction.
 
 ### Auxiliary lemmas
 

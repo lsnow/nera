@@ -1,6 +1,8 @@
 //! Convert located SSA requests to the resource adapter's typed inputs. This
 //! layer owns no logical proof rules and never manufactures ledger identities.
 use super::*;
+#[cfg(test)]
+mod tests;
 use crate::verifier::resource::inductive::{
     ActionCarrier, InductiveAction, InductiveActionKind, InductiveResourceDefinition,
     transfer_located_action,
@@ -14,6 +16,33 @@ pub(super) fn transfer(
     module: u32,
     state: &ResourceState,
 ) -> ActionResult {
+    let request = typed_request(unit, action, predicate, module)?;
+    if request.uses_helper() {
+        return transform(unit, predicate, module, state, &request)
+            .map_err(ActionFailure::Rejected);
+    }
+    let definition = definition(predicate, module)?;
+    let opened = request.opened.clone();
+    transfer_located_action(
+        state,
+        &unit.memory,
+        &definition,
+        module,
+        action.id,
+        &local(request)?,
+        &opened,
+    )
+    .map_err(|error| ActionFailure::Rejected(error.into()))
+}
+
+type Request = crate::InductivePredicateAction<crate::VirValue, PredicateBinding>;
+
+fn typed_request(
+    unit: &crate::VirUnit,
+    action: &crate::VirPredicateAction,
+    predicate: &crate::VirPredicate,
+    module: u32,
+) -> Result<Request, ActionFailure> {
     let invalid = || ActionFailure::Invalid;
     let Action::Inductive(request) = &action.kind else {
         return Err(invalid());
@@ -46,7 +75,7 @@ pub(super) fn transfer(
     {
         return Err(invalid());
     }
-    let request = request.map(
+    request.map(
         |id| {
             Ok(crate::VirValue {
                 id,
@@ -61,7 +90,10 @@ pub(super) fn transfer(
                 permission: head.permission,
             })
         },
-    )?;
+    )
+}
+
+fn local(request: Request) -> Result<InductiveAction, ActionFailure> {
     let carrier = |c| match c {
         Carrier::Base => ActionCarrier::Base,
         Carrier::Opaque { head, tail } => ActionCarrier::Opaque {
@@ -75,8 +107,7 @@ pub(super) fn transfer(
     };
     let kind = match request.kind {
         Kind::Concatenate { .. } | Kind::Split { .. } => {
-            return transform(unit, predicate, module, state, &request)
-                .map_err(ActionFailure::Rejected);
+            return Err(ActionFailure::Invalid);
         }
         Kind::Fold {
             carrier: c,
@@ -97,23 +128,86 @@ pub(super) fn transfer(
             tail: tail.map(PredicateHolder),
         },
     };
-    let definition = InductiveResourceDefinition {
+    Ok(InductiveAction {
+        holder: PredicateHolder(request.holder),
+        parameters: request.parameters,
+        kind,
+    })
+}
+
+fn definition(
+    predicate: &crate::VirPredicate,
+    module: u32,
+) -> Result<InductiveResourceDefinition, ActionFailure> {
+    let Some(crate::PredicateBody::Inductive(body)) = &predicate.representation else {
+        return Err(ActionFailure::Invalid);
+    };
+    Ok(InductiveResourceDefinition {
         declaration: predicate.id,
         module,
         body: body.as_ref().clone(),
+    })
+}
+
+/// Only propose a group where a requested edge differs from the live opening.
+/// Ordinary refolds (including runs of nested refolds) stay independent.
+pub(super) fn group_len(state: &ResourceState, actions: &[&crate::VirPredicateAction]) -> usize {
+    let step = |i: usize| {
+        let a = actions.get(i)?;
+        let Action::Inductive(r) = &a.kind else {
+            return None;
+        };
+        let Kind::Fold {
+            carrier: Carrier::Step { tail, .. },
+            ..
+        } = r.kind
+        else {
+            return None;
+        };
+        (a.predicate == actions[0].predicate && r.opened.is_empty())
+            .then_some((PredicateHolder(r.holder), PredicateHolder(tail)))
     };
-    transfer_located_action(
+    let (Some((right, _)), Some((next, tail))) = (step(0), step(1)) else {
+        return 1;
+    };
+    if tail != right || state.inductive_opening(right).is_none() {
+        return 1;
+    }
+    if state.inductive_opening(next).is_some() {
+        if state.inductive_direct_child(next)
+            != state.inductive_predicate_instance(right).map(|r| r.id())
+        {
+            return 2;
+        }
+    } else if state.inductive_predicate_instance(next).is_none()
+        && let Some((left, t)) = step(2)
+        && t == next
+        && state.inductive_opening(left).is_some()
+    {
+        return 3;
+    }
+    1
+}
+
+pub(super) fn relink(
+    unit: &crate::VirUnit,
+    actions: &[&crate::VirPredicateAction],
+    predicate: &crate::VirPredicate,
+    module: u32,
+    state: &ResourceState,
+    budget: &mut crate::predicate_logic::LogicBudget,
+) -> ActionResult {
+    let folds = actions
+        .iter()
+        .map(|a| local(typed_request(unit, a, predicate, module)?))
+        .collect::<Result<Vec<_>, _>>()?;
+    crate::verifier::resource::inductive::relink::replace(
         state,
-        &unit.memory,
-        &definition,
-        module,
-        action.id,
-        &InductiveAction {
-            holder: PredicateHolder(request.holder),
-            parameters: request.parameters,
-            kind,
-        },
-        &request.opened,
+        unit,
+        &definition(predicate, module)?,
+        actions[0],
+        &folds,
+        budget,
     )
     .map_err(|error| ActionFailure::Rejected(error.into()))
 }

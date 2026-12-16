@@ -142,15 +142,8 @@ fn resource_work_and_replay_preserve_the_canonical_report() {
         let (_, work, verify_ns) = measured(|| preview.analyze_unit());
         let counts = preview.counts().unwrap();
         let unknown = counts.cfg.unknown + counts.postconditions.unknown + counts.proofs.unknown;
-        assert_eq!(
-            unknown,
-            match case {
-                "E" => 11,
-                "F" => 3,
-                _ => 0,
-            },
-            "{key}"
-        );
+        // E includes structural checks on the producers as well as the consumers.
+        assert_eq!(unknown, 0, "{key}");
         assert_eq!(
             preview.outcome(),
             if unknown == 0 {
@@ -175,7 +168,10 @@ fn resource_work_and_replay_preserve_the_canonical_report() {
             "chain" => size,
             "split" => 0,
             "escaping" | "concat" => 1,
-            "E" | "F" | "G" => 14,
+            // Generic pass plus six refinements: insert now needs both
+            // outer endpoint facts before it may publish the triple.
+            "E" => 14 * 7,
+            "F" | "G" => 14,
             _ => unreachable!(),
         };
         assert_eq!(work.call.calls, expected_calls, "{key}");

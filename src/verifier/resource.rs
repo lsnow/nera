@@ -647,6 +647,77 @@ mod tests {
     }
 
     #[test]
+    fn raw_slot_evidence_requires_a_current_exact_cell_and_a_compatible_frame() {
+        use crate::{VirMemoryTypeKind, VirPointerKind};
+        let output = crate::analyze(&crate::SourceFile::from_text(
+            "raw-cell.nera",
+            "struct R { link:ptr<u64>, } fn main()->u64 { let p=alloc<R>(1); p.link=null<u64>(); free(p); return 0; } fn read(p:&u64)->u64 { return *p; }",
+        ));
+        let memory = &output.vir().unwrap().as_unit().memory;
+        let pointer = |kind| {
+            memory
+                .types
+                .iter()
+                .find_map(|t| {
+                    matches!(t.kind, VirMemoryTypeKind::Pointer {kind:k,..} if k == kind)
+                        .then(|| memory.access(t.id).unwrap())
+                })
+                .unwrap()
+        };
+        let raw = pointer(VirPointerKind::Raw);
+        let own = pointer(VirPointerKind::Own);
+        let reference = pointer(VirPointerKind::Reference);
+        let key = ResourcePayloadKey::new(8, raw);
+        let cell = range(8, 16);
+        let mut a = allocation(24);
+        a.mark_initialized(cell).unwrap();
+        a.mark_valid(cell).unwrap();
+        let observed =
+            |a: &AbstractAllocation| a.observed_empty_raw_slots(memory).collect::<Vec<_>>();
+        assert!(observed(&a).is_empty()); // Valid bytes alone are not evidence.
+        a.record_address_content(cell, raw, AbstractPointer::null());
+        assert_eq!(observed(&a), [key]);
+        for bad in [own, reference, VirMemoryAccess::new(raw.ty, own.layout)] {
+            assert!(!a.accepts_empty_raw_slot(memory, bad, cell));
+        }
+        for bad in [range(8, 12), range(9, 17), range(24, 32)] {
+            assert!(!a.accepts_empty_raw_slot(memory, raw, bad));
+        }
+        let mut partial = a.clone();
+        partial.forget_object_state(range(12, 13)).unwrap();
+        assert!(observed(&partial).is_empty());
+        let mut known = a.clone();
+        known
+            .set_resource_payload(key, MovePathState::Moved)
+            .unwrap();
+        assert!(known.accepts_empty_raw_slot(memory, raw, cell));
+        assert!(observed(&known).is_empty()); // Never duplicate an existing path.
+        for (offset, access, state) in [
+            (8, raw, MovePathState::Unknown),
+            (8, own, MovePathState::Moved),
+            (4, reference, MovePathState::Unknown),
+            (12, own, MovePathState::Unknown),
+        ] {
+            let mut conflict = a.clone();
+            conflict
+                .set_resource_payload(ResourcePayloadKey::new(offset, access), state)
+                .unwrap();
+            assert!(!conflict.accepts_empty_raw_slot(memory, raw, cell));
+            assert!(observed(&conflict).is_empty());
+        }
+        let mut full = allocation(32 + 8 * VERIFIER_RESOURCE_PAYLOAD_MAX_ENTRIES as u64);
+        for i in 0..=VERIFIER_RESOURCE_PAYLOAD_MAX_ENTRIES {
+            full.set_resource_payload(
+                ResourcePayloadKey::new(24 + 8 * i as u64, raw),
+                MovePathState::Moved,
+            )
+            .unwrap();
+        }
+        assert!(!full.object_state().is_precise());
+        assert!(!full.accepts_empty_raw_slot(memory, raw, cell));
+    }
+
+    #[test]
     fn resource_payload_join_is_atomic_and_never_recreates_a_moved_owner() {
         let allocation_id = AbstractAllocationId::new(7);
         let pointer = AbstractPointer::new(

@@ -316,7 +316,18 @@ impl Elaborator {
             .iter()
             .map(|term| bindings::child_local(term, body, &parameters, &witnesses))
             .collect::<Vec<_>>();
-        let bindings = &self.scopes.last().unwrap().inductive_bindings;
+        let bindings = &mut self.scopes.last_mut().unwrap().inductive_bindings;
+        if operation == Op::Fold
+            && !base
+            && !opaque
+            && !borrowed
+            && explicit.is_empty()
+            && let Some((before, _)) =
+                crate::predicate_logic::auxiliary::induction::segment_shape(body)
+                    .and_then(|shape| shape.predecessor)
+        {
+            let _ = bindings.propose_relink(predicate, holder, &parameters, before);
+        }
         let carrier = bindings
             .select(predicate, &parameters, head, base, &child, operation)
             .map_err(|message| FrontendFailure::unsupported(span, message))?;
@@ -334,7 +345,7 @@ impl Elaborator {
                     Carrier::Base => None,
                     Carrier::Step { head, .. } | Carrier::Opaque { head, .. } => Some(head),
                 },
-                tail: bindings.finish_tail(carrier),
+                tail: bindings.finish_tail(holder, carrier),
             },
         };
         let request = Request {

@@ -28,19 +28,22 @@ fn apply_unit(
     if !state.path_condition().is_reachable() {
         return Ok(obligations);
     }
-    for action in unit
+    let actions: Vec<_> = unit
         .specs
         .predicate_actions()
         .iter()
         .filter(|a| a.location == location)
-    {
+        .collect();
+    let mut remaining = actions.as_slice();
+    while let Some(&action) = remaining.first() {
+        let (group, rest) = remaining.split_at(inductive::group_len(state, remaining));
+        remaining = rest;
         let invalid = || CfgAnalysisError::InvalidFinding { location };
         let predicate = unit
             .specs
             .predicates()
             .get(action.predicate.get() as usize)
             .ok_or_else(invalid)?;
-        let finding = VerifierFinding::predicate_action(unit, action.id).ok_or_else(invalid)?;
         let block = location.block().ok_or_else(invalid)?;
         let module = unit
             .source_map
@@ -48,9 +51,20 @@ fn apply_unit(
             .ok_or_else(invalid)?
             .source
             .get();
-        // Commit one located action, not the entire location. An earlier
-        // failure remains a separate obligation even if a later action succeeds.
+        let findings = group
+            .iter()
+            .map(|a| VerifierFinding::predicate_action(unit, a.id).ok_or_else(invalid))
+            .collect::<Result<Vec<_>, _>>()?;
+        // A replacement is one transition, but retains every located obligation.
         let result = state.try_replace(|input| match &action.kind {
+            Action::Inductive(_) if group.len() > 1 => inductive::relink(
+                unit,
+                group,
+                predicate,
+                module,
+                input,
+                &mut Default::default(),
+            ),
             Action::Inductive(_) => inductive::transfer(unit, action, predicate, module, input),
             _ => finite_transfer(unit, action, predicate, module, input),
         });
@@ -59,16 +73,18 @@ fn apply_unit(
             Err(ActionFailure::Rejected(error)) => Err(error),
             Err(ActionFailure::Invalid) => return Err(invalid()),
         };
-        obligations.push(CfgObligation {
-            block,
-            origin: CfgObligationOrigin::PredicateAction { id: action.id },
-            finding,
-            obligation: ResourceObligation::predicate(
-                ResourceObligationKind::PredicateActionValid { action: action.id },
-                result,
-                finding.source_span(),
-            ),
-        });
+        for (action, finding) in group.iter().zip(findings) {
+            obligations.push(CfgObligation {
+                block,
+                origin: CfgObligationOrigin::PredicateAction { id: action.id },
+                finding,
+                obligation: ResourceObligation::predicate(
+                    ResourceObligationKind::PredicateActionValid { action: action.id },
+                    result,
+                    finding.source_span(),
+                ),
+            });
+        }
     }
     Ok(obligations)
 }

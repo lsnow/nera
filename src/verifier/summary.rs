@@ -12,7 +12,9 @@ mod effects;
 mod guards;
 pub(super) mod inductive;
 mod instantiate;
+pub(super) mod links;
 pub use inductive::{InductiveInput, InductiveReturn, InductiveSummary};
+pub use links::{LinkTarget, RawLink};
 mod projection;
 pub(crate) use projection::aliases as scalar_aliases;
 pub(crate) mod recursive;
@@ -39,8 +41,8 @@ use std::{fmt, sync::Arc};
 pub(crate) use projection::project;
 pub use validate::SummaryValidationError;
 
-pub const SUMMARY_SCHEMA_VERSION: u32 = 171;
-pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v171";
+pub const SUMMARY_SCHEMA_VERSION: u32 = 176;
+pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v176";
 
 /// One typed implementation snapshot per report. Formatting is lazy and
 /// diagnostic only: neither a Debug string nor its checksum defines identity.
@@ -384,6 +386,8 @@ pub struct ReturnWorld {
     /// Post-state of physical input slots, distinct from immutable pre snapshots.
     pub post_inputs: Knowledge<Vec<ValueMapping>>,
     pub resources: Vec<ResourcePostState>,
+    /// Current address equalities, not additional payloads or capabilities.
+    pub links: Vec<RawLink>,
     pub borrow_restoration: Vec<BorrowRestoration>,
     pub stored_borrow_restoration: Vec<StoredBorrowRestoration>,
 }
@@ -437,6 +441,8 @@ pub struct FunctionSummary {
     pub results: Vec<VirType>,
     pub inputs: Vec<ValueMapping>,
     pub input_resources: Vec<ResourcePostState>,
+    pub link_requirements: Vec<RawLink>,
+    link_shape: Vec<RawLink>,
     pub effects: SummaryEffects,
     pub normal_returns: Knowledge<Vec<ReturnAlternative>>,
     pub faults: SummaryFaults,

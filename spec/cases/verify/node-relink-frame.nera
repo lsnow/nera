@@ -1,0 +1,60 @@
+// Replace an interior window with an open prefix and a sealed suffix.
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+predicate Chain(root:ptr<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>) {
+    if (root == end) { before == last; }
+    else {
+        exists next:ptr<Node>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Chain(next,end,root,last);
+    }
+}
+fn main()->u64 {
+    let end=null<Node>();
+    let left=alloc<Node>(1); let right=alloc<Node>(1); let item=alloc<Node>(1);
+    let a=&raw mut *left; let b=&raw mut *right; let x=&raw mut *item;
+    let pre=alloc<Node>(1); let post=alloc<Node>(1); let p=&raw mut *pre; let q=&raw mut *post;
+    pre.value=7; pre.prev=end; pre.next=a; post.value=8; post.prev=b; post.next=end;
+    left.value=10; left.prev=p; left.next=b;
+    right.value=12; right.prev=a; right.next=q;
+    item.value=20; item.prev=end; item.next=end;
+
+    fold Chain(end,end,post,q); fold Chain(post,end,right,q);
+    fold Chain(right,end,left,q);
+    fold Chain(left,end,pre,q);
+    fold Chain(pre,end,end,q); unfold Chain(pre,end,end,q);
+    unfold Chain(left,end,pre,q);
+    unfold Chain(right,end,left,q);
+    item.prev=a; item.next=b;
+    left.next=x; right.prev=x;
+    fold Chain(right,end,item,q);
+    fold Chain(item,end,left,q);
+    fold Chain(left,end,pre,q);
+    unfold Chain(left,end,pre,q);
+    unfold Chain(item,end,left,q);
+    unfold Chain(right,end,item,q);
+    assert left.next == x; assert right.prev == x;
+    assert item.prev == a; assert item.next == b;
+
+    left.next=b; right.prev=a;
+    item.prev=end; item.next=end;
+    assert item.prev == end; assert item.next == end;
+    fold Chain(right,end,left,q);
+    fold Chain(left,end,pre,q);
+    unfold Chain(left,end,pre,q);
+    unfold Chain(right,end,left,q);
+    let value=item.value;
+    free(item);
+    assert left.next == b; assert right.prev == a;
+    let answer=left.value+right.value+value;
+    unfold Chain(post,end,right,q);
+    unfold Chain(end,end,post,q); finish Chain(end,end,post,q);
+    assert pre.next == a; assert post.prev == b;
+    free(post); finish Chain(post,end,right,q);
+    free(right); free(left);
+    finish Chain(right,end,left,q);
+    finish Chain(item,end,left,q);
+    finish Chain(left,end,pre,q);
+    free(pre); finish Chain(pre,end,end,q);
+    return answer;
+}

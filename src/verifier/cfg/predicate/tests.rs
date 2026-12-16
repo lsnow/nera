@@ -170,7 +170,7 @@ fn location(unit: &VirUnit, ordinal: usize) -> VirLocation {
         ordinal: ordinal as u64,
     }
 }
-fn instruction(state: &ResourceState, unit: &VirUnit, ordinal: usize) -> ResourceState {
+pub(super) fn instruction(state: &ResourceState, unit: &VirUnit, ordinal: usize) -> ResourceState {
     let result = crate::verifier::transfer_instruction_with_memory(
         state,
         &unit.runtime.functions[0].blocks[0].instructions[ordinal],
@@ -185,7 +185,7 @@ fn instruction(state: &ResourceState, unit: &VirUnit, ordinal: usize) -> Resourc
     assert!(result.state().path_condition().is_reachable());
     result.state().clone()
 }
-fn before(unit: &VirUnit, target: VirLocation) -> ResourceState {
+pub(super) fn before(unit: &VirUnit, target: VirLocation) -> ResourceState {
     let mut state = ResourceState::new();
     for ordinal in 0..unit.runtime.functions[0].blocks[0].instructions.len() {
         state = instruction(&state, unit, ordinal);

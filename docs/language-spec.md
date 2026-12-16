@@ -797,14 +797,18 @@ or be used by runtime expressions; refold and finish invalidate them. See the
 [local-action example](../spec/cases/verify/inductive-local.nera).
 
 The executable profile accepts a no-argument `u64` entry with local actions and
-direct calls to verified leaf functions. Inductive declarations used only in
+calls to verified functions. Inductive declarations used only in
 checked spatial lemmas need no local actions. Finite and inductive actions cannot currently be mixed. Leaf
 interfaces support either one owner returned as the same package or one mutable
 reference whose permission is returned implicitly with a `u64` result. Extra
 raw/scalar arguments are direct parameters, and predicate arguments remain
 unchanged apart from replacing the owner root with `result`. Calls require a
 published summary checked against the body and each exit, not merely a declared
-contract. Callees cannot make further calls or recursive calls in this profile.
+contract. An [owner relay](../spec/cases/verify/inductive-relay.nera) may make
+one call in a single block and directly return the same sealed package. It
+cannot open, concatenate, borrow, or modify the package. Each relay retains
+the downstream effects, including temporary writes that were restored.
+Borrowed calls remain direct leaf calls; recursion is not supported here.
 See [owner calls](../spec/cases/verify/inductive-call.nera),
 [package moves](../spec/cases/verify/inductive-move.nera), and
 [borrowed calls](../spec/cases/verify/inductive-borrow-call.nera).
@@ -846,21 +850,41 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v171; HIR is
+execution alone is not a resource proof. Summary schema/profile is v176; HIR is
 V64, VIR is V70, and the erased runtime dump remains v27.
 
 A resource transition publishes its new state only after all required checks
 succeed. A failed transition does not undo earlier program writes, refund proof
 budget, or remove failed obligations. A raw address never supplies ownership.
-For example, after a callee writes a raw field and returns the owner, the
-verifier may be unable to prove the absence of nested resources when that
-owner is passed inside an aggregate. The [multi-module relinking case](../spec/cases/modules/relink/app.nera)
-illustrates this limitation. It is not a verified container implementation.
+Moving an owner into a call requires compatibility with outstanding loans,
+including loans on allocations owned by fields of a moved aggregate.
+
+In a [local doubly linked segment](../spec/cases/verify/node-relink-replace.nera),
+consecutive folds can replace an opened decomposition in one basic block.
+After inserting X between A and B, fold B, X, then A. After removing X, restore
+A and B's links, set both links of X to null and fold B, then A. The verifier
+checks membership, writes, ownership and the new links together. X is then
+independently owned; its cleanup obligation cannot reopen the old tail.
+An ordinary refold still requires the original parameters. The
+[segment example](../spec/cases/verify/node-window.nera) rejoins and splits the
+whole after each edit. Concatenation requires a checked constructor path on
+the left; a sealed, opaque prefix alone does not supply one.
+
+The [three-module example](../spec/cases/modules/relink/app.nera) passes typed
+raw-address equalities through owner and aggregate calls. In each return world,
+a link can designate null or the base of a named live owner. It supplies no
+permission or initialization fact. For a closed, acyclic program with one
+parameterless entry, all functions reachable, one return block per function
+and no explicit contracts or predicate interfaces, the verifier can propose
+common entry facts from the actual callers. It rechecks every function and
+call site before accepting them. Assertions are not assumptions. Reported
+`closed-program link requirements` are not independently usable contracts.
 
 The compiler distinguishes the public shape of an interface from the complete
 implementation and its verification evidence. Equal public shapes do not make
-proofs interchangeable. The V1 projection does not represent explicit public
-contracts or authorize independent summary imports. Repeated audit checks can
+proofs interchangeable. V1 rejects explicit public contracts and opaque type
+declarations rather than publishing partial contracts or private fields. It
+does not authorize independent summary imports. Repeated audit checks can
 reuse diagnostic byte counts from the same independently verified report, but
 must still compare the evidence.
 

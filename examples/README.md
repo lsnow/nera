@@ -92,13 +92,25 @@ are separate. From the repository root:
 ```sh
 d=spec/cases/modules/relink
 cargo run --bin nera -- run --module nodes=$d/nodes.nera --module forward=$d/forward.nera --module app=$d/app.nera --entry app::main
-# Expected: Unproved, exit 1.
+# Expected: Checked, exit 0.
 cargo run --bin nera -- verify --module nodes=$d/nodes.nera --module forward=$d/forward.nera --module app=$d/app.nera --entry app::main
 ```
 
 The interpreter reports `executed (unverified)` and returns 42. The verifier
-cannot establish all link checks and aggregate transfers across the module
-boundaries. Compare the [checked local example](../README.md#what-node-relinking-verifies).
+separately checks the links and ownership transfers through `forward`. The
+client records the inserted node's address before moving it and checks the
+actual detached owner before freeing it. The address itself grants no access.
+`closed-program link requirements` lists conditions checked at every call site,
+not contracts that another program can import.
+
+For a local edit with a prefix and suffix, try:
+
+```sh
+cargo run --bin nera -- verify spec/cases/verify/node-window.nera
+cargo run --bin nera -- run spec/cases/verify/node-window.nera
+```
+
+Expect `Checked` and a return value of 42. See [what node relinking verifies](../README.md#what-node-relinking-verifies).
 
 ## Check all examples
 

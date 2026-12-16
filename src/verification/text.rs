@@ -570,6 +570,12 @@ impl Renderer<'_> {
             return;
         };
         for (id, summary) in summaries {
+            if !summary.link_requirements.is_empty() {
+                writeln!(self.out,"[closed-program link requirements] `{}`: {} checked at all callers; not a standalone contract",self.function_name(id),summary.link_requirements.len()).unwrap();
+                if self.explain {
+                    writeln!(self.out, "  entry links: {:?}", summary.link_requirements).unwrap();
+                }
+            }
             if self.explain || !matches!(summary.state, SummaryState::Closed) {
                 writeln!(
                     self.out,

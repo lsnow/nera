@@ -123,6 +123,25 @@ impl InductiveInstance {
 }
 
 impl ResourceState {
+    /// Reserve only on an unpublished transition candidate.
+    pub(super) fn fresh_inductive_id(
+        &mut self,
+    ) -> Result<InductiveInstanceId, InductiveCheckError> {
+        let id = InductiveInstanceId(self.next_predicate_scope);
+        if self.predicates.sealed_inductive.contains_key(&id)
+            || self.predicates.inductive.values().any(|i| i.id == id)
+        {
+            return Err(InductiveCheckError::Resource(
+                PredicateError::InvalidBinding,
+            ));
+        }
+        self.next_predicate_scope = self
+            .next_predicate_scope
+            .checked_add(1)
+            .ok_or(InductiveCheckError::Resource(PredicateError::Budget))?;
+        Ok(id)
+    }
+
     pub fn inductive_predicate_instance(
         &self,
         holder: PredicateHolder,

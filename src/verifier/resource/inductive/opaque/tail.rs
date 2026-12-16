@@ -167,7 +167,7 @@ fn check_edge<'a>(
         || parent
             .opening
             .as_ref()
-            .is_none_or(|o| o.id != opening || o.tail_finished)
+            .is_none_or(|o| o.id != opening || o.tail != cleanup::TailReceipt::Pending)
         || child.definition != parent.definition
         || child.memory != parent.memory
         || !child.folded

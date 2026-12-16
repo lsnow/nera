@@ -319,7 +319,7 @@ fn opaque_refold_rejects_changed_heap_authority_and_extra_aliases_atomically() {
                     .opening
                     .as_mut()
                     .unwrap()
-                    .tail_finished = true;
+                    .tail = cleanup::TailReceipt::Finished;
             }
             _ => unreachable!(),
         }

@@ -198,7 +198,7 @@ pub(in crate::verifier::resource::inductive) fn transfer(
         changed.opening = Some(cleanup::Opening {
             id,
             source_action: None,
-            tail_finished: false,
+            tail: cleanup::TailReceipt::Pending,
         });
         let Construction::BorrowedTail(view) = &mut changed.construction else {
             return Err(invalid());

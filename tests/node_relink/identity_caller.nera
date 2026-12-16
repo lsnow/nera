@@ -1,0 +1,22 @@
+// Test-only entry inside nodes. Inspect actual results without publishing
+// representation access to forward or app. All three values are identical.
+fn identity_probe()->u64 {
+    let pair=adjacent(); let item=single(10);
+    let a=pair.left; let b=pair.right;
+    b.value=10;
+    let original_left=&raw mut *a; let original_right=&raw mut *b;
+    let original_item=&raw mut *item;
+    let chain=insert(Pair { left:a, right:b, },item);
+    let first=chain.left; let middle=chain.item; let last=chain.right;
+    assert original_left == &raw mut *first;
+    assert original_item == &raw mut *middle;
+    assert original_right == &raw mut *last;
+    let parts=remove(Triple { left:first, item:middle, right:last, });
+    let left=parts.rest.left; let right=parts.rest.right;
+    let detached=parts.detached;
+    assert original_left == &raw mut *left;
+    assert original_right == &raw mut *right;
+    assert original_item == &raw mut *detached;
+    let value=release(detached);
+    return value+destroy(Pair { left:left, right:right, });
+}

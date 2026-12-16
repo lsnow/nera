@@ -848,6 +848,49 @@ impl AbstractAllocation {
         Ok(self.object_state.set_resource_payload(key, state))
     }
 
+    /// Compatibility check, not evidence of a write. A checked raw store (or
+    /// its typed post-state) may describe a previously untracked symbolic
+    /// field, but must never retire an actual payload or resolve an unknown.
+    pub(in crate::verifier) fn accepts_empty_raw_slot(
+        &self,
+        memory: &crate::VirMemorySchema,
+        access: VirMemoryAccess,
+        range: ByteRange,
+    ) -> bool {
+        if self.liveness != LivenessState::Live
+            || !self.object_state.is_precise()
+            || range.end() > self.size_bytes
+            || memory.access(access.ty) != Some(access)
+            || !matches!(
+                memory.kind(access.ty),
+                Some(crate::VirMemoryTypeKind::Pointer {
+                    kind: crate::VirPointerKind::Raw,
+                    ..
+                })
+            )
+            || !memory.layout(access.layout).is_some_and(|layout| {
+                range.length() == layout.size_bytes
+                    && self.alignment.bytes() >= layout.alignment
+                    && range.start().is_multiple_of(layout.alignment)
+            })
+        {
+            return false;
+        }
+        let key = ResourcePayloadKey::new(range.start(), access);
+        self.object_state
+            .resource_payloads()
+            .iter()
+            .all(|(other, state)| {
+                if key == *other {
+                    return *state == MovePathState::Moved;
+                }
+                memory.layout(other.access().layout).is_some_and(|layout| {
+                    ByteRange::from_start_and_length(other.offset_bytes(), layout.size_bytes)
+                        .is_ok_and(|bytes| !bytes.overlaps(range))
+                })
+            })
+    }
+
     pub fn forget_object_state(&mut self, range: ByteRange) -> Result<(), AbstractAllocationError> {
         self.scalar_contents.forget(range);
         self.check_range(range)?;

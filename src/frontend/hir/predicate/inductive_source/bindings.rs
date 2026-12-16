@@ -10,6 +10,8 @@ enum Phase {
     Closed,
     Open,
     Hidden,
+    // A removed step retains only its head cleanup, never its former tail.
+    Detached,
     Finished,
 }
 #[derive(Clone, PartialEq, Eq)]
@@ -410,7 +412,7 @@ impl Bindings {
     pub(super) fn closed_for_call(&self) -> bool {
         self.entries
             .values()
-            .all(|entry| entry.phase != Phase::Open)
+            .all(|entry| !matches!(entry.phase, Phase::Open | Phase::Detached))
     }
     pub(in crate::frontend::hir) fn seed_opaque(
         &mut self,
@@ -434,6 +436,65 @@ impl Bindings {
         );
         Ok(())
     }
+
+    /// Propose one local change of predecessor in an opened two-way segment.
+    /// Only source coordinates change here. The ledger must independently
+    /// recognize and certify the entire consecutive fold group.
+    pub(super) fn propose_relink(
+        &mut self,
+        predicate: HirPredicateId,
+        holder: u32,
+        parameters: &[HirLocalId],
+        before: usize,
+    ) -> Option<()> {
+        let right = self.entries.get(&holder)?;
+        if right.predicate != predicate
+            || before >= parameters.len()
+            || right.phase != Phase::Open
+            || !matches!(right.carrier, Some(Carrier::Step { .. }))
+            || right.parameters.len() != parameters.len()
+            || right
+                .parameters
+                .iter()
+                .zip(parameters)
+                .enumerate()
+                .any(|(i, (old, new))| (old != new) != (i == before))
+        {
+            return None;
+        }
+        let previous = self.holder(right.parameters[before]);
+        let next = self.holder(parameters[before]);
+        let parent = |id, child| {
+            self.entries.get(&id).is_some_and(|e| {
+                e.predicate == predicate
+                    && e.phase == Phase::Open
+                    && matches!(e.carrier, Some(Carrier::Step { tail, .. }) if tail == child)
+            })
+        };
+        if !parent(previous, holder) || previous == next || next == holder {
+            return None;
+        }
+        let (left, child) = if !self.entries.contains_key(&next) && !self.tails.contains_key(&next)
+        {
+            (previous, next) // insert one independent head
+        } else if parent(next, previous) {
+            (next, holder) // detach the old predecessor
+        } else {
+            return None;
+        };
+        let Some(Carrier::Step { tail, .. }) = &mut self.entries.get_mut(&left)?.carrier else {
+            return None;
+        };
+        *tail = child;
+        if left == next {
+            let removed = self.entries.get_mut(&previous)?;
+            removed.phase = Phase::Detached;
+            removed.opening_action = None;
+        }
+        self.entries.get_mut(&holder)?.parameters[before] = parameters[before];
+        Some(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn select(
         &self,
@@ -461,6 +522,9 @@ impl Bindings {
                 return Err(
                     "inductive holder declaration or arguments changed within source region",
                 );
+            }
+            if entry.phase == Phase::Detached && operation == Op::Finish {
+                return Ok(carrier);
             }
             let expected = match operation {
                 Op::Fold | Op::Finish => Phase::Open,
@@ -575,7 +639,10 @@ impl Bindings {
         })
     }
 
-    pub(super) fn finish_tail(&self, carrier: Carrier<HirLocalId>) -> Option<u32> {
+    pub(super) fn finish_tail(&self, holder: u32, carrier: Carrier<HirLocalId>) -> Option<u32> {
+        if self.phase(holder) == Some(Phase::Detached) {
+            return None;
+        }
         match carrier {
             Carrier::Base | Carrier::Opaque { .. } => None,
             Carrier::Step { tail, .. } => {

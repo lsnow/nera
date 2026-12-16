@@ -1,0 +1,367 @@
+//! Replace a window of live, concrete openings. Neither holder numbers nor
+//! address equality establish membership. The old edges are opening receipts;
+//! the new edges are proved from current memory by ordinary fresh folds.
+use super::*;
+use crate::predicate_logic::auxiliary::induction::{SegmentShape, segment_shape};
+use InductiveCheckError as Error;
+use cleanup::TailReceipt;
+use decomposition::{DecompositionRequest, check_decomposition};
+
+fn invalid() -> Error {
+    Error::Resource(PredicateError::InvalidBinding)
+}
+fn charge(budget: &mut LogicBudget, n: usize) -> Result<(), Error> {
+    budget
+        .charge(n)
+        .map_err(|e| Error::Branch(BranchError::Logic(e)))
+}
+fn step(a: &InductiveAction) -> Result<(PredicateBinding, PredicateHolder), Error> {
+    match &a.kind {
+        InductiveActionKind::Fold {
+            carrier: ActionCarrier::Step { head, tail },
+            witnesses,
+        } if witnesses.iter().all(Option::is_none) => Ok((*head, *tail)),
+        _ => Err(invalid()),
+    }
+}
+
+fn parent(
+    state: &ResourceState,
+    child: InductiveInstanceId,
+    budget: &mut LogicBudget,
+) -> Result<Option<PredicateHolder>, Error> {
+    let mut found = None;
+    for (&holder, record) in &state.predicates.inductive {
+        charge(budget, 1)?;
+        if record.construction.step().is_some_and(|s| s.tail == child)
+            && (record.folded
+                || record.stale
+                || record
+                    .opening
+                    .as_ref()
+                    .is_none_or(|o| o.tail != TailReceipt::Pending)
+                || found.replace(holder).is_some())
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(found)
+}
+
+/// Replay the frozen relation, not the overwritten fields. Each parent was
+/// authenticated at unfold; the child must still be its exact live receipt.
+fn old_edge(
+    parent: &InductiveInstance,
+    child: &InductiveInstance,
+    profile: &SegmentShape<VirMemoryAccess>,
+    budget: &mut LogicBudget,
+) -> Result<(), Error> {
+    let (before, last) = profile.predecessor.ok_or_else(invalid)?;
+    let head = parent.construction.step().ok_or_else(invalid)?;
+    let p = &parent.arguments;
+    let c = &child.arguments;
+    charge(budget, p.len())?;
+    if head.tail != child.id
+        || p.len() != 4
+        || c.len() != p.len()
+        || child.definition != parent.definition
+        || child.memory != parent.memory
+        || c[before] != p[profile.root]
+        || c[last] != p[last]
+        || c[profile.end] != p[profile.end]
+        || parent.witnesses.len() != parent.definition.body.step.witnesses.len()
+        || parent
+            .witnesses
+            .first()
+            .is_some_and(|w| w != &c[profile.root])
+        || p[profile.root]
+            != instance::snapshot_value(
+                BranchValue::Address {
+                    pointee: profile.ty,
+                    value: head.pointer,
+                },
+                budget,
+            )?
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub(in crate::verifier) fn replace(
+    input: &ResourceState,
+    unit: &crate::VirUnit,
+    d: &InductiveResourceDefinition,
+    first: &crate::VirPredicateAction,
+    folds: &[InductiveAction],
+    budget: &mut LogicBudget,
+) -> Result<ResourceState, Error> {
+    let memory = &unit.memory;
+    let shape = d
+        .body
+        .validate(&crate::vir::inductive_schema::Schema(memory), budget)
+        .map_err(Error::Definition)?;
+    let profile = segment_shape(&d.body).ok_or_else(invalid)?;
+    let (before, _) = profile.predecessor.ok_or_else(invalid)?;
+    let back = profile.back_field.ok_or_else(invalid)?;
+    let (right, insert, left) = match folds {
+        [r, x, l] => (r, Some(x), l),
+        [r, l] => (r, None, l),
+        _ => return Err(invalid()),
+    };
+    let (rh, suffix) = step(right)?;
+    let (lh, child) = step(left)?;
+    let opened = |holder| {
+        let old = input
+            .inductive_predicate_instance(holder)
+            .ok_or_else(invalid)?;
+        let opening = old.opening.as_ref().ok_or_else(invalid)?;
+        let h = cleanup::check_opening(old, opening.id).map_err(Error::Resource)?;
+        if old.stale
+            || old.memory != *memory
+            || old.definition != *d
+            || old.opaque_origin.is_some()
+            || opening.tail != TailReceipt::Pending
+            || h.borrowing.is_some()
+            || h.storage.is_some()
+            || old.arguments.len() != d.body.parameters.len()
+        {
+            return Err(invalid());
+        }
+        let b = h.binding.ok_or_else(invalid)?;
+        if input.value(b.permission) != Some(&AbstractValue::Permission(h.permission))
+            || input.value(b.pointer) != Some(&AbstractValue::Pointer(h.pointer))
+        {
+            return Err(Error::Resource(PredicateError::MissingAuthority));
+        }
+        Ok((old, b, h))
+    };
+    let (a, ab, ah) = opened(left.holder)?;
+    let (b, bb, bh) = opened(right.holder)?;
+    let q = input
+        .inductive_predicate_instance(suffix)
+        .ok_or_else(invalid)?;
+    if lh != ab
+        || rh != bb
+        || a.id == b.id
+        || parent(input, q.id, budget)? != Some(right.holder)
+        || instance::snapshot(input, d, &left.parameters, budget)? != a.arguments
+    {
+        return Err(invalid());
+    }
+    old_edge(b, q, &profile, budget)?;
+    let pred = parent(input, b.id, budget)?.ok_or_else(invalid)?;
+    let prefix = parent(input, a.id, budget)?;
+    let (middle, detached) = if let Some(x) = insert {
+        let (binding, tail) = step(x)?;
+        if pred != left.holder
+            || child != x.holder
+            || tail != right.holder
+            || input.predicates.contains(&x.holder)
+        {
+            return Err(invalid());
+        }
+        old_edge(a, b, &profile, budget)?;
+        (binding, None)
+    } else {
+        let (x, binding, _) = opened(pred)?;
+        if child != right.holder
+            || parent(input, x.id, budget)? != Some(left.holder)
+            || x.id == a.id
+            || x.id == b.id
+        {
+            return Err(invalid());
+        }
+        old_edge(a, x, &profile, budget)?;
+        old_edge(x, b, &profile, budget)?;
+        (binding, Some(x))
+    };
+    let args = instance::snapshot(input, d, &right.parameters, budget)?;
+    if args.len() != b.arguments.len()
+        || args
+            .iter()
+            .zip(&b.arguments)
+            .enumerate()
+            .any(|(i, (new, old))| (new != old) != (i == before))
+    {
+        return Err(invalid());
+    }
+    // Release exactly the selected reservations on a private candidate. No
+    // permission is restored here: every supplied head must already be owned.
+    let mut sources = vec![left.holder, right.holder, suffix];
+    let mut destinations = vec![left.holder];
+    if detached.is_some() {
+        sources.push(pred);
+        destinations.push(pred);
+    }
+    super::super::transition::check_holder_frame(&input.predicates, &sources, &destinations)
+        .map_err(Error::Resource)?;
+    let mut out = input.transition_candidate();
+    out.predicates.inductive.remove(&left.holder);
+    out.predicates.inductive.remove(&right.holder);
+    if detached.is_some() {
+        out.predicates.inductive.remove(&pred);
+    }
+    let mid = check_head(&out, memory, profile.ty, middle).map_err(Error::Resource)?;
+    if mid == ah.allocation || mid == bh.allocation || ah.allocation == bh.allocation {
+        return Err(invalid());
+    }
+    let obs = Observations {
+        state: &out,
+        memory,
+        shape: &shape,
+        head: Some(mid),
+    };
+    let start = a
+        .opening
+        .as_ref()
+        .and_then(|o| o.source_action)
+        .ok_or_else(invalid)?;
+    let writes = window(unit, start, first)?;
+    let cell = |field| {
+        obs.address_cell(field)
+            .map_err(|e| Error::Branch(BranchError::Logic(e)))
+    };
+    let (_, prev, pt) = cell(back)?;
+    let (_, next, nt) = cell(profile.field)?;
+    check_writes(
+        input,
+        writes,
+        [
+            (ah.allocation, next, nt),
+            (mid, prev, pt),
+            (mid, next, nt),
+            (bh.allocation, prev, pt),
+        ],
+        budget,
+    )?;
+    if let Some(x) = detached {
+        for field in [back, profile.field] {
+            if !matches!(obs.address_field(shape.root,field),Ok(BranchValue::Address{value,..}) if value==AbstractPointer::null())
+            {
+                return Err(Error::Resource(PredicateError::UnprovedRepresentation));
+            }
+        }
+        // Keep the exact owner and finish binding, but invalidate the old
+        // opening, witness and child. The new receipt cannot refold a step.
+        let mut receipt = x.clone();
+        receipt.id = out.fresh_inductive_id()?;
+        receipt.opening = Some(cleanup::Opening {
+            id: InductiveOpeningId(out.fresh_inductive_id()?.0),
+            source_action: None,
+            tail: TailReceipt::Reassigned,
+        });
+        receipt.witnesses.clear();
+        out.predicates.inductive.insert(pred, receipt);
+    }
+    for fold in folds {
+        out = action::transfer_action_with_budget(&out, memory, d, d.module, fold, budget)?;
+    }
+    let root = out
+        .inductive_predicate_instance(left.holder)
+        .ok_or_else(invalid)?
+        .id;
+    if let Some(p) = prefix {
+        // The outer opening still owes the very same segment arguments.
+        let outer = out.predicates.inductive.get_mut(&p).ok_or_else(invalid)?;
+        if outer.definition != *d || outer.memory != *memory {
+            return Err(invalid());
+        }
+        outer.construction.step_mut().ok_or_else(invalid)?.tail = root;
+    }
+    check_decomposition(
+        &out,
+        DecompositionRequest {
+            holder: left.holder,
+            instance: root,
+            cut: q.id,
+            module: d.module,
+        },
+        budget,
+    )?;
+    Ok(out)
+}
+
+fn window<'a>(
+    unit: &'a crate::VirUnit,
+    start: u32,
+    first: &crate::VirPredicateAction,
+) -> Result<&'a [crate::SpannedVirInstruction], Error> {
+    let old = unit
+        .specs
+        .predicate_actions()
+        .get(start as usize)
+        .ok_or_else(invalid)?;
+    let end = first.location;
+    if old.id != start
+        || old.predicate != first.predicate
+        || old.location.function() != end.function()
+        || old.location.block() != end.block()
+    {
+        return Err(invalid());
+    }
+    let boundary = |loc| match loc {
+        crate::VirLocation::BlockEntry { .. } => Ok(0),
+        crate::VirLocation::Instruction { ordinal, .. } => usize::try_from(ordinal)
+            .ok()
+            .and_then(|i| i.checked_add(1))
+            .ok_or_else(invalid),
+        _ => Err(invalid()),
+    };
+    let range = boundary(old.location)?..boundary(end)?;
+    unit.runtime
+        .functions
+        .iter()
+        .find(|f| f.id == end.function())
+        .and_then(|f| f.blocks.iter().find(|b| Some(b.id) == end.block()))
+        .and_then(|b| b.instructions.get(range))
+        .ok_or_else(invalid)
+}
+
+fn check_writes(
+    state: &ResourceState,
+    writes: &[crate::SpannedVirInstruction],
+    mut expected: [(AbstractAllocationId, ByteRange, VirMemoryAccess); 4],
+    budget: &mut LogicBudget,
+) -> Result<(), Error> {
+    use crate::VirInstruction as I;
+    charge(budget, writes.len())?;
+    let mut remaining = expected.len();
+    for inst in writes {
+        match inst.instruction {
+            I::Write {
+                pointer, access, ..
+            }
+            | I::Store {
+                pointer, access, ..
+            } => {
+                let Some(AbstractValue::Pointer(p)) = state.value(pointer) else {
+                    return Err(invalid());
+                };
+                let i = expected[..remaining]
+                    .iter()
+                    .position(|(id, range, ty)| {
+                        p.provenance() == AbstractProvenance::Known(*id)
+                            && p.offset_bytes().exact_value() == Some(range.start())
+                            && access == *ty
+                    })
+                    .ok_or_else(invalid)?;
+                remaining -= 1;
+                expected.swap(i, remaining);
+            }
+            I::FieldAddress { .. }
+            | I::Load { .. }
+            | I::PointerCompare { .. }
+            | I::Check { .. }
+            | I::Constant { .. }
+            | I::RawAddress { .. }
+            | I::Compare { .. } => {}
+            _ => return Err(invalid()),
+        }
+    }
+    if remaining == 0 {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
+}

@@ -24,6 +24,38 @@ fn unit(source: &str) -> ValidatedVirUnit {
 const SOURCE: &str = include_str!("../spec/cases/verify/summary-recursive.nera");
 
 #[test]
+fn local_replacement_replay_binds_both_the_new_edges_and_detachment() {
+    let source = include_str!("../spec/cases/verify/node-relink-replace.nera");
+    let original = unit(source);
+    let resolved = original.resolve().unwrap();
+    let report = verify_program(&resolved, Default::default()).unwrap();
+    assert!(report.is_memory_checked_core0());
+    let audit = SummaryAudit::from_report(&report);
+    let replay = RelationReplayCache::new(&resolved, Default::default()).unwrap();
+    assert!(replay.accepts_summary_audit(&audit));
+    let mut old = audit.clone();
+    old.functions[0].summary.version -= 1;
+    assert!(!replay.accepts_summary_audit(&old));
+    for changed in [
+        source.replace("left.next=x;", "left.next=b;"),
+        source.replace(
+            "item.next=end;\n    assert item.prev",
+            "item.next=  b;\n    assert item.prev",
+        ),
+    ] {
+        assert_eq!(source.len(), changed.len());
+        assert_ne!(source, changed);
+        let input = unit(&changed);
+        let resolved = input.resolve().unwrap();
+        assert!(
+            !RelationReplayCache::new(&resolved, Default::default())
+                .unwrap()
+                .accepts_summary_audit(&audit)
+        );
+    }
+}
+
+#[test]
 fn complete_audit_links_calls_worlds_body_findings_and_existing_memory_traces() {
     for source in [
         SOURCE,
@@ -116,6 +148,61 @@ fn complete_audit_links_calls_worlds_body_findings_and_existing_memory_traces() 
         assert!(calls > 0);
         interpret(resolved.runtime()).unwrap();
     }
+}
+
+#[test]
+fn relay_replay_binds_the_actual_downstream_worlds_and_restored_child_writes() {
+    let source = include_str!("../spec/cases/verify/inductive-relay.nera");
+    let input = unit(source);
+    let resolved = input.resolve().unwrap();
+    let audit = SummaryAudit::from_report(&verify_program(&resolved, Default::default()).unwrap());
+    let cache = RelationReplayCache::new(&resolved, Default::default()).unwrap();
+    assert!(audit.memory_checked && cache.accepts_summary_audit(&audit));
+    let relay = resolved
+        .runtime()
+        .functions
+        .iter()
+        .find(|f| f.name == "relay")
+        .unwrap()
+        .id;
+    for mutation in 0..6 {
+        let mut bad = audit.clone();
+        let f = bad
+            .functions
+            .iter_mut()
+            .find(|f| f.function == relay)
+            .unwrap();
+        let summary = &mut f.summary;
+        let edge = &mut summary.call_uses[0].observation;
+        match mutation {
+            0 => edge.dependency = None,
+            1 => {
+                edge.worlds.pop();
+            }
+            2 => edge.worlds[0].effects.may_write = Knowledge::Known(vec![]),
+            3 => summary.effects.may_write = Knowledge::Known(vec![]),
+            4 => edge.worlds[0].resources[0].base += 8,
+            _ => summary.dependencies[0].state = SummaryState::Candidate,
+        }
+        f.metrics.summary_bytes = summary.stable_dump().len();
+        assert!(!cache.accepts_summary_audit(&bad), "mutation {mutation}");
+    }
+    let changed = unit(
+        &source
+            .replace("view.value=7;", "view.value=8;")
+            .replace("view.value == 7", "view.value == 8"),
+    );
+    let changed = changed.resolve().unwrap();
+    assert!(
+        verify_program(&changed, Default::default())
+            .unwrap()
+            .is_memory_checked_core0()
+    );
+    assert!(
+        !RelationReplayCache::new(&changed, Default::default())
+            .unwrap()
+            .accepts_summary_audit(&audit)
+    );
 }
 
 #[test]

@@ -136,6 +136,14 @@ fn instantiate_world_mode(
     else {
         return Ok(None);
     };
+    if !summary
+        .link_requirements
+        .iter()
+        .all(|fact| fact.holds(cx.before, memory, &|n| sub.base_id(n)))
+    {
+        cx.loss.set(Some(audit::MappingLoss::LinkRequirement));
+        return Ok(None);
+    }
     sub.results = cx.results;
     let mut state = restricted.clone();
     for resource in &world.resources {
@@ -355,6 +363,30 @@ fn instantiate_world_mode(
             if !changed.iter().any(|r| r.contains(range)) {
                 continue;
             }
+            // Check the actual slot *before* may-write invalidation. The
+            // resulting Unknown is not itself evidence that it was empty.
+            if !fresh
+                && matches!(payload.state, SummaryMovePath::Moved)
+                && matches!(
+                    memory.kind(payload.access.ty),
+                    Some(crate::VirMemoryTypeKind::Pointer {
+                        kind: crate::VirPointerKind::Raw,
+                        ..
+                    })
+                )
+            {
+                let absolute =
+                    shift(range, mapping.base).ok_or(TransferError::InvalidDerivedRange)?;
+                if !resource.object_precise
+                    || !resource.initialization.initialized().contains(range)
+                    || !resource.validity.contains(range)
+                    || !restricted.allocation(mapping.id).is_some_and(|prior| {
+                        prior.accepts_empty_raw_slot(memory, payload.access, absolute)
+                    })
+                {
+                    continue;
+                }
+            }
             let value = match &payload.state {
                 SummaryMovePath::Moved => MovePathState::Moved,
                 SummaryMovePath::Unknown => MovePathState::Unknown,
@@ -412,6 +444,28 @@ fn instantiate_world_mode(
                     active,
                 )?;
         }
+    }
+    // Only after all actual owners and typed post-states have been installed.
+    // The unchanged frame keeps its own observations, never a callee snapshot.
+    for fact in &world.links {
+        let changed = matches!(fact.source, ResourceName::Fresh(_))
+            || writes
+                .get(&fact.source)
+                .is_some_and(|ranges| ranges.iter().any(|r| r.contains(fact.range)));
+        if changed
+            && fact
+                .install(&mut state, memory, &|n| sub.base_id(n))
+                .is_none()
+        {
+            return Ok(None);
+        }
+    }
+    if !world
+        .links
+        .iter()
+        .all(|fact| fact.holds(&state, memory, &|n| sub.base_id(n)))
+    {
+        return Ok(None);
     }
     let mut values = Vec::new();
     let mut expressions = BTreeMap::new();
@@ -575,6 +629,8 @@ fn instantiate_world_mode(
     }
     Ok(Some(WorldResult::Applied(Box::new(Instantiation {
         audit: audit::WorldInstantiation {
+            entry_links: summary.link_requirements.clone(),
+            exit_links: world.links.clone(),
             alternative: 0,
             return_evidence: world.return_evidence,
             guard: Vec::new(),
@@ -611,6 +667,17 @@ fn shift(range: ByteRange, base: u64) -> Option<ByteRange> {
 impl<'a> Substitution<'a> {
     /// Substitute only real call-entry cells. Missing history loses the
     /// equation; missing namespace mapping fails the whole call mapping.
+    fn base_id(&self, name: &ResourceName) -> Option<AbstractAllocationId> {
+        let m = self.names.get(name)?;
+        (m.base == 0
+            && !m.relational_initialization
+            && self
+                .before
+                .allocation(m.id)
+                .is_none_or(|a| a.size_bytes() == m.size))
+        .then_some(m.id)
+    }
+
     fn bool_origin(
         &self,
         origin: &SummaryScalarRoot,

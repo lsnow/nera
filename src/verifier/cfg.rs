@@ -959,6 +959,15 @@ pub(super) fn analyze_function_cfg_with_summaries(
         )
         .ok_or(CfgAnalysisError::ContractInstantiation)?;
     }
+    if let Some(facts) = registry.and_then(|r| r.links.get(&function_id)) {
+        super::summary::links::install_entry(
+            &mut supplied,
+            program.runtime().memory,
+            &parameters.iter().map(|p| p.0).collect::<Vec<_>>(),
+            facts,
+        )
+        .ok_or(CfgAnalysisError::ContractInstantiation)?;
+    }
     supplied.seed_scalar_origins();
     analyze_function_cfg_internal(
         program,

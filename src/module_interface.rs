@@ -407,7 +407,9 @@ impl<'a> Projector<'a> {
     fn modules(&mut self) -> Result<Vec<InterfaceModule>, InterfaceArtifactError> {
         let mut modules = Vec::new();
         for module in self.hir.modules() {
-            let mut types = Vec::new();
+            // Check public function contracts before projecting layouts so
+            // unsupported contracts retain their existing diagnostic.
+            let mut declarations = Vec::new();
             let mut functions = Vec::new();
             for declaration in &module.declarations {
                 match declaration {
@@ -417,7 +419,7 @@ impl<'a> Projector<'a> {
                             .type_definition(*id)
                             .ok_or(InterfaceArtifactError::Inconsistent("missing public type"))?;
                         if self.is_public_type(module, definition)? {
-                            types.push(self.type_declaration(module, definition)?);
+                            declarations.push(definition);
                         }
                     }
                     crate::HirDeclaration::Function(id) => {
@@ -431,6 +433,10 @@ impl<'a> Projector<'a> {
                     crate::HirDeclaration::Contract(_) | crate::HirDeclaration::Predicate(_) => {}
                 }
             }
+            let mut types = declarations
+                .into_iter()
+                .map(|definition| self.type_declaration(module, definition))
+                .collect::<Result<Vec<_>, _>>()?;
             types.sort_by(|a, b| a.identity.cmp(&b.identity));
             functions.sort_by(|a, b| a.identity.cmp(&b.identity));
             modules.push(InterfaceModule {
@@ -543,6 +549,13 @@ impl<'a> Projector<'a> {
         module: &HirModule,
         definition: &HirTypeDefinition,
     ) -> Result<InterfaceTypeDeclaration, InterfaceArtifactError> {
+        // V1 can only describe transparent nominal layouts. Neither emitting
+        // the fields nor silently omitting them represents an opaque type.
+        if definition.opaque.is_some() {
+            return Err(InterfaceArtifactError::Inconsistent(
+                "opaque types are not part of artifact v1",
+            ));
+        }
         let name = definition
             .name
             .as_deref()
