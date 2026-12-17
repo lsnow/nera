@@ -1,0 +1,164 @@
+//! Independent, non-executable caller proofs. No provider reference survives
+//! construction; a detached description cannot enter the authorization input.
+mod reuse;
+use super::*;
+use crate::{
+    InterfaceDeclarationIdentity as Key, PublicModuleSummary, PublicSummaryProfile,
+    interface_contract::{ObservedEffects, SealedExit},
+};
+pub use reuse::{Incompatibility, ReuseError, ReuseKind};
+use std::collections::BTreeMap;
+
+#[derive(Debug)]
+pub enum CallerError {
+    Session(SessionError),
+    Import(String),
+    ExpiredView(ByteSpan),
+    OutstandingOwner(ByteSpan),
+    Unsupported(&'static str),
+    Frontend(ByteSpan, &'static str),
+    Verification(crate::VerificationError),
+    Unproved(Vec<crate::VerifierDiagnostic>),
+}
+impl fmt::Display for CallerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "caller verification: {self:?}")
+    }
+}
+impl Error for CallerError {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportAssumption {
+    pub summary: PublicModuleSummary,
+    pub effects: BTreeMap<Key, ObservedEffects>,
+    pub exits: BTreeMap<Key, SealedExit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportedCall {
+    pub target: Key,
+    pub span: ByteSpan,
+}
+
+#[derive(PartialEq, Eq)]
+enum Evidence {
+    Delegate(Box<AuthorizedModule>),
+    Application(Box<crate::ProgramVerification>),
+}
+
+/// Contains only the caller's proof and public assumptions. No runtime
+/// view or conversion to a checked application exists.
+/// ```compile_fail
+/// fn execute(proof:&nera::session::VerifiedCaller) { proof.validated_unit(); }
+/// ```
+pub struct VerifiedCaller {
+    input: CompilationInput,
+    assumptions: BTreeMap<String, ImportAssumption>,
+    calls: Vec<ImportedCall>,
+    evidence: Evidence,
+}
+impl fmt::Debug for VerifiedCaller {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VerifiedCaller")
+            .field("source", &self.input.logical_name())
+            .field("calls", &self.calls)
+            .finish_non_exhaustive()
+    }
+}
+impl VerifiedCaller {
+    #[cfg(test)]
+    pub(super) fn corrupt_call_for_link_test(&mut self) {
+        self.calls.pop().unwrap();
+    }
+    pub(super) fn logical_name(&self) -> &str {
+        self.input.logical_name()
+    }
+    // Replay the exact proof obligations, not a potentially stronger replacement
+    // contract. The linker separately discharges every recorded assumption.
+    pub(super) fn replay_matches(&self, path: &str) -> bool {
+        Self::prove(self.input.clone(), path, self.assumptions.clone())
+            .is_ok_and(|fresh| fresh.calls == self.calls && fresh.evidence == self.evidence)
+    }
+    pub fn assumptions(&self) -> &BTreeMap<String, ImportAssumption> {
+        &self.assumptions
+    }
+    pub fn calls(&self) -> &[ImportedCall] {
+        &self.calls
+    }
+    pub fn relay(&self) -> Option<&AuthorizedModule> {
+        match &self.evidence {
+            Evidence::Delegate(module) => Some(module),
+            Evidence::Application(_) => None,
+        }
+    }
+    pub fn verified_function_count(&self) -> usize {
+        match &self.evidence {
+            Evidence::Delegate(module) => module.summary().module().functions.len(),
+            Evidence::Application(report) => report.functions().len(),
+        }
+    }
+    /// Caller input only. Use `check_reuse` to also check import obligations.
+    pub fn matches_session(&self, session: &CompilerSession) -> bool {
+        session
+            .input(self.input.logical_name())
+            .is_ok_and(|input| self.input.same_analysis_input(&input))
+    }
+}
+impl CompilerSession {
+    /// Exactly one source module. `modules` selects a concrete application
+    /// entry; `new` checks a module of exact forwarding exports instead.
+    pub fn verify_caller(
+        &self,
+        path: &str,
+        imports: &[&AuthorizedModule],
+    ) -> Result<VerifiedCaller, CallerError> {
+        use CallerError as E;
+        if self.sources().entries().len() != 1 || !path.split("::").all(valid_module_segment) {
+            return Err(E::Unsupported("expected one caller module"));
+        }
+        let input = self.input(&path.replace("::", "/")).map_err(E::Session)?;
+        let profile = PublicSummaryProfile::from_input(&input);
+        let mut assumptions = BTreeMap::new();
+        for m in imports {
+            let name = m.summary().module().identity.path.join("::");
+            if name == path || m.summary().profile() != &profile || assumptions.contains_key(&name)
+            {
+                return Err(E::Import(name));
+            }
+            assumptions.insert(
+                name,
+                ImportAssumption {
+                    summary: m.summary().clone(),
+                    effects: m.effects().clone(),
+                    exits: m.exits.clone(),
+                },
+            );
+        }
+        VerifiedCaller::prove(input, path, assumptions)
+    }
+}
+impl VerifiedCaller {
+    fn prove(
+        input: CompilationInput,
+        path: &str,
+        assumptions: BTreeMap<String, ImportAssumption>,
+    ) -> Result<Self, CallerError> {
+        use crate::frontend::caller::Proof;
+        let (mut calls, proof) = crate::frontend::caller::verify(&input, path, &assumptions)?;
+        calls.sort_by_key(|call| call.span.start());
+        let evidence = match proof {
+            Proof::Delegate(module) => Evidence::Delegate(Box::new(AuthorizedModule {
+                summary: module.summary,
+                effects: module.effects,
+                exits: module.exits,
+            })),
+            Proof::Application(report) => Evidence::Application(report),
+        };
+        Ok(VerifiedCaller {
+            input,
+            assumptions,
+            calls,
+            evidence,
+        })
+    }
+}

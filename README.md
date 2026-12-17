@@ -33,7 +33,8 @@ the verifier, and the direct x86_64 Linux backend, but it is not production-read
 - Checked module-private lemmas for segment concatenation, splitting, and
   scalar loop invariants.
 - Typed raw-pointer node links and null values without implicit ownership.
-- Closed multi-file programs with explicit module mappings.
+- Closed multi-file programs with explicit module mappings, plus independent
+  verification of sealed arena clients through the Rust session API.
 - An interpreter and a direct x86_64 Linux backend using the system assembler
   and linker.
 
@@ -99,6 +100,11 @@ cargo run --bin nera -- run --module arena=spec/cases/modules/arena/arena.nera -
 The interpreter returns 49. The arena initializes all slots during construction;
 its cursor tracks the allocated prefix. This example does not provide recursive
 list/tree/graph predicates or prove arbitrary allocator contracts.
+
+The Rust API can verify the forwarding module and client without loading the
+arena implementation into either caller session. The same caller proofs work
+with two separately verified implementations. Linking still needs every actual
+source file and rechecks the closed program. Try the [proof reuse walkthrough](examples/README.md#independent-arena-verification).
 
 ### Inductive resources
 
@@ -359,8 +365,8 @@ the program. `run` uses the interpreter, and `build` emits native artifacts.
   heap relations, unrestricted recursive predicates, proof blocks, ghost code,
   and arbitrary source quantifiers are unavailable. Finite opaque predicates,
   bounded linear inductive predicates, and bounded loop invariants are supported.
-- Modules form one closed source set; package discovery and separate linking are
-  not implemented.
+- The CLI and executable programs require a closed source set. Session proof
+  linking does not provide package discovery or separate object-file linking.
 - Generic code is checked through concrete instances; traits are not available.
 - Concurrency, exception unwinding, FFI, MMIO, floating-point expressions, and
   general-purpose optimization are not implemented.

@@ -5,6 +5,10 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
     let mut commands = super::spec_local::test_commands();
     commands[1].push("--no-fail-fast");
     commands[0].extend([
+        "module_interface::",
+        "session::provider::",
+        "session::caller::",
+        "session::link::",
         "verifier::contract",
         "verifier::summary",
         "verification::scale_tests::resource::",
@@ -144,6 +148,10 @@ mod tests {
     #[test]
     fn union_has_unique_targets_and_does_not_invoke_full_gate() {
         let commands = super::test_commands();
+        assert!(commands[0].contains(&"module_interface::"));
+        assert!(commands[0].contains(&"session::provider::"));
+        assert!(commands[0].contains(&"session::caller::"));
+        assert!(commands[0].contains(&"session::link::"));
         assert!(commands[0].contains(&"verification::scale_tests::resource::"));
         assert!(commands[0].contains(&"verifier::cfg::predicate::inductive::tests::"));
         let targets: Vec<_> = commands[1]

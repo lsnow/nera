@@ -46,6 +46,7 @@ pub(super) fn validate(
     }
     if summary.binding.function != function
         || summary.binding.config != config
+        || summary.binding.unit.application_entry != program.application_entry()
         || &summary.binding.unit.implementation != program.as_unit()
     {
         return Err(E::Binding);
@@ -113,7 +114,7 @@ pub(super) fn validate(
     cx.links(&summary.link_requirements, &summary.input_resources)?;
     if !summary.link_requirements.is_empty()
         && (summary.inductive.is_some()
-            || function.id == program.runtime().entry
+            || Some(function.id) == program.application_entry()
             || summary.recursion.is_some())
     {
         return Err(E::Evidence);

@@ -319,11 +319,20 @@ pub(in crate::regression) fn check_phase7_interface_artifact(
     ) {
         return Err(format!("interface artifact implementation misses '{marker}'").into());
     }
-    if implementation.contains("ProgramVerification")
-        || implementation.contains("is_checked: bool")
-        || implementation.contains("DefaultHasher")
-    {
-        return Err("interface artifact contains verdict or hash authorization state".into());
+    for path in [
+        "src/module_interface.rs",
+        "src/module_interface/public.rs",
+        "src/module_interface/contract.rs",
+        "src/module_interface/contract/clause.rs",
+        "src/module_interface/contract/effects.rs",
+    ] {
+        let source = fs::read_to_string(root.join(path))?;
+        if source.contains("ProgramVerification")
+            || source.contains("is_checked: bool")
+            || source.contains("DefaultHasher")
+        {
+            return Err("interface artifact contains verdict or hash authorization state".into());
+        }
     }
     Ok(())
 }

@@ -792,7 +792,7 @@ pub(super) fn analyze_function_cfg_with_summaries(
         contract,
     )
     .ok_or(CfgAnalysisError::ContractInstantiation)?;
-    if function_id != program.runtime().entry
+    if Some(function_id) != program.application_entry()
         && let Some(resources) = &contract.resources
     {
         let ids = parameters.iter().map(|(id, _)| *id).collect::<Vec<_>>();

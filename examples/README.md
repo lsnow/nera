@@ -84,6 +84,34 @@ with `set -e` treats this nonzero status as failure; disable it for the executio
 line or explicitly capture the status. The build still labels its artifact
 unverified even after a separate successful verification.
 
+## Independent arena verification
+
+Run the [arena matrix](../tests/support/arena_matrix.rs) from the repository root:
+
+```sh
+cargo test --test opaque_arena independent_proofs_link -- --nocapture
+cargo test --test opaque_arena reuse::
+cargo test --test opaque_arena link::
+```
+
+The first test verifies [the provider](../spec/cases/modules/arena/arena.nera),
+[the forwarding layer](../spec/cases/modules/arena/forward.nera), and
+[the client](../spec/cases/modules/arena/app.nera) in separate sessions. For
+each capacity (6 or 8) and entry point it reuses the same caller proofs with
+two implementations. Only the link session receives all three sources.
+All 20 combinations replay successfully and return 49. The other tests show
+why a stale provider proof or incompatible dependency must be rejected.
+
+On x86-64 Linux with `cc`, check the actual native allocation and release order:
+
+```sh
+cargo test --test native_acceptance opaque_arena_modules_preserve -- --nocapture
+```
+
+The loop-based constructor releases its temporary buffer before the owner.
+The direct initializer allocates only the owner. Both produce the same result,
+but the resource ledger distinguishes their cleanup behavior.
+
 ## Node relinking across modules
 
 This additional conformance case illustrates why execution and verification

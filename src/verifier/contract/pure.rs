@@ -233,7 +233,7 @@ impl PureContract {
                 }
                 inputs
             },
-            entry: contract.function == unit.runtime().entry,
+            entry: Some(contract.function) == unit.application_entry(),
             scratch_start: {
                 let mut max = 0;
                 for function in unit.runtime().functions {

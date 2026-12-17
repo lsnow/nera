@@ -41,12 +41,13 @@ use std::{fmt, sync::Arc};
 pub(crate) use projection::project;
 pub use validate::SummaryValidationError;
 
-pub const SUMMARY_SCHEMA_VERSION: u32 = 176;
-pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v176";
+pub const SUMMARY_SCHEMA_VERSION: u32 = 177;
+pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v177";
 
 /// One typed implementation snapshot per report. Formatting is lazy and
 /// diagnostic only: neither a Debug string nor its checksum defines identity.
 pub(crate) struct BoundUnit {
+    application_entry: Option<VirFunctionId>,
     implementation: crate::VirUnit,
     checksum: std::sync::OnceLock<u64>,
 }
@@ -54,7 +55,8 @@ impl PartialEq for BoundUnit {
     fn eq(&self, other: &Self) -> bool {
         #[cfg(test)]
         let _cost = crate::verification::scale_tests::resource::Span::compare();
-        self.implementation == other.implementation
+        self.application_entry == other.application_entry
+            && self.implementation == other.implementation
     }
 }
 impl Eq for BoundUnit {}
@@ -71,6 +73,7 @@ impl SummaryBinding {
         #[cfg(test)]
         let _cost = crate::verification::scale_tests::resource::Span::snapshot();
         Arc::new(BoundUnit {
+            application_entry: program.application_entry(),
             implementation: program.as_unit().clone(),
             checksum: std::sync::OnceLock::new(),
         })

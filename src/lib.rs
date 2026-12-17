@@ -70,13 +70,15 @@ pub use frontend::{
     ResolvedHirProjectionKind, SpannedCoreInstruction, analyze, project_core0_compat,
 };
 pub use lexer::{Keyword, LexErrorKind, LexIssue, Lexed, Punctuation, Token, TokenKind, lex};
+pub use module_interface::contract as interface_contract;
 pub use module_interface::{
-    InterfaceArtifact, InterfaceArtifactError, InterfaceArtifactVersion,
+    InterfaceArtifact, InterfaceArtifactError, InterfaceArtifactVersion, InterfaceBinder,
     InterfaceDeclarationIdentity, InterfaceEffectSkeleton, InterfaceField, InterfaceFunction,
     InterfaceInputIdentity, InterfaceInstanceIdentity, InterfaceLayout, InterfaceMemoryRole,
     InterfaceModule, InterfaceModuleIdentity, InterfaceNominalKind, InterfaceParameterEffect,
     InterfacePrecondition, InterfaceSourceIdentity, InterfaceTransferMode, InterfaceType,
-    InterfaceTypeDeclaration, InterfaceVariant, PublicShapeIdentity,
+    InterfaceTypeDeclaration, InterfaceVariant, PublicModuleSummary, PublicShapeIdentity,
+    PublicSummaryProfile,
 };
 pub use source::SourceFile;
 pub use verifier::{

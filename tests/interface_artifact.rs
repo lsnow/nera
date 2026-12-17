@@ -1,3 +1,8 @@
+#[path = "interface_artifact/contracts.rs"]
+mod contracts;
+#[path = "interface_artifact/public_summary.rs"]
+mod public_summary;
+
 use nera::session::{CompilerSession, SessionRequest};
 use nera::source::{SourceDatabase, SourceInput};
 use nera::verification::render_text;

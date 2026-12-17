@@ -53,7 +53,7 @@ fn analyze_one(
         .iter()
         .map(|p| p.id)
         .collect::<Vec<_>>();
-    if function.id == program.runtime().entry {
+    if Some(function.id) == program.application_entry() {
         let (_, checks) = super::contract::check_preconditions(
             cfg.function_entry_state(),
             &parameters,
@@ -382,7 +382,10 @@ pub fn verify_program(
             functions.insert(id, verification);
         }
     }
-    if let Some(replayed) = links::refine(program, &contracts, config, &summary_unit, &functions) {
+    if program.application_entry().is_some()
+        && let Some(replayed) =
+            links::refine(program, &contracts, config, &summary_unit, &functions)
+    {
         functions = replayed;
     }
     // Provisional SCC findings never escape. Diagnostics belong only to the

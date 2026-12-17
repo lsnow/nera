@@ -198,6 +198,7 @@ pub(super) const ENTRIES: &[RegressionEntry] = &[
             check: check_phase7_interface_artifact,
             tests: &[
                 "interface_artifact",
+                "opaque_arena",
                 "capability_profile",
                 "compilation_session",
                 "generic_instances",

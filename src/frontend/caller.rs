@@ -1,0 +1,138 @@
+//! Verification-only import elaboration. Resolve public declarations before
+//! lowering the caller. Never add a callee body or relax VIR resolution.
+use super::*;
+use crate::{
+    HirSpecContractPosition as Side,
+    InterfaceBinder::{Parameter, Result as Output},
+    InterfaceDeclarationIdentity as Key, InterfaceModuleIdentity, InterfaceType as Ty,
+    interface_contract::*,
+    session::{CallerError as Error, CompilationInput, ImportAssumption, ImportedCall},
+};
+use AstExpressionKind as X;
+use AstLogicalExpressionKind as L;
+use AstStatementKind as S;
+use AstType as T;
+use Error::Unsupported as reject;
+use std::collections::{BTreeMap, BTreeSet};
+mod lower;
+mod protocol;
+mod relay;
+use protocol::{Action, Imports};
+type Result<V> = std::result::Result<V, Error>;
+
+fn frontend(e: FrontendFailure) -> Error {
+    Error::Frontend(e.span, e.message)
+}
+
+pub(crate) enum Proof {
+    Delegate(Box<ImportAssumption>),
+    Application(Box<crate::ProgramVerification>),
+}
+
+pub(crate) fn verify(
+    input: &CompilationInput,
+    path: &str,
+    authorized: &BTreeMap<String, ImportAssumption>,
+) -> Result<(Vec<ImportedCall>, Proof)> {
+    let source = input.source();
+    let tokens = lex(source);
+    if !tokens.issues().is_empty()
+        || tokens
+            .tokens()
+            .iter()
+            .any(|t| t.kind() == TokenKind::Identifier && !t.raw(source).is_ascii())
+    {
+        return Err(reject("invalid caller tokens"));
+    }
+    let mut ast = parser::parse(source, tokens.tokens(), true)
+        .map_err(frontend)?
+        .ast;
+    if ast.module_name() != Some(path)
+        || !ast.structs.is_empty()
+        || !ast.enums.is_empty()
+        || !ast.predicates.is_empty()
+        || !ast.helpers.is_empty()
+        || ast.functions.iter().any(|f| !f.generics.is_empty())
+    {
+        return Err(reject("expected a concrete sealed-interface caller"));
+    }
+    let imports = Imports::resolve(&ast, authorized)?;
+    let mut calls = vec![];
+    if input.entry().is_none() {
+        let module = relay::verify(&ast, path, &imports, authorized, &mut calls)?;
+        return Ok((calls, Proof::Delegate(Box::new(module))));
+    }
+    let entry = input.entry().unwrap();
+    if !ast.public.is_empty()
+        || !ast.functions.iter().any(|f| {
+            format!("{path}::{}", f.name) == entry
+                && f.parameters.is_empty()
+                && f.clauses.is_empty()
+                && matches!(f.return_type, T::U64 | T::Unit)
+        })
+    {
+        return Err(reject("expected parameterless application entry"));
+    }
+    let mut identifiers = BTreeMap::<_, Vec<_>>::new();
+    for t in tokens
+        .tokens()
+        .iter()
+        .filter(|t| t.kind() == TokenKind::Identifier)
+    {
+        identifiers
+            .entry(t.raw(source))
+            .or_default()
+            .push(t.span().start());
+    }
+    lower::application(&mut ast, &imports, &mut calls, &identifiers)?;
+    // Only actual caller functions enter HIR/VIR. The proof unit is local
+    // to this invocation; it has universally quantified inputs, not an ABI.
+    let graph = modules::ModuleGraph::build(&[(path.into(), &ast)], entry).map_err(frontend)?;
+    let hir = hir::elaborate_modules(&[&ast], graph).map_err(frontend)?;
+    let vir = super::lower::lower_modules(&hir, &[source]).map_err(frontend)?;
+    let resolved = vir
+        .resolve()
+        .map_err(|_| reject("unresolved caller"))?
+        .for_provider();
+    if crate::verifier::summary::components(&resolved)
+        .iter()
+        .any(|c| c.recursive)
+        || !vir.as_unit().specs.trust_entries().is_empty()
+    {
+        return Err(reject("recursive or trusted caller"));
+    }
+    let report = crate::verify_program(&resolved, input.effective().analysis())
+        .map_err(Error::Verification)?;
+    if !report.is_memory_checked_core0() {
+        return Err(Error::Unproved(report.diagnostics().to_vec()));
+    }
+    Ok((calls, Proof::Application(Box::new(report))))
+}
+
+fn name(expr: &AstExpression) -> Option<&str> {
+    match &expr.kind {
+        X::Name(n) => Some(n),
+        _ => None,
+    }
+}
+fn logical_name(expr: &AstLogicalExpression) -> Option<&str> {
+    match &expr.kind {
+        L::Value(v) => name(v),
+        _ => None,
+    }
+}
+fn predicate_argument<'a>(clause: &'a AstFunctionClause, predicate: &str) -> Option<&'a str> {
+    if clause.helper.is_some() || clause.effect.is_some() {
+        return None;
+    }
+    match &clause.expression.kind {
+        L::Call { callee, arguments } if callee == predicate && arguments.len() == 1 => {
+            logical_name(&arguments[0])
+        }
+        L::Value(AstExpression {
+            kind: X::Call { callee, arguments },
+            ..
+        }) if callee == predicate && arguments.len() == 1 => name(&arguments[0]),
+        _ => None,
+    }
+}

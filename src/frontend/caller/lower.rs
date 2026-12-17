@@ -1,0 +1,551 @@
+//! Eliminate admitted external actions at their call sites, not by adding
+//! executable provider functions. The unnameable field is proof storage for
+//! one outstanding view, not a representation of the provider's object.
+use super::*;
+use AstPlaceProjection as P;
+
+const VIEW: &str = "$view";
+type Params = BTreeMap<String, Vec<T>>;
+
+pub(super) fn application(
+    ast: &mut AstFile,
+    imports: &Imports,
+    calls: &mut Vec<ImportedCall>,
+    identifiers: &BTreeMap<&[u8], Vec<usize>>,
+) -> Result<()> {
+    let mut signatures = Params::new();
+    for f in &mut ast.functions {
+        if !matches!(f.return_type, T::U64 | T::Bool | T::Usize | T::Unit) || f.name == "len" {
+            return Err(reject("unsupported local caller signature"));
+        }
+        let mut required = BTreeSet::new();
+        for p in &f.parameters {
+            if sealed(&p.ty, imports) {
+                required.insert((false, p.name.clone()));
+                required.insert((true, p.name.clone()));
+            } else if !matches!(p.ty, T::U64 | T::Usize | T::Bool) {
+                return Err(reject("unsupported caller parameter"));
+            }
+        }
+        let mut retained = vec![];
+        for c in std::mem::take(&mut f.clauses) {
+            if let Some(n) = predicate_argument(&c, &imports.predicate) {
+                if !required.remove(&(c.ensures, n.into())) {
+                    return Err(reject("unmatched sealed predicate"));
+                }
+            } else {
+                if c.effect.is_some() || c.helper.is_some() {
+                    return Err(reject("unsupported caller frame declaration"));
+                }
+                retained.push(c);
+            }
+        }
+        if !required.is_empty() {
+            return Err(reject("missing sealed precondition or restoration"));
+        }
+        f.clauses = retained;
+        if signatures
+            .insert(
+                f.name.clone(),
+                f.parameters.iter().map(|p| p.ty.clone()).collect(),
+            )
+            .is_some()
+        {
+            return Err(reject("duplicate function"));
+        }
+    }
+    // Thread independent universally quantified witnesses through each local
+    // call occurrence. No sharing across calls, dynamic loops or recursion.
+    let mut extras = Params::new();
+    while extras.len() < ast.functions.len() {
+        let before = extras.len();
+        for f in &mut ast.functions {
+            if extras.contains_key(&f.name) || !ready(&f.body, &signatures, &extras) {
+                continue;
+            }
+            let mut context = Context {
+                imports,
+                signatures: &signatures,
+                identifiers,
+                end: f.body.span.end(),
+                extras: &extras,
+                calls,
+                parameters: vec![],
+                views: BTreeMap::new(),
+                expired: BTreeSet::new(),
+                owned: BTreeSet::new(),
+                tokens: BTreeMap::new(),
+                names: BTreeSet::new(),
+            };
+            for p in &f.parameters {
+                if !context.names.insert(p.name.clone()) {
+                    return Err(reject("duplicate parameter"));
+                }
+                if sealed(&p.ty, imports) {
+                    context.tokens.insert(p.name.clone(), false);
+                }
+            }
+            context.block(&mut f.body)?;
+            if !context.owned.is_empty() {
+                return Err(Error::OutstandingOwner(f.span));
+            }
+            let params = context.parameters;
+            extras.insert(
+                f.name.clone(),
+                params.iter().map(|p| p.ty.clone()).collect(),
+            );
+            f.parameters.extend(params);
+        }
+        if before == extras.len() {
+            return Err(reject("recursive caller"));
+        }
+    }
+    ast.imports.clear();
+    ast.structs.push(AstStruct {
+        opaque: false,
+        name: imports.ty.clone(),
+        generics: vec![],
+        fields: vec![AstStructField {
+            name: VIEW.into(),
+            ty: storage(imports),
+            span: ast.span,
+        }],
+        span: ast.span,
+    });
+    Ok(())
+}
+fn storage(i: &Imports) -> T {
+    T::Array {
+        element: Box::new(T::U64),
+        length: i.capacity,
+    }
+}
+fn sealed(t: &T, i: &Imports) -> bool {
+    matches!(t,T::Reference{pointee,mutable:true} if **pointee==T::Named(i.ty.clone()))
+}
+fn ready(block: &AstBlock, locals: &Params, done: &Params) -> bool {
+    block.statements.iter().all(|s|match &s.kind {
+        S::Let{value,..}|S::Evaluate{expression:value}=>!matches!(&value.kind,X::Call{callee,..} if locals.contains_key(callee)&& !done.contains_key(callee)),
+        S::If{then_block,else_block,..}=>ready(then_block,locals,done)&&else_block.as_ref().is_none_or(|b|ready(b,locals,done)),
+        S::Block{block}=>ready(block,locals,done),_=>true,
+    })
+}
+struct Context<'a> {
+    imports: &'a Imports,
+    signatures: &'a Params,
+    identifiers: &'a BTreeMap<&'a [u8], Vec<usize>>,
+    end: usize,
+    extras: &'a Params,
+    calls: &'a mut Vec<ImportedCall>,
+    parameters: Vec<AstParameter>,
+    // Only the imported constructor introduces owned tokens. Other sealed
+    // inputs carry exactly the pre/post responsibility checked above.
+    tokens: BTreeMap<String, bool>,
+    owned: BTreeSet<String>,
+    // A length is a scalar in VIR, but observing it through an old view
+    // after reusing the sealed source is not an authorized source operation.
+    views: BTreeMap<String, String>,
+    expired: BTreeSet<String>,
+    names: BTreeSet<String>,
+}
+impl Context<'_> {
+    fn witness(&mut self, ty: T, span: ByteSpan) -> Result<AstExpression> {
+        if self.parameters.len() >= 128 {
+            return Err(reject("caller witness budget"));
+        }
+        let n = format!("$input{}", self.parameters.len());
+        self.parameters.push(AstParameter {
+            name: n.clone(),
+            ty,
+            span,
+        });
+        Ok(AstExpression {
+            kind: X::Name(n),
+            span,
+        })
+    }
+    fn reuse(&mut self, source: &str) {
+        self.expired.extend(
+            self.views
+                .iter()
+                .filter(|(_, origin)| origin.as_str() == source)
+                .map(|(n, _)| n.clone()),
+        );
+    }
+    fn reborrow(&mut self, arg: &AstExpression) -> Result<String> {
+        if let X::Borrow {
+            place,
+            mutable: true,
+        } = &arg.kind
+            && matches!(place.projections.as_slice(), [P::Dereference { .. }])
+            && self.tokens.contains_key(&place.base)
+        {
+            self.reuse(&place.base);
+            return Ok(place.base.clone());
+        }
+        Err(reject("expected exclusive reborrow of a sealed resource"))
+    }
+    fn plain(&self, e: &AstExpression) -> Result<()> {
+        match &e.kind {
+            X::Name(n) if self.expired.contains(n) => return Err(Error::ExpiredView(e.span)),
+            X::Name(n) if !self.tokens.contains_key(n) => (),
+            X::Bool(_) | X::Integer { .. } | X::Unit => (),
+            X::Call { callee, arguments } if callee == "len" && arguments.len() == 1 => {
+                self.plain(&arguments[0])?
+            }
+            X::Place(p) | X::Borrow { place: p, .. } => self.place(p)?,
+            X::Compare { left, right, .. } => {
+                self.plain(left)?;
+                self.plain(right)?;
+            }
+            X::Add(xs) | X::Array(xs) => {
+                for x in xs {
+                    self.plain(x)?;
+                }
+            }
+            _ => return Err(reject("unsupported expression or private resource use")),
+        }
+        Ok(())
+    }
+    fn place(&self, p: &AstPlace) -> Result<()> {
+        if self.expired.contains(&p.base) {
+            return Err(Error::ExpiredView(p.span));
+        }
+        if self.tokens.contains_key(&p.base) {
+            return Err(reject("private sealed storage"));
+        }
+        for part in &p.projections {
+            match part {
+                P::Index { index, .. } => self.plain(index)?,
+                P::Slice { start, end, .. } => {
+                    for e in [start, end].into_iter().flatten() {
+                        self.plain(e)?;
+                    }
+                }
+                _ => return Err(reject("unsupported place")),
+            }
+        }
+        Ok(())
+    }
+    // Names cannot be shadowed in this profile. A lexical scope may be
+    // shortened only if the binding's final occurrence is in the capture.
+    fn last_use(&self, binding: &str, capture: ByteSpan) -> bool {
+        let Some(positions) = self.identifiers.get(binding.as_bytes()) else {
+            return false;
+        };
+        let end = positions.partition_point(|&p| p < self.end);
+        positions[..end]
+            .last()
+            .is_some_and(|&p| capture.start() <= p && p < capture.end())
+    }
+    fn block(&mut self, b: &mut AstBlock) -> Result<()> {
+        let mut pending = std::mem::take(&mut b.statements).into_iter().peekable();
+        while let Some(mut s) = pending.next() {
+            let span = s.span;
+            if let S::Let { name, .. } = &s.kind
+                && !self.names.insert(name.clone())
+            {
+                return Err(reject("shadowed caller local"));
+            }
+            let binding = match &s.kind {
+                S::Let {
+                    annotation: Some(_),
+                    ..
+                } => return Err(reject("annotated local in sealed caller")),
+                S::Let { name, .. } => Some(name.clone()),
+                _ => None,
+            };
+            match &mut s.kind {
+                S::Let { value, .. } | S::Evaluate { expression: value } => {
+                    if let X::Call { callee, arguments } = &mut value.kind
+                        && callee != "len"
+                    {
+                        if let Some((key, op)) = self.imports.actions.get(callee) {
+                            self.calls.push(ImportedCall {
+                                target: key.clone(),
+                                span: value.span,
+                            });
+                            let start = b.statements.len();
+                            self.action(*op, arguments, binding.clone(), span, &mut b.statements)?;
+                            // A comparison can carry a scalar across a CFG edge
+                            // without carrying the temporary loan. Keep the
+                            // actual borrow and its use in one lexical scope.
+                            if matches!(op, Action::View(_))
+                                && let Some(next) = pending.peek()
+                                && let S::Let {
+                                    value: observed, ..
+                                } = &next.kind
+                                && matches!(observed.kind, X::Compare { .. })
+                                && binding
+                                    .as_ref()
+                                    .is_some_and(|n| self.last_use(n, observed.span))
+                            {
+                                self.plain(observed)?;
+                                let scope = ByteSpan::new(span.start(), next.span.end()).unwrap();
+                                let temp = format!("$observation{}", self.parameters.len());
+                                let mut body = b.statements.split_off(start);
+                                body.push(AstStatement {
+                                    span: next.span,
+                                    kind: S::Assign {
+                                        destination: AstPlace {
+                                            base: temp.clone(),
+                                            projections: vec![],
+                                            span: next.span,
+                                        },
+                                        value: observed.clone(),
+                                    },
+                                });
+                                b.statements.push(AstStatement {
+                                    span,
+                                    kind: S::Let {
+                                        name: temp.clone(),
+                                        mutable: true,
+                                        annotation: None,
+                                        value: AstExpression {
+                                            span,
+                                            kind: X::Bool(false),
+                                        },
+                                    },
+                                });
+                                b.statements.push(AstStatement {
+                                    span: scope,
+                                    kind: S::Block {
+                                        block: AstBlock {
+                                            span: scope,
+                                            statements: body,
+                                        },
+                                    },
+                                });
+                                let mut capture = pending.next().unwrap();
+                                let S::Let { value, name, .. } = &mut capture.kind else {
+                                    unreachable!()
+                                };
+                                if !self.names.insert(name.clone()) {
+                                    return Err(reject("shadowed caller local"));
+                                }
+                                value.kind = X::Name(temp);
+                                b.statements.push(capture);
+                            }
+                            continue;
+                        }
+                        let params = self
+                            .signatures
+                            .get(callee)
+                            .ok_or_else(|| Error::Import(callee.clone()))?;
+                        if params.len() != arguments.len() {
+                            return Err(reject("local arity"));
+                        }
+                        for (p, a) in params.iter().zip(arguments.iter()) {
+                            if sealed(p, self.imports) {
+                                self.reborrow(a)?;
+                            } else {
+                                self.plain(a)?;
+                            }
+                        }
+                        for ty in &self.extras[callee] {
+                            arguments.push(self.witness(ty.clone(), value.span)?);
+                        }
+                    } else {
+                        self.plain(value)?;
+                        let source = match &value.kind {
+                            X::Name(n) => Some(n),
+                            X::Borrow { place, .. } => Some(&place.base),
+                            _ => None,
+                        };
+                        if let Some(origin) = source.and_then(|n| self.views.get(n))
+                            && let Some(alias) = binding
+                        {
+                            self.views.insert(alias, origin.clone());
+                        }
+                    }
+                }
+                S::Return { value } => {
+                    if !self.owned.is_empty() {
+                        return Err(Error::OutstandingOwner(span));
+                    }
+                    if let Some(v) = value {
+                        self.plain(v)?;
+                    }
+                }
+                S::If {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    self.plain(condition)?;
+                    let incoming = self.owned.clone();
+                    self.block(then_block)?;
+                    let left = std::mem::replace(&mut self.owned, incoming);
+                    if let Some(b) = else_block {
+                        self.block(b)?;
+                    }
+                    if self.owned != left {
+                        return Err(Error::OutstandingOwner(span));
+                    }
+                }
+                S::Block { block } => self.block(block)?,
+                S::Assert { expression } => self.plain(expression)?,
+                S::Assign { destination, value } => {
+                    self.place(destination)?;
+                    self.plain(value)?;
+                    if matches!(&value.kind, X::Borrow { .. })
+                        || name(value).is_some_and(|n| self.views.contains_key(n))
+                    {
+                        return Err(reject("reassigning a view is not supported"));
+                    }
+                }
+                _ => return Err(reject("unsupported statement in sealed caller")),
+            }
+            b.statements.push(s);
+        }
+        Ok(())
+    }
+    fn action(
+        &mut self,
+        op: Action,
+        args: &[AstExpression],
+        binding: Option<String>,
+        span: ByteSpan,
+        out: &mut Vec<AstStatement>,
+    ) -> Result<()> {
+        let expr = |kind| AstExpression { kind, span };
+        let statement = |kind| AstStatement { kind, span };
+        let number = |value| {
+            expr(X::Integer {
+                value,
+                explicit_u64: false,
+                explicit_usize: true,
+            })
+        };
+        let init = |name, value, mutable| {
+            statement(S::Let {
+                name,
+                mutable,
+                value,
+                annotation: None,
+            })
+        };
+        let place = |base: String| AstPlace {
+            base,
+            span,
+            projections: vec![P::Field {
+                name: VIEW.into(),
+                span,
+            }],
+        };
+        let assign = |destination, value| statement(S::Assign { destination, value });
+        let capacity = self.imports.capacity;
+        let empty = || {
+            expr(X::ArrayRepeat {
+                value: Box::new(expr(X::Integer {
+                    value: 0,
+                    explicit_u64: true,
+                    explicit_usize: false,
+                })),
+                length: capacity,
+            })
+        };
+        match (op, args, binding) {
+            (Action::Create, [], Some(n)) => {
+                self.tokens.insert(n.clone(), true);
+                self.owned.insert(n.clone());
+                out.push(init(
+                    n.clone(),
+                    expr(X::Allocate {
+                        element_type: T::Named(self.imports.ty.clone()),
+                        count: 1,
+                    }),
+                    false,
+                ));
+                out.push(assign(place(n), empty()));
+            }
+            (Action::Consume, [arg], None)
+                if name(arg).is_some_and(|n| self.tokens.get(n) == Some(&true)) =>
+            {
+                let owner = name(arg).unwrap();
+                self.reuse(owner);
+                self.owned.remove(owner);
+                out.push(statement(S::Free {
+                    pointer: owner.into(),
+                }))
+            }
+            (Action::Restore, [arg], None) => {
+                self.reborrow(arg)?;
+                let receiver = "$receiver".to_owned();
+                out.push(statement(S::Block {
+                    block: AstBlock {
+                        span,
+                        statements: vec![
+                            init(receiver.clone(), arg.clone(), false),
+                            assign(place(receiver), empty()),
+                        ],
+                    },
+                }));
+            }
+            (Action::View(limit), [arg, count], Some(n)) => {
+                let base = self.reborrow(arg)?;
+                self.views.insert(n.clone(), base.clone());
+                if !matches!(
+                    count.kind,
+                    X::Name(_)
+                        | X::Integer {
+                            explicit_usize: true,
+                            ..
+                        }
+                ) {
+                    return Err(reject("expected atomic count"));
+                }
+                self.plain(count)?;
+                let le = |left, right| {
+                    expr(X::Compare {
+                        predicate: AstIntegerPredicate::LessOrEqual,
+                        left: Box::new(left),
+                        right: Box::new(right),
+                        operation_span: span,
+                    })
+                };
+                out.push(statement(S::Assert {
+                    expression: le(count.clone(), number(limit)),
+                }));
+                // Havoc the entire projection before each new loan. Every
+                // length 0..=count is represented, even for identical calls.
+                let data = self.witness(storage(self.imports), span)?;
+                let k = self.witness(T::Usize, span)?;
+                let len = format!("$length{}", self.parameters.len());
+                out.push(init(len.clone(), number(0), true));
+                out.push(statement(S::If {
+                    condition: le(k.clone(), count.clone()),
+                    then_block: AstBlock {
+                        span,
+                        statements: vec![assign(
+                            AstPlace {
+                                base: len.clone(),
+                                projections: vec![],
+                                span,
+                            },
+                            k,
+                        )],
+                    },
+                    else_block: None,
+                }));
+                out.push(assign(place(base.clone()), data));
+                let mut view = place(base);
+                view.projections.push(P::Slice {
+                    start: Some(Box::new(number(0))),
+                    end: Some(Box::new(expr(X::Name(len)))),
+                    span,
+                });
+                out.push(init(
+                    n,
+                    expr(X::Borrow {
+                        place: view,
+                        mutable: true,
+                    }),
+                    false,
+                ));
+            }
+            _ => return Err(reject("sealed operation signature mismatch")),
+        }
+        Ok(())
+    }
+}

@@ -1,7 +1,19 @@
 use nera::*;
 
+#[path = "support/arena_matrix.rs"]
+mod arena_matrix;
+#[path = "opaque_arena/caller.rs"]
+mod caller;
 #[path = "support/opaque_arena.rs"]
 mod fixture;
+#[path = "opaque_arena/independent_baseline.rs"]
+mod independent_baseline;
+#[path = "opaque_arena/link.rs"]
+mod link;
+#[path = "opaque_arena/provider.rs"]
+mod provider;
+#[path = "opaque_arena/reuse.rs"]
+mod reuse;
 
 fn report(output: &FrontendOutput) -> ProgramVerification {
     assert!(output.vir().is_some(), "{:?}", output.issues());
@@ -46,6 +58,11 @@ fn checked(output: &FrontendOutput, expected: u64) {
         interpret(resolved.runtime()).unwrap().values(),
         [VirRuntimeValue::U64(expected)]
     );
+}
+
+#[test]
+fn independent_proofs_link_and_replay_the_complete_arena_matrix() {
+    arena_matrix::run(|full, linked, _| linked.replay(full).unwrap());
 }
 
 #[test]

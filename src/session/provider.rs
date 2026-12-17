@@ -1,0 +1,213 @@
+//! Source-only provider verification. The private result retains the complete
+//! implementation; consumers can borrow only separately allocated public data.
+use super::*;
+#[cfg(test)]
+mod tests;
+use crate::{
+    CompilerVersions, InterfaceArtifactError, InterfaceDeclarationIdentity, ProgramVerification,
+    PublicModuleSummary,
+    interface_contract::{ObservedEffects, module_effects},
+    verifier::summary::{CallSummaryOutcome, SummaryState, components},
+};
+use std::collections::BTreeMap;
+
+#[derive(Debug)]
+pub enum ProviderError {
+    Session(SessionError),
+    Frontend(Vec<FrontendIssue>),
+    Interface(InterfaceArtifactError),
+    Resolution(crate::VirResolutionError),
+    Verification(crate::VerificationError),
+    Unproved(Vec<crate::VerifierDiagnostic>),
+    Unclosed(String),
+    Unsupported(&'static str),
+}
+impl fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "provider verification: {self:?}")
+    }
+}
+impl Error for ProviderError {}
+
+/// Issued by the session after verification of the provider closure, or
+/// exact delegation to an already authorized interface (conditional on
+/// those imports, which must be checked again at link time).
+/// Not serializable, executable or constructible from a detached projection.
+/// ```compile_fail
+/// fn forge(summary: nera::PublicModuleSummary) -> nera::session::AuthorizedModule {
+///     nera::session::AuthorizedModule { summary, effects: Default::default(), exits: Default::default() }
+/// }
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct AuthorizedModule {
+    pub(super) summary: PublicModuleSummary,
+    pub(super) effects: BTreeMap<InterfaceDeclarationIdentity, ObservedEffects>,
+    pub(super) exits: BTreeMap<InterfaceDeclarationIdentity, crate::interface_contract::SealedExit>,
+}
+impl AuthorizedModule {
+    pub fn summary(&self) -> &PublicModuleSummary {
+        &self.summary
+    }
+    pub fn effects(&self) -> &BTreeMap<InterfaceDeclarationIdentity, ObservedEffects> {
+        &self.effects
+    }
+}
+
+/// An in-process implementation binding, not an application verification.
+/// ```compile_fail
+/// fn run(provider: &nera::session::VerifiedProvider) {
+///     provider.validated_unit();
+/// }
+/// ```
+#[derive(PartialEq, Eq)]
+pub struct VerifiedProvider {
+    analysis: SourceAnalysis,
+    report: ProgramVerification,
+    versions: CompilerVersions,
+    root: String,
+    modules: BTreeMap<String, AuthorizedModule>,
+}
+impl fmt::Debug for VerifiedProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VerifiedProvider")
+            .field("root", &self.root)
+            .field("versions", &self.versions)
+            .finish_non_exhaustive()
+    }
+}
+impl VerifiedProvider {
+    #[cfg(test)]
+    pub(super) fn corrupt_view_for_link_test(&mut self) {
+        self.modules.get_mut(&self.root).unwrap().exits.clear();
+    }
+    pub(super) fn root_path(&self) -> &str {
+        &self.root
+    }
+    pub fn root(&self) -> &AuthorizedModule {
+        &self.modules[&self.root]
+    }
+    pub fn modules(&self) -> &BTreeMap<String, AuthorizedModule> {
+        &self.modules
+    }
+    /// Object membership for this live, immutable issuance only. This is not
+    /// an implementation comparison or a substitute for link-time replay.
+    pub fn issued(&self, module: &AuthorizedModule) -> bool {
+        self.modules.values().any(|m| std::ptr::eq(m, module))
+    }
+    pub fn verified_function_count(&self) -> usize {
+        self.report.functions().len()
+    }
+    /// Exact private input equality, not interface compatibility. All files,
+    /// paths and budgets matter, even when the public declarations are equal.
+    pub fn matches_session(&self, session: &CompilerSession, path: &str) -> bool {
+        let input = self.analysis.input();
+        session.entry.is_none()
+            && path == self.root
+            && self.versions == CompilerVersions::CURRENT
+            && input.sources() == session.sources()
+            && input.requested() == session.requested()
+            && input.effective() == session.effective()
+    }
+}
+
+impl CompilerSession {
+    /// Use `CompilerSession::new` with exactly the explicit source closure.
+    /// `path` names the providing module, not a function or an application.
+    pub fn verify_provider(&self, path: &str) -> Result<VerifiedProvider, ProviderError> {
+        use ProviderError as E;
+        if self.entry.is_some() || !path.split("::").all(valid_module_segment) {
+            return Err(E::Session(SessionError::InvalidModuleInput(path.into())));
+        }
+        validate_mapping(self.sources()).map_err(E::Session)?;
+        let analysis = self
+            .analyze_input(&path.replace("::", "/"), true)
+            .map_err(E::Session)?;
+        let frontend = analysis.frontend();
+        let unit = frontend
+            .vir()
+            .ok_or_else(|| E::Frontend(frontend.issues().to_vec()))?;
+        let program = unit.resolve().map_err(E::Resolution)?.for_provider();
+        if !unit.as_unit().specs.trust_entries().is_empty() {
+            return Err(E::Unsupported("provider cannot rely on application trust"));
+        }
+        if components(&program).iter().any(|c| c.recursive) {
+            return Err(E::Unsupported("provider requires an acyclic call graph"));
+        }
+        let config = self.effective().analysis();
+        let report = crate::verify_program(&program, config).map_err(E::Verification)?;
+        if !report.is_memory_checked_core0() {
+            return Err(E::Unproved(report.diagnostics().to_vec()));
+        }
+        check_closure(&program, &report, config)?;
+        let mut modules = BTreeMap::new();
+        for source in self.sources().entries() {
+            let name = source.logical_name().replace('/', "::");
+            let summary = analysis
+                .public_module_summary(&name)
+                .map_err(E::Interface)?;
+            let (effects, exits) =
+                module_effects(&analysis, &summary, report.functions()).map_err(E::Interface)?;
+            modules.insert(
+                name,
+                AuthorizedModule {
+                    summary,
+                    effects,
+                    exits,
+                },
+            );
+        }
+        Ok(VerifiedProvider {
+            analysis,
+            report,
+            versions: CompilerVersions::CURRENT,
+            root: path.into(),
+            modules,
+        })
+    }
+}
+
+fn check_closure(
+    program: &crate::ResolvedVirUnit<'_>,
+    report: &ProgramVerification,
+    config: crate::CfgAnalysisConfig,
+) -> Result<(), ProviderError> {
+    let runtime = program.runtime();
+    let functions = report.functions();
+    if !report.trust_report().entries().is_empty() || functions.len() != runtime.functions.len() {
+        return Err(ProviderError::Unsupported(
+            "incomplete or trusted provider report",
+        ));
+    }
+    let targets: BTreeMap<_, _> = runtime
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), f.id))
+        .collect();
+    for f in runtime.functions {
+        let failure = || ProviderError::Unclosed(f.name.clone());
+        let summary = functions.get(&f.id).ok_or_else(failure)?.summary();
+        if summary.state != SummaryState::Closed
+            || !summary.audit_complete
+            || !summary.link_requirements.is_empty()
+            || summary.recursion.is_some()
+            || summary.validate_structure(program, f.id, config).is_err()
+            || summary
+                .dependencies
+                .iter()
+                .any(|d| d.state != SummaryState::Closed)
+        {
+            return Err(failure());
+        }
+        for call in &summary.call_uses {
+            let target = targets.get(call.symbol.as_str()).ok_or_else(failure)?;
+            let binding = &functions.get(target).ok_or_else(failure)?.summary().binding;
+            if call.outcome != CallSummaryOutcome::Applied
+                || call.observation.dependency.as_ref() != Some(binding)
+                || !summary.dependencies.iter().any(|d| &d.binding == binding)
+            {
+                return Err(failure());
+            }
+        }
+    }
+    Ok(())
+}

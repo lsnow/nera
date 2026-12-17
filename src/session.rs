@@ -1,7 +1,16 @@
 //! Compilation input ownership and orchestration. No module discovery, cache,
 //! generic instantiation, or second frontend/verifier implementation.
+mod caller;
+pub use caller::{
+    CallerError, ImportAssumption, ImportedCall, Incompatibility, ReuseError, ReuseKind,
+    VerifiedCaller,
+};
 mod config;
+mod link;
+mod provider;
 pub use config::{CompilationConfig, SessionRequest};
+pub use link::{LinkError, LinkStep, LinkedApplication};
+pub use provider::{AuthorizedModule, ProviderError, VerifiedProvider};
 
 use crate::{
     ByteSpan, CfgAnalysisConfig, FrontendIssue, FrontendOutput, SourceFile, VirSourceId,
@@ -39,6 +48,7 @@ pub struct CompilationInput {
     request: SessionRequest,
     config: CompilationConfig,
     entry: Option<String>,
+    provider: bool,
     unit_sources: Vec<VirSourceId>,
 }
 impl CompilationInput {
@@ -72,6 +82,7 @@ impl CompilationInput {
             && self.source_id == other.source_id
             && self.config == other.config
             && self.entry == other.entry
+            && self.provider == other.provider
     }
     /// Locate a span in the selected entry file. Module-owned HIR spans use
     /// `SourceAnalysis::locate_hir_span` instead.
@@ -87,7 +98,7 @@ impl CompilationInput {
         )
     }
     pub fn is_module_program(&self) -> bool {
-        self.entry.is_some()
+        self.provider || self.entry.is_some()
     }
     pub fn entry(&self) -> Option<&str> {
         self.entry.as_deref()
@@ -133,13 +144,7 @@ impl CompilerSession {
         entry: impl Into<String>,
     ) -> Result<Self, SessionError> {
         let entry = entry.into();
-        for input in sources.entries() {
-            if !input.logical_name().split('/').all(valid_module_segment) {
-                return Err(SessionError::InvalidModuleInput(
-                    input.logical_name().into(),
-                ));
-            }
-        }
+        validate_mapping(&sources)?;
         let Some((module, function)) = entry.rsplit_once("::") else {
             return Err(SessionError::InvalidModuleInput(entry));
         };
@@ -195,14 +200,32 @@ impl CompilerSession {
             request: self.request.clone(),
             config: self.config,
             entry: self.entry.clone(),
+            provider: false,
             unit_sources: vec![source_id],
         })
     }
     /// Analyze a selected independent source, or the configured entry of a
     /// closed module program. Both modes share the production frontend.
     pub fn analyze(&self, logical_name: &str) -> Result<SourceAnalysis, SessionError> {
+        self.analyze_input(logical_name, false)
+    }
+
+    fn analyze_input(
+        &self,
+        logical_name: &str,
+        provider: bool,
+    ) -> Result<SourceAnalysis, SessionError> {
         let mut input = self.input(logical_name)?;
-        let frontend = if let Some(entry) = &self.entry {
+        input.provider = provider;
+        let root = input.source_id.get() as usize;
+        let mode = if provider {
+            Some(crate::frontend::ModuleRoot::Provider(root))
+        } else {
+            self.entry
+                .as_deref()
+                .map(crate::frontend::ModuleRoot::Application)
+        };
+        let frontend = if mode.is_some() {
             let sources: Vec<_> = self.sources.entries().iter().map(|s| s.file()).collect();
             let paths: Vec<_> = self
                 .sources
@@ -210,16 +233,11 @@ impl CompilerSession {
                 .iter()
                 .map(|s| s.logical_name().replace('/', "::"))
                 .collect();
-            crate::frontend::analyze_sources(
-                &sources,
-                &paths,
-                input.source_id.get() as usize,
-                Some(entry),
-            )
+            crate::frontend::analyze_sources(&sources, &paths, root, mode)
         } else {
             crate::frontend::analyze_single_source(input.source())
         };
-        if self.entry.is_some() {
+        if input.is_module_program() {
             input.unit_sources = frontend
                 .hir()
                 .map(|hir| {
@@ -340,6 +358,17 @@ impl SourceAnalysis {
     pub(crate) fn into_parts(self) -> (CompilationInput, FrontendOutput) {
         (self.input, self.frontend)
     }
+}
+
+fn validate_mapping(sources: &SourceDatabase) -> Result<(), SessionError> {
+    for input in sources.entries() {
+        if !input.logical_name().split('/').all(valid_module_segment) {
+            return Err(SessionError::InvalidModuleInput(
+                input.logical_name().into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn valid_module_segment(segment: &str) -> bool {

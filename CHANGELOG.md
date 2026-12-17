@@ -4,6 +4,15 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Added public V2 module descriptions and in-process provider and caller
+  verification for sealed resource interfaces. A description alone cannot
+  authorize an import.
+- Added caller proof reuse checks and dependency replay against the actual
+  implementations before admitting a closed application for execution.
+- Checked two arena implementations across two capacities and five entries,
+  including native allocation and release order. Resource summaries now use
+  v177; HIR V64, VIR V70 and the erased runtime format v27 are unchanged.
+
 - Added checked local insertion and removal in doubly linked segments and
   acyclic forwarding of unchanged sealed owners.
 - Verified the three-module relinking example using per-call raw link checks

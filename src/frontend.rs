@@ -12,6 +12,7 @@ mod instantiate;
 mod lower;
 mod modules;
 pub use instantiate::{InstanceInfo, InstanceKey, InstantiationReport, TemplateInfo};
+pub(crate) mod caller;
 mod parser;
 
 use std::error::Error;
@@ -895,12 +896,19 @@ pub(crate) fn analyze_single_source(source: &SourceFile) -> FrontendOutput {
     analyze_sources(&[source], &["crate".to_owned()], 0, None)
 }
 
+/// Application symbol or provider module index in the explicit source set.
+#[derive(Clone, Copy)]
+pub(crate) enum ModuleRoot<'a> {
+    Application(&'a str),
+    Provider(usize),
+}
+
 /// Parse independently, collect the closed graph, then elaborate and lower ONCE.
 pub(crate) fn analyze_sources(
     sources: &[&SourceFile],
     paths: &[String],
     root: usize,
-    entry: Option<&str>,
+    entry: Option<ModuleRoot<'_>>,
 ) -> FrontendOutput {
     let mut files = Vec::new();
     for (index, source) in sources.iter().enumerate() {
@@ -958,9 +966,9 @@ pub(crate) fn analyze_sources(
     }
     let asts: Vec<_> = files.iter().map(|file| &file.ast).collect();
     let result = (|| {
-        let graph = if let Some(entry) = entry {
+        let graph = if let Some(entry) = &entry {
             let mapped: Vec<_> = paths.iter().cloned().zip(asts.iter().copied()).collect();
-            modules::ModuleGraph::build(&mapped, entry)?
+            modules::ModuleGraph::with_root(&mapped, entry)?
         } else {
             modules::ModuleGraph::single(asts[0])?
         };

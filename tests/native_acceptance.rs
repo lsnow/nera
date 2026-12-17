@@ -39,10 +39,12 @@ mod spec_arithmetic;
 #[path = "support/spec_exists.rs"]
 mod spec_exists;
 
+#[path = "support/arena_matrix.rs"]
+mod arena_matrix;
+#[path = "support/opaque_arena.rs"]
+mod fixture;
 #[path = "support/node_relink.rs"]
 mod node_relink;
-#[path = "support/opaque_arena.rs"]
-mod opaque_arena;
 
 #[test]
 fn node_relink_native_execution_is_distinct_from_resource_proof() {
@@ -150,32 +152,19 @@ fn n05_native_replacements_check_cleanup_independently_of_return_value() {
 
 #[test]
 fn opaque_arena_modules_preserve_native_results_and_real_cleanup() {
-    for capacity in [6, 8] {
-        let (library, forward, app) = opaque_arena::instance(capacity);
-        for entry in opaque_arena::ENTRIES {
-            let compiler = if entry == "app::main" {
-                opaque_arena::session(&library, &forward, &app)
-            } else {
-                opaque_arena::session_entry(&library, &forward, &app, entry)
-            };
-            let analysis = compiler.analyze("app").unwrap();
-            assert!(
-                analysis.frontend().vir().is_some(),
-                "{:?}",
-                analysis.frontend().issues()
-            );
-            let unit = analysis.frontend().vir().unwrap();
-            assert_eq!(
-                interpret(unit.resolve().unwrap().runtime())
-                    .unwrap()
-                    .values(),
-                [VirRuntimeValue::U64(49)]
-            );
-            assert_interpreter_matches_native("opaque-arena-modules", unit);
-            // One owner and its temporary, partially initialized construction buffer.
-            assert_program_resource_ledger(unit, 2, None);
-        }
-    }
+    arena_matrix::run(|compiler, linked, allocations| {
+        let analysis = compiler.analyze("app").unwrap();
+        let unit = linked.validated_unit();
+        assert_eq!(analysis.frontend().vir(), Some(unit));
+        assert_interpreter_matches_native("opaque-arena-modules", unit);
+        // A frees its temporary before the owner. B only allocates the owner.
+        let order = match allocations {
+            2 => 21,
+            1 => 1,
+            _ => unreachable!(),
+        };
+        assert_program_resource_ledger(unit, allocations, Some(order));
+    });
 }
 
 #[test]

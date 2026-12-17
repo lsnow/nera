@@ -688,8 +688,9 @@ old observations bind to entry state, not arbitrary post-call heap identities.
 Recursive functions may use checked contracts within the bounded recursive
 analysis. All affected bodies and recursive calls must pass before guarantees
 are published. This is not a termination proof and does not support arbitrary
-input/output relations. Modules still form one closed source set; contracts
-are not standalone proof artifacts that can be imported without implementations.
+input/output relations. Contracts are not standalone proof artifacts. The CLI
+requires a closed source set; the session API below also supports a restricted
+form of independent caller verification.
 
 The finite predicate interface below supports an opaque arena with checked
 cursor updates and returned slices. It does not support arbitrary heap-cursor
@@ -753,6 +754,29 @@ create permissions or a successful proof. Arbitrary recursive predicates,
 unrestricted quantifiers, nonlinear theorem proving, user-defined destructors, and automatic
 destruction of raw pointer graphs are not provided. Runtime `assert` retains its
 ordinary Boolean semantics, and there is no source `prove` statement.
+
+#### Independent verification through the Rust API
+
+`CompilerSession::verify_provider` checks the provider and its full source
+dependency closure without an application entry. Only a successful check can
+issue an authorized provider view. Neither a V1 source-bound projection nor a
+detached V2 public description grants import rights.
+
+`verify_caller` takes one caller source and authorized imports. The supported
+profile covers direct forwarding and the sealed owner protocol used by the
+arena: creation, mutable slice borrowing, restoration, and consumption. Clients
+must check the returned length before indexing. `len(result) <= count` allows
+an empty result; it does not promise a successful reservation.
+
+`VerifiedCaller::check_reuse` compares all direct dependencies. It accepts
+exact matches and restricted changes such as relaxing an unsigned count bound,
+adding pure guarantees, or narrowing visible effects. Unknown implications are
+rejected. A changed implementation still needs its own provider verification.
+
+`link_application` checks every dependency against the selected sources,
+replays the proofs and verifies the actual closed program. Only that program,
+not the independent proof model, is executable. `LinkedApplication::replay`
+repeats verification; this is not a persistent cache or binary linker.
 
 ### 17.4 Linear inductive resource predicates
 
@@ -850,7 +874,7 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v176; HIR is
+execution alone is not a resource proof. Summary schema/profile is v177; HIR is
 V64, VIR is V70, and the erased runtime dump remains v27.
 
 A resource transition publishes its new state only after all required checks

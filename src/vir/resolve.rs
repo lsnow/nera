@@ -88,10 +88,21 @@ impl<'unit> Deref for ResolvedRuntimeVirView<'unit> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedVirUnit<'unit> {
     validated: &'unit ValidatedVirUnit,
+    provider: bool,
     runtime: ResolvedRuntimeVirView<'unit>,
 }
 
 impl<'unit> ResolvedVirUnit<'unit> {
+    /// Private proof context only. Never exposed as a runnable unit.
+    pub(crate) fn for_provider(mut self) -> Self {
+        self.provider = true;
+        self
+    }
+
+    pub(crate) fn application_entry(&self) -> Option<VirFunctionId> {
+        (!self.provider).then_some(self.runtime.entry)
+    }
+
     pub(crate) const fn as_unit(&self) -> &'unit VirUnit {
         self.validated.as_unit()
     }
@@ -256,6 +267,7 @@ pub(super) fn resolve(
 
     Ok(ResolvedVirUnit {
         validated,
+        provider: false,
         runtime: ResolvedRuntimeVirView {
             runtime: validated.runtime(),
             functions_by_symbol,

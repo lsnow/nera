@@ -1,0 +1,231 @@
+//! Local observations, separate from the declared bounds. These come from
+//! one closed verification and cannot authorize an independent call.
+use super::*;
+use crate::verifier::summary::{
+    Knowledge, ResourceName, SummaryEffects, SummaryFootprint, SummaryRange, SummaryState,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EffectTarget {
+    /// Conservatively covers the entire logical input, not a private offset.
+    Parameter(u32),
+    /// Some fresh storage. Not an allocation identity or a freshness proof.
+    Fresh,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObservedEffects {
+    pub may_read: BTreeSet<EffectTarget>,
+    pub may_write: BTreeSet<EffectTarget>,
+    pub may_free: BTreeSet<EffectTarget>,
+}
+
+impl crate::verification::VerificationPreview {
+    /// Project the verifier's externally visible effects for every export.
+    /// No source `frees` declaration exists: absence of a writes clause or
+    /// a moved owner never establishes a no-free guarantee. Reject incomplete
+    /// information instead of returning a partial module or empty effects.
+    pub fn observed_module_effects(
+        &self,
+        analysis: &SourceAnalysis,
+        path: &str,
+    ) -> Result<BTreeMap<Key, ObservedEffects>> {
+        self.checked_evidence_identity(analysis)
+            .ok_or(invalid("missing matching local evidence"))?;
+        let summary = analysis.public_module_summary(path)?;
+        Ok(module_effects(analysis, &summary, self.verification().unwrap().functions())?.0)
+    }
+}
+
+/// Universal normal-exit facts, not inferred from the may-effect union.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SealedExit {
+    FreshOwner,
+    ReleasedInput,
+    LiveInput,
+    InputView,
+}
+type Effects = (BTreeMap<Key, ObservedEffects>, BTreeMap<Key, SealedExit>);
+
+fn sealed_exit(body: &crate::verifier::summary::FunctionSummary) -> Option<SealedExit> {
+    use crate::LivenessState::{Dead, Live};
+    use crate::verifier::summary::{SummaryAuthority as A, SummaryValue as V};
+    let Knowledge::Known(alternatives) = &body.normal_returns else {
+        return None;
+    };
+    let input = ResourceName::Input {
+        parameter: 0,
+        payload_offsets: vec![],
+    };
+    let mut exit = None;
+    for w in alternatives.iter().flat_map(|a| &a.worlds) {
+        let state = |id: &ResourceName| {
+            w.resources
+                .iter()
+                .find(|r| &r.name == id)
+                .map(|r| r.liveness)
+        };
+        let fact = match w.values.first().map(|v| &v.value) {
+            Some(V::Pointer(p)) => {
+                let Knowledge::Known(id) = &p.resource else {
+                    return None;
+                };
+                if state(id) != Some(Live) {
+                    return None;
+                }
+                let permission = w.values.iter().find_map(|v| match &v.value {
+                    V::Permission(q) if q.resource == p.resource => Some(q),
+                    _ => None,
+                })?;
+                match (&permission.authority, id) {
+                    (A::Owner, ResourceName::Fresh(_)) => SealedExit::FreshOwner,
+                    (A::InputLoan(_), i) if i == &input => SealedExit::InputView,
+                    _ => return None,
+                }
+            }
+            _ if state(&input) == Some(Dead)
+                && w.effects.may_free == Knowledge::Known(vec![input.clone()]) =>
+            {
+                SealedExit::ReleasedInput
+            }
+            _ if state(&input) == Some(Live) => SealedExit::LiveInput,
+            _ => return None,
+        };
+        if exit.replace(fact).is_some_and(|prior| prior != fact) {
+            return None;
+        }
+    }
+    exit
+}
+
+pub(crate) fn module_effects(
+    analysis: &SourceAnalysis,
+    summary: &PublicModuleSummary,
+    functions: &BTreeMap<crate::VirFunctionId, crate::FunctionVerification>,
+) -> Result<Effects> {
+    let mut exits = BTreeMap::new();
+    let projector = Projector::new(analysis, summary.profile().version)?;
+    let runtime = &analysis.frontend().vir().unwrap().as_unit().runtime;
+    let mut result = BTreeMap::new();
+    for f in projector.hir.functions() {
+        let owner = projector.hir.module(f.module).unwrap();
+        if module_identity(owner) != summary.module().identity
+            || !projector.is_public_function(owner, f)?
+        {
+            continue;
+        }
+        let key = projector.declaration_identity(owner, &f.name);
+        let id = crate::VirFunctionId::new(f.id.get());
+        let abi = &runtime
+            .abis
+            .function(id)
+            .ok_or(invalid("missing effect ABI"))?
+            .signature;
+        let body = functions
+            .get(&id)
+            .ok_or(invalid("missing effect summary"))?
+            .summary();
+        if body.state != SummaryState::Closed
+            || !body.audit_complete
+            || !body.link_requirements.is_empty()
+        {
+            return Err(invalid("effects require a complete unspecialized summary"));
+        }
+        if let Some(fact) = sealed_exit(body) {
+            exits.insert(key.clone(), fact);
+        }
+        result.insert(key, project(&body.effects, abi.parameters())?);
+    }
+    if result.keys().ne(summary.contracts().functions.keys()) {
+        return Err(invalid("incomplete effect projection"));
+    }
+    Ok((result, exits))
+}
+
+fn project(
+    effects: &SummaryEffects,
+    parameters: &[crate::VirAbiBinding],
+) -> Result<ObservedEffects> {
+    let target = |resource: &ResourceName| match resource {
+        ResourceName::Fresh(_) => Ok(EffectTarget::Fresh),
+        ResourceName::Input {
+            parameter,
+            payload_offsets,
+        } if payload_offsets.is_empty() => {
+            let slot =
+                u32::try_from(*parameter).map_err(|_| invalid("invalid effect parameter"))?;
+            let i = parameters
+                .iter()
+                .position(|p| p.parameter_slots().contains(&slot))
+                .ok_or(invalid("unbound effect parameter"))?;
+            Ok(EffectTarget::Parameter(i as u32))
+        }
+        _ => Err(invalid("unsupported nested effect")),
+    };
+    let footprints = |list: &Knowledge<Vec<SummaryFootprint>>| {
+        let Knowledge::Known(items) = list else {
+            return Err(invalid("unknown footprint"));
+        };
+        items
+            .iter()
+            .map(|item| {
+                if item.range == SummaryRange::Unknown {
+                    return Err(invalid("unknown footprint range"));
+                }
+                target(&item.resource)
+            })
+            .collect::<Result<_>>()
+    };
+    let Knowledge::Known(frees) = &effects.may_free else {
+        return Err(invalid("unknown release effect"));
+    };
+    Ok(ObservedEffects {
+        may_read: footprints(&effects.may_read)?,
+        may_write: footprints(&effects.may_write)?,
+        may_free: frees.iter().map(target).collect::<Result<_>>()?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn absent_or_unbound_effects_are_not_empty() {
+        let empty = SummaryEffects {
+            may_read: Knowledge::Known(vec![]),
+            may_write: Knowledge::Known(vec![]),
+            may_free: Knowledge::Known(vec![]),
+        };
+        assert!(project(&empty, &[]).unwrap().may_free.is_empty());
+        for effects in [
+            SummaryEffects {
+                may_free: Knowledge::Unknown,
+                ..empty.clone()
+            },
+            SummaryEffects {
+                may_read: Knowledge::Unknown,
+                ..empty.clone()
+            },
+            SummaryEffects {
+                may_write: Knowledge::Unknown,
+                ..empty.clone()
+            },
+            SummaryEffects {
+                may_free: Knowledge::Known(vec![ResourceName::Input {
+                    parameter: 0,
+                    payload_offsets: vec![],
+                }]),
+                ..empty.clone()
+            },
+            SummaryEffects {
+                may_free: Knowledge::Known(vec![ResourceName::Input {
+                    parameter: 0,
+                    payload_offsets: vec![8],
+                }]),
+                ..empty
+            },
+        ] {
+            assert!(project(&effects, &[]).is_err());
+        }
+    }
+}

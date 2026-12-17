@@ -1,7 +1,11 @@
-//! Source-bound public module interface projection.
+//! Source-bound interface artifacts and detached public module projections.
 //!
 //! The artifact is descriptive only: no verifier verdict, summary permission,
 //! cache authorization, proof seal, or native-link authorization can be stored in it.
+
+pub mod contract;
+mod public;
+pub use public::{InterfaceBinder, PublicModuleSummary, PublicSummaryProfile};
 
 use crate::frontend::{AstGenericArgument, InstanceInfo};
 use crate::session::{CompilationInput, SourceAnalysis};
@@ -19,10 +23,14 @@ use std::path::PathBuf;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InterfaceArtifactVersion {
     V1,
+    V2,
 }
 
 impl InterfaceArtifactVersion {
+    /// Version emitted by the source-bound `interface_artifact` API.
     pub const CURRENT: Self = InterfaceArtifactVersion::V1;
+    /// Detached public shapes are not interchangeable with V1 artifacts.
+    pub const PUBLIC_SUMMARY: Self = Self::V2;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -335,25 +343,8 @@ impl InterfaceArtifact {
     }
 
     fn project(analysis: &SourceAnalysis) -> Result<Self, InterfaceArtifactError> {
-        let frontend = analysis.frontend();
-        if frontend.status() != crate::FrontendStatus::AcceptedProposal {
-            return Err(InterfaceArtifactError::FrontendNotAccepted);
-        }
-        let hir = frontend
-            .hir()
-            .ok_or(InterfaceArtifactError::MissingTypedHir)?;
-        let vir = frontend
-            .vir()
-            .ok_or(InterfaceArtifactError::MissingValidatedVir)?;
+        let mut projector = Projector::new(analysis, InterfaceArtifactVersion::CURRENT)?;
         let input = InterfaceInputIdentity::from_input(analysis.input());
-        if input.hir_schema != hir.version().schema_number()
-            || input.vir_schema != vir.as_unit().version.schema_number()
-        {
-            return Err(InterfaceArtifactError::Inconsistent(
-                "interface input schemas do not match the analyzed HIR/VIR",
-            ));
-        }
-        let mut projector = Projector::new(hir, analysis)?;
         let modules = projector.modules()?;
         Ok(Self {
             version: InterfaceArtifactVersion::CURRENT,
@@ -373,6 +364,8 @@ impl SourceAnalysis {
 }
 
 struct Projector<'a> {
+    version: InterfaceArtifactVersion,
+    opaque: BTreeSet<InterfaceDeclarationIdentity>,
     hir: &'a HirProgram,
     analysis: &'a SourceAnalysis,
     type_owners: BTreeMap<HirTypeId, HirModuleId>,
@@ -381,9 +374,27 @@ struct Projector<'a> {
 
 impl<'a> Projector<'a> {
     fn new(
-        hir: &'a HirProgram,
         analysis: &'a SourceAnalysis,
+        version: InterfaceArtifactVersion,
     ) -> Result<Self, InterfaceArtifactError> {
+        let frontend = analysis.frontend();
+        if frontend.status() != crate::FrontendStatus::AcceptedProposal {
+            return Err(InterfaceArtifactError::FrontendNotAccepted);
+        }
+        let hir = frontend
+            .hir()
+            .ok_or(InterfaceArtifactError::MissingTypedHir)?;
+        let vir = frontend
+            .vir()
+            .ok_or(InterfaceArtifactError::MissingValidatedVir)?;
+        let profile = analysis.input().effective().profile();
+        if profile.hir_schema() != hir.version().schema_number()
+            || profile.vir_schema() != vir.as_unit().version.schema_number()
+        {
+            return Err(InterfaceArtifactError::Inconsistent(
+                "interface input schemas do not match the analyzed HIR/VIR",
+            ));
+        }
         let mut type_owners = BTreeMap::new();
         for module in hir.modules() {
             for declaration in &module.declarations {
@@ -397,6 +408,8 @@ impl<'a> Projector<'a> {
             }
         }
         Ok(Self {
+            version,
+            opaque: BTreeSet::new(),
             hir,
             analysis,
             type_owners,
@@ -407,46 +420,53 @@ impl<'a> Projector<'a> {
     fn modules(&mut self) -> Result<Vec<InterfaceModule>, InterfaceArtifactError> {
         let mut modules = Vec::new();
         for module in self.hir.modules() {
-            // Check public function contracts before projecting layouts so
-            // unsupported contracts retain their existing diagnostic.
-            let mut declarations = Vec::new();
-            let mut functions = Vec::new();
-            for declaration in &module.declarations {
-                match declaration {
-                    crate::HirDeclaration::Type(id) => {
-                        let definition = self
-                            .hir
-                            .type_definition(*id)
-                            .ok_or(InterfaceArtifactError::Inconsistent("missing public type"))?;
-                        if self.is_public_type(module, definition)? {
-                            declarations.push(definition);
-                        }
-                    }
-                    crate::HirDeclaration::Function(id) => {
-                        let function = self.hir.function_by_id(*id).ok_or(
-                            InterfaceArtifactError::Inconsistent("missing public function"),
-                        )?;
-                        if self.is_public_function(module, function)? {
-                            functions.push(self.function(module, function)?);
-                        }
-                    }
-                    crate::HirDeclaration::Contract(_) | crate::HirDeclaration::Predicate(_) => {}
-                }
-            }
-            let mut types = declarations
-                .into_iter()
-                .map(|definition| self.type_declaration(module, definition))
-                .collect::<Result<Vec<_>, _>>()?;
-            types.sort_by(|a, b| a.identity.cmp(&b.identity));
-            functions.sort_by(|a, b| a.identity.cmp(&b.identity));
-            modules.push(InterfaceModule {
-                identity: module_identity(module),
-                types,
-                functions,
-            });
+            modules.push(self.module(module)?);
         }
         modules.sort_by(|a, b| a.identity.cmp(&b.identity));
         Ok(modules)
+    }
+
+    fn module(&mut self, module: &HirModule) -> Result<InterfaceModule, InterfaceArtifactError> {
+        // Check public function contracts before projecting layouts so
+        // unsupported contracts retain their existing diagnostic.
+        let mut declarations = Vec::new();
+        let mut functions = Vec::new();
+        for declaration in &module.declarations {
+            match declaration {
+                crate::HirDeclaration::Type(id) => {
+                    let definition = self
+                        .hir
+                        .type_definition(*id)
+                        .ok_or(InterfaceArtifactError::Inconsistent("missing public type"))?;
+                    if self.is_public_type(module, definition)? {
+                        declarations.push(definition);
+                    }
+                }
+                crate::HirDeclaration::Function(id) => {
+                    let function = self.hir.function_by_id(*id).ok_or(
+                        InterfaceArtifactError::Inconsistent("missing public function"),
+                    )?;
+                    if self.is_public_function(module, function)? {
+                        functions.push(self.function(module, function)?);
+                    }
+                }
+                crate::HirDeclaration::Contract(_) | crate::HirDeclaration::Predicate(_) => {}
+            }
+        }
+        let mut types = declarations
+            .into_iter()
+            .map(|definition| self.type_declaration(module, definition))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        types.sort_by(|a, b| a.identity.cmp(&b.identity));
+        functions.sort_by(|a, b| a.identity.cmp(&b.identity));
+        Ok(InterfaceModule {
+            identity: module_identity(module),
+            types,
+            functions,
+        })
     }
 
     fn is_public_type(
@@ -529,13 +549,21 @@ impl<'a> Projector<'a> {
     }
 
     fn identity(&mut self, module: &HirModule, name: &str) -> InterfaceDeclarationIdentity {
+        let identity = self.declaration_identity(module, name);
+        if self.version == InterfaceArtifactVersion::V1
+            && let InterfaceDeclarationIdentity::ConcreteInstance(instance) = &identity
+        {
+            self.instances.insert(instance.clone());
+        }
+        identity
+    }
+
+    fn declaration_identity(&self, module: &HirModule, name: &str) -> InterfaceDeclarationIdentity {
         if let Some(instance) = self.instance(module.id, name) {
-            let identity = InterfaceInstanceIdentity {
+            InterfaceDeclarationIdentity::ConcreteInstance(InterfaceInstanceIdentity {
                 definition: instance.key.definition.clone(),
                 arguments: instance.key.arguments.clone(),
-            };
-            self.instances.insert(identity.clone());
-            InterfaceDeclarationIdentity::ConcreteInstance(identity)
+            })
         } else {
             InterfaceDeclarationIdentity::Named {
                 module: module_identity(module),
@@ -548,18 +576,20 @@ impl<'a> Projector<'a> {
         &mut self,
         module: &HirModule,
         definition: &HirTypeDefinition,
-    ) -> Result<InterfaceTypeDeclaration, InterfaceArtifactError> {
-        // V1 can only describe transparent nominal layouts. Neither emitting
-        // the fields nor silently omitting them represents an opaque type.
-        if definition.opaque.is_some() {
-            return Err(InterfaceArtifactError::Inconsistent(
-                "opaque types are not part of artifact v1",
-            ));
-        }
+    ) -> Result<Option<InterfaceTypeDeclaration>, InterfaceArtifactError> {
         let name = definition
             .name
             .as_deref()
             .ok_or(InterfaceArtifactError::Inconsistent("unnamed nominal type"))?;
+        if definition.opaque.is_some() {
+            if self.version == InterfaceArtifactVersion::V1 {
+                return Err(InterfaceArtifactError::Inconsistent(
+                    "opaque types are not part of artifact v1",
+                ));
+            }
+            self.opaque.insert(self.declaration_identity(module, name));
+            return Ok(None);
+        }
         let layout =
             self.hir
                 .layout_of(definition.id)
@@ -652,14 +682,14 @@ impl<'a> Projector<'a> {
                 ));
             }
         };
-        Ok(InterfaceTypeDeclaration {
+        Ok(Some(InterfaceTypeDeclaration {
             identity,
             layout: interface_layout(layout),
             capabilities: self.hir.type_capabilities(definition.id).ok_or(
                 InterfaceArtifactError::Inconsistent("missing type capability"),
             )?,
             kind,
-        })
+        }))
     }
 
     fn function(
@@ -673,7 +703,9 @@ impl<'a> Projector<'a> {
                 .ok_or(InterfaceArtifactError::Inconsistent(
                     "missing function contract",
                 ))?;
-        if !contract.is_implicit || !contract.clauses.is_empty() {
+        if self.version == InterfaceArtifactVersion::V1
+            && (!contract.is_implicit || !contract.clauses.is_empty())
+        {
             return Err(InterfaceArtifactError::Inconsistent(
                 "explicit interface contracts are not part of artifact v1",
             ));
@@ -742,6 +774,20 @@ impl<'a> Projector<'a> {
     }
 
     fn ty(&mut self, id: HirTypeId) -> Result<InterfaceType, InterfaceArtifactError> {
+        if self.version == InterfaceArtifactVersion::V2
+            && self
+                .hir
+                .type_definition(id)
+                .is_some_and(|d| d.opaque.is_some())
+        {
+            return Err(InterfaceArtifactError::Inconsistent(
+                "opaque type requires an owner or reference",
+            ));
+        }
+        self.referent(id)
+    }
+
+    fn referent(&mut self, id: HirTypeId) -> Result<InterfaceType, InterfaceArtifactError> {
         let definition =
             self.hir
                 .type_definition(id)
@@ -774,7 +820,7 @@ impl<'a> Projector<'a> {
             HirTypeKind::Unit => InterfaceType::Unit,
             HirTypeKind::Bool => InterfaceType::Bool,
             HirTypeKind::Integer(integer) => InterfaceType::Integer(*integer),
-            HirTypeKind::Own { pointee } => InterfaceType::Own(Box::new(self.ty(*pointee)?)),
+            HirTypeKind::Own { pointee } => InterfaceType::Own(Box::new(self.referent(*pointee)?)),
             HirTypeKind::RawPointer {
                 pointee,
                 mutability,
@@ -787,7 +833,7 @@ impl<'a> Projector<'a> {
                 mutability,
                 ..
             } => InterfaceType::Reference {
-                pointee: Box::new(self.ty(*pointee)?),
+                pointee: Box::new(self.referent(*pointee)?),
                 mutability: *mutability,
             },
             HirTypeKind::Array { element, length } => InterfaceType::Array {

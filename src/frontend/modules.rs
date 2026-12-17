@@ -28,6 +28,13 @@ impl ModuleGraph {
     }
 
     pub fn build(files: &[(String, &AstFile)], entry: &str) -> Result<Self, FrontendFailure> {
+        Self::with_root(files, &super::ModuleRoot::Application(entry))
+    }
+
+    pub fn with_root(
+        files: &[(String, &AstFile)],
+        root: &super::ModuleRoot<'_>,
+    ) -> Result<Self, FrontendFailure> {
         let mut symbols = BTreeMap::new();
         let paths: BTreeMap<_, _> = files
             .iter()
@@ -173,6 +180,53 @@ impl ModuleGraph {
                 }
             }
         }
+        let entry = match root {
+            super::ModuleRoot::Application(entry) => entry,
+            super::ModuleRoot::Provider(index) => {
+                let mut pending = vec![*index];
+                let mut seen = BTreeSet::new();
+                while let Some(i) = pending.pop() {
+                    if seen.insert(i) {
+                        pending.extend(edges[i].iter().copied());
+                    }
+                }
+                for (i, (_, ast)) in files.iter().enumerate() {
+                    if !seen.contains(&i) {
+                        return Err(at(
+                            i,
+                            ast.span,
+                            "source outside provider dependency closure",
+                        ));
+                    }
+                    if ast.functions.iter().any(|f| !f.generics.is_empty())
+                        || ast.structs.iter().any(|s| !s.generics.is_empty())
+                    {
+                        return Err(at(i, ast.span, "provider requires concrete declarations"));
+                    }
+                }
+                // HIR and VIR require a real function coordinate. It is not an
+                // application entry: all bodies are verified as callees.
+                let ast = files[*index].1;
+                let anchor = ast
+                    .functions
+                    .iter()
+                    .filter(|f| ast.is_public(&f.name))
+                    .map(|f| &f.name)
+                    .min()
+                    .ok_or_else(|| {
+                        at(
+                            *index,
+                            ast.span,
+                            "provider requires a public concrete function",
+                        )
+                    })?;
+                return Ok(Self {
+                    scopes,
+                    entry_module: *index,
+                    entry_name: anchor.clone(),
+                });
+            }
+        };
         let Some((module, name)) = entry.rsplit_once("::") else {
             return Err(at(0, files[0].1.span, "entry must name module::function"));
         };
