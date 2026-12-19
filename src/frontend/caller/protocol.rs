@@ -13,27 +13,35 @@ pub(super) enum Action {
 pub(super) struct Imports {
     pub ty: String,
     pub predicate: String,
+    pub predicate_key: Key,
     pub actions: BTreeMap<String, (Key, Action)>,
     pub capacity: u64,
 }
 impl Imports {
-    pub fn resolve(ast: &AstFile, authorized: &BTreeMap<String, ImportAssumption>) -> Result<Self> {
+    pub fn resolve(
+        ast: &AstFile,
+        authorized: &BTreeMap<String, ImportAssumption>,
+        d: &mut ModuleDiagnostic,
+    ) -> Result<Self> {
         let mut symbols = BTreeSet::new();
         let mut modules = BTreeSet::new();
         let mut ty = None;
         let mut predicate = None;
         let mut functions = vec![];
-        for (import, _) in &ast.imports {
+        for (import, span) in &ast.imports {
             let (path, local) = import
                 .rsplit_once("::")
                 .ok_or_else(|| Error::Import(import.clone()))?;
-            let module = authorized
-                .get(path)
-                .ok_or_else(|| Error::Import(path.into()))?;
+            let module = authorized.get(path).ok_or_else(|| {
+                d.dependency = Some(path.into());
+                Error::Import(path.into())
+            })?;
             if !symbols.insert(local)
                 || local == "len"
                 || ast.functions.iter().any(|f| f.name == local)
             {
+                d.primary = Some(*span);
+                d.dependency = Some(path.into());
                 return Err(Error::Import(import.clone()));
             }
             modules.insert(path);
@@ -56,6 +64,8 @@ impl Imports {
             {
                 functions.push((local, f, module));
             } else {
+                d.target(&key);
+                d.primary = Some(*span);
                 return Err(Error::Import(import.clone()));
             }
         }
@@ -77,10 +87,14 @@ impl Imports {
                     .map(Vec::as_slice)
                     != Some(std::slice::from_ref(&pointee))
             {
+                d.target(&f.identity);
+                d.reason = ModuleReason::PredicateResponsibility;
                 return Err(reject("inconsistent sealed dependency"));
             }
-            let action =
-                classify(f, module, &pred, &pointee).ok_or_else(|| Error::Import(local.into()))?;
+            let action = classify(f, module, &pred, &pointee).ok_or_else(|| {
+                d.target(&f.identity);
+                Error::Import(local.into())
+            })?;
             if let Action::View(bound) = action {
                 capacity = capacity.max(bound);
             }
@@ -92,6 +106,7 @@ impl Imports {
         Ok(Self {
             ty: ty.into(),
             predicate: predicate.into(),
+            predicate_key: pred,
             actions,
             capacity,
         })

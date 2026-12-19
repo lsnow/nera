@@ -94,6 +94,10 @@ impl VerifiedProvider {
     pub fn issued(&self, module: &AuthorizedModule) -> bool {
         self.modules.values().any(|m| std::ptr::eq(m, module))
     }
+    /// Aggregate over this private closure. Not exported by AuthorizedModule.
+    pub fn verification_cost(&self) -> crate::verification::costs::FinalCost {
+        crate::verification::costs::FinalCost::report(&self.report)
+    }
     pub fn verified_function_count(&self) -> usize {
         self.report.functions().len()
     }

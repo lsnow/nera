@@ -23,6 +23,7 @@ fn analyze_one(
     summaries: &super::summary::SummaryRegistry,
     summary_unit: &std::sync::Arc<super::summary::BoundUnit>,
 ) -> Result<FunctionVerification, VerificationError> {
+    let _work = super::work::body(program, id);
     let function = program
         .runtime()
         .functions
@@ -167,9 +168,27 @@ pub enum VerifierDiagnosticKind {
     UnknownProof,
 }
 
+/// Original typed check. A source site and even a finding may be shared by
+/// several different obligations; never reconstruct the check from prose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiagnosticCheck {
+    Resource(Box<ResourceObligation>),
+    Frame {
+        clause: crate::VirSpecClauseId,
+        write: bool,
+    },
+    EntryRequirement(crate::VirSpecClauseId),
+    Postcondition(crate::VirSpecClauseId),
+    Proof {
+        prove: crate::VirSpecProveId,
+        failure: Option<crate::SpecFailure>,
+    },
+}
+
 /// User-facing memory-verifier diagnostic with an optional contract edit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifierDiagnostic {
+    check: DiagnosticCheck,
     provenance_notes: Vec<super::provenance::ProvenanceNote>,
     kind: VerifierDiagnosticKind,
     severity: Severity,
@@ -180,6 +199,20 @@ pub struct VerifierDiagnostic {
 }
 
 impl VerifierDiagnostic {
+    pub const fn check(&self) -> &DiagnosticCheck {
+        &self.check
+    }
+    pub const fn status(&self) -> ObligationStatus {
+        use VerifierDiagnosticKind as D;
+        match self.kind {
+            D::MissingFact | D::MissingPostconditionFact | D::UnknownProof => {
+                ObligationStatus::Unknown
+            }
+            D::RefutedObligation | D::RefutedPostcondition | D::RefutedProof => {
+                ObligationStatus::Refuted
+            }
+        }
+    }
     #[must_use]
     pub fn provenance_notes(&self) -> &[super::provenance::ProvenanceNote] {
         &self.provenance_notes
@@ -221,6 +254,8 @@ impl VerifierDiagnostic {
     }
 
     #[must_use]
+    /// Unchecked legacy hint, not a verified source edit. See `advice` for the
+    /// structured, reason-specific recommendation used by `--explain`.
     pub fn suggestion(&self) -> Option<&str> {
         self.suggestion.as_deref()
     }
@@ -347,6 +382,7 @@ pub fn verify_program(
 ) -> Result<ProgramVerification, VerificationError> {
     #[cfg(test)]
     crate::verification::scale_tests::assert_not_rendering();
+    super::work::program();
     let contracts =
         instantiate_contracts(program).map_err(|_| VerificationError::ContractInstantiation)?;
 
@@ -461,6 +497,10 @@ pub fn verify_program(
 fn diagnostic_for_proof(proof: &SpecProof) -> VerifierDiagnostic {
     let unknown = proof.status() == ObligationStatus::Unknown;
     VerifierDiagnostic {
+        check: DiagnosticCheck::Proof {
+            prove: proof.prove(),
+            failure: proof.failure(),
+        },
         relation_queries: proof.relation_queries().to_vec(),
         provenance_notes: Vec::new(),
         kind: if unknown {
@@ -488,7 +528,7 @@ fn diagnostic_for_proof(proof: &SpecProof) -> VerifierDiagnostic {
             )
         },
         suggestion: Some(
-            "strengthen dominating facts, provide a valid witness, or weaken the `prove` clause"
+            "check the facts and witness at this proof step without changing the proposition"
                 .to_owned(),
         ),
     }
@@ -555,6 +595,7 @@ fn diagnostic_for_obligation(
                 .filter_map(|o| {
                     e.issue(*o).map(|issue| super::provenance::ProvenanceNote {
                         case_ordinal: e.case_ordinal,
+                        outcome_ordinal: e.outcome_ordinal,
                         issue,
                         sources: e.sources.clone(),
                         sources_truncated: e.sources_truncated,
@@ -568,6 +609,7 @@ fn diagnostic_for_obligation(
         message.push_str(issue.description());
     }
     VerifierDiagnostic {
+        check: DiagnosticCheck::Resource(Box::new(obligation)),
         provenance_notes,
         relation_queries,
         kind: if missing {
@@ -596,23 +638,26 @@ fn diagnostic_for_postcondition(
     {
         let name = if write { "writes" } else { "reads" };
         return VerifierDiagnostic {
+            check:DiagnosticCheck::Frame{clause:record.check.clause,write},
             relation_queries: Vec::new(), provenance_notes: Vec::new(),
             kind: if missing { VerifierDiagnosticKind::MissingFact } else { VerifierDiagnosticKind::RefutedObligation },
             severity: Severity::Error, finding: record.finding,
             message: format!("{} `{name}` frame for clause {}", if missing { "cannot prove" } else { "actual effects exceed" }, record.check.clause.get()),
-            suggestion: Some("cover actual entry-bound effects, or omit this upper bound to use automatic effect inference; declarations do not grant memory access".into()),
+            suggestion: Some("keep actual effects within the declared entry-bound frame; declarations do not grant memory access".into()),
         };
     }
     if record.check.origin.position() == crate::VirContractPosition::Requires {
         return VerifierDiagnostic {
+            check:DiagnosticCheck::EntryRequirement(record.check.clause),
             relation_queries: Vec::new(), provenance_notes: Vec::new(),
             kind: if missing { VerifierDiagnosticKind::MissingFact } else { VerifierDiagnosticKind::RefutedObligation },
             severity: Severity::Error, finding: record.finding,
             message: format!("whole-program entry cannot establish `requires` clause {} without a caller", record.check.clause.get()),
-            suggestion: Some("remove the entry assumption or establish the condition in the entry body before calling a contracted function".into()),
+            suggestion: Some("establish the condition from actual entry inputs before calling a contracted function".into()),
         };
     }
     VerifierDiagnostic {
+        check: DiagnosticCheck::Postcondition(record.check.clause),
         relation_queries: Vec::new(),
         provenance_notes: Vec::new(),
         kind: if missing {
@@ -634,7 +679,7 @@ fn diagnostic_for_postcondition(
             )
         },
         suggestion: Some(format!(
-            "strengthen the implementation or weaken `ensures` clause {}",
+            "check each implementation exit against `ensures` clause {}",
             record.check.clause.get()
         )),
     }
@@ -993,7 +1038,7 @@ fn contract_suggestion(kind: ResourceObligationKind) -> Option<String> {
             "establish the invariant before entering the loop, including the zero-iteration case"
         }.to_owned()),
         ResourceObligationKind::PointerProvenanceKnown { pointer } => Some(format!(
-            "add a checked pointer/`Own<T>` precondition for %{}",
+            "trace pointer %{} to a live source with verified provenance",
             pointer.get()
         )),
         ResourceObligationKind::PointerMemoryAccessMatches { pointer, .. } => Some(format!(
@@ -1053,10 +1098,10 @@ fn contract_suggestion(kind: ResourceObligationKind) -> Option<String> {
             Some("reduce simultaneously tracked allocation sites or split the function proof; identity budget exhaustion cannot evict outstanding resources".to_owned())
         }
         ResourceObligationKind::AccessWithinBounds { .. } => {
-            Some("add a range precondition or a dominating bounds check".to_owned())
+            Some("check the full access range against the allocation before use".to_owned())
         }
         ResourceObligationKind::MemoryInitialized { .. } => {
-            Some("initialize this range or require it to be initialized".to_owned())
+            Some("initialize this range on every path before reading it".to_owned())
         }
         ResourceObligationKind::ObjectValueBytesInitialized { .. } => Some(
             "initialize every active field before copying, moving, replacing, or deinitializing the object"
@@ -1178,7 +1223,7 @@ fn contract_suggestion(kind: ResourceObligationKind) -> Option<String> {
         | ResourceObligationKind::LoanPairQueriesWithinBudget { .. }
         | ResourceObligationKind::LoanAliasWithinBudget { .. }
         | ResourceObligationKind::LoanReborrowDepthWithinBudget { .. } => Some(
-            "reduce simultaneous borrow state, split the proof, or raise the explicit verifier budget"
+            "reduce simultaneous borrow state or split the proof at a verified boundary"
                 .to_owned(),
         ),
         ResourceObligationKind::OwnershipConserved { .. } => Some(

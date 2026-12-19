@@ -55,6 +55,11 @@ analysis limit, or an unknown result is rejected rather than silently accepted.
 profile and trust boundary. The compiler and native backend are not formally
 proved, and native executables are currently reported as **unverified**.
 
+Use `nera verify --explain <SOURCE>` to see the failed condition, where
+relevant facts came from, and which checks the verifier could not finish.
+[Reading a failure report](examples/README.md#reading-a-failure-report) shows
+how to distinguish a static contradiction from an unchecked suggestion.
+
 ## Examples
 
 See the [stage 1–8 walkthrough](examples/README.md) for eight standalone

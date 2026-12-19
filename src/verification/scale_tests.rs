@@ -14,9 +14,9 @@ pub(crate) fn assert_not_rendering() {
         )
     });
 }
-struct Rendering;
+pub(crate) struct Rendering;
 impl Rendering {
-    fn begin() -> Self {
+    pub(crate) fn begin() -> Self {
         RENDERING.with(|active| assert!(!active.replace(true)));
         Self
     }

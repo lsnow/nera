@@ -135,6 +135,16 @@ fn validation_and_resolution_remain_separate_and_never_claim_frontend_acceptance
         PreviewOutcome::Rejected(PreviewStage::Validation)
     );
     assert!(report.matches_unit(&invalid, Default::default()));
+    let record = report.diagnostic_records().next().unwrap();
+    assert_eq!(
+        (record.stage, record.status, record.reason),
+        (
+            PreviewStage::Validation,
+            None,
+            DiagnosticReason::InvalidInput
+        )
+    );
+    assert!(record.source.is_none());
     assert!(report.versions().unit.is_none());
     assert!(matches!(
         report.failure(),
@@ -166,10 +176,19 @@ fn validation_and_resolution_remain_separate_and_never_claim_frontend_acceptance
     assert!(report.validated_unit().is_some());
     assert!(!report.is_resolved());
     assert!(report.counts().is_none());
-    assert!(matches!(
-        report.failure(),
-        Some(PreviewFailure::Resolution(_))
-    ));
+    let Some(PreviewFailure::Resolution(error)) = report.failure() else {
+        panic!()
+    };
+    let record = report.diagnostic_records().next().unwrap();
+    assert_eq!(
+        (record.stage, record.status, record.reason),
+        (
+            PreviewStage::Resolution,
+            None,
+            DiagnosticReason::UnsupportedCapability
+        )
+    );
+    assert_eq!(record.span, Some(error.source_span()));
 }
 
 #[test]
@@ -253,6 +272,9 @@ fn spec_proofs_trust_and_contract_analysis_error_have_distinct_accounting() {
     preview_checks::observe(&report);
     assert!(report.is_checked());
     assert_eq!(report.trust_report().unwrap().entries().len(), 1);
+    let trust = report.trust_report().unwrap().entries()[0];
+    assert!(report.fact_declarations().unwrap().any(|source|matches!(source.declaration,
+        facts::FactDeclaration::Clause(c) if c.id==trust.clause() && c.owner==VirSpecClauseOwner::TrustEntry(trust.id()))));
     for mode in [TextReportMode::Summary, TextReportMode::Explain] {
         let rendered = render_text(&report, mode);
         assert!(rendered.contains("explicit trust entries: 1"));

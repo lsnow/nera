@@ -1,6 +1,7 @@
 //! Independent, non-executable caller proofs. No provider reference survives
 //! construction; a detached description cannot enter the authorization input.
 mod reuse;
+use super::diagnostics::{ModuleDiagnostic, ModuleFailure, ModuleReason};
 use super::*;
 use crate::{
     InterfaceDeclarationIdentity as Key, PublicModuleSummary, PublicSummaryProfile,
@@ -55,6 +56,8 @@ pub struct VerifiedCaller {
     input: CompilationInput,
     assumptions: BTreeMap<String, ImportAssumption>,
     calls: Vec<ImportedCall>,
+    // Source positions only; not part of proof comparison or authorization.
+    pub(super) declarations: Vec<(String, ByteSpan)>,
     evidence: Evidence,
 }
 impl fmt::Debug for VerifiedCaller {
@@ -76,8 +79,13 @@ impl VerifiedCaller {
     // Replay the exact proof obligations, not a potentially stronger replacement
     // contract. The linker separately discharges every recorded assumption.
     pub(super) fn replay_matches(&self, path: &str) -> bool {
-        Self::prove(self.input.clone(), path, self.assumptions.clone())
-            .is_ok_and(|fresh| fresh.calls == self.calls && fresh.evidence == self.evidence)
+        Self::prove(
+            self.input.clone(),
+            path,
+            self.assumptions.clone(),
+            &mut ModuleDiagnostic::new(ModuleReason::Unsupported),
+        )
+        .is_ok_and(|fresh| fresh.calls == self.calls && fresh.evidence == self.evidence)
     }
     pub fn assumptions(&self) -> &BTreeMap<String, ImportAssumption> {
         &self.assumptions
@@ -89,6 +97,15 @@ impl VerifiedCaller {
         match &self.evidence {
             Evidence::Delegate(module) => Some(module),
             Evidence::Application(_) => None,
+        }
+    }
+    /// A delegate is checked structurally: no CFG report, not a zero-cost CFG.
+    pub fn verification_cost(&self) -> Option<crate::verification::costs::FinalCost> {
+        match &self.evidence {
+            Evidence::Delegate(_) => None,
+            Evidence::Application(report) => {
+                Some(crate::verification::costs::FinalCost::report(report))
+            }
         }
     }
     pub fn verified_function_count(&self) -> usize {
@@ -112,6 +129,27 @@ impl CompilerSession {
         path: &str,
         imports: &[&AuthorizedModule],
     ) -> Result<VerifiedCaller, CallerError> {
+        self.verify_caller_detailed(path, imports)
+            .map_err(|failure| failure.error)
+    }
+    pub fn verify_caller_detailed(
+        &self,
+        path: &str,
+        imports: &[&AuthorizedModule],
+    ) -> Result<VerifiedCaller, ModuleFailure<CallerError>> {
+        let mut d = ModuleDiagnostic::new(ModuleReason::Unsupported);
+        self.caller_with_context(path, imports, &mut d)
+            .map_err(|error| ModuleFailure {
+                diagnostic: Box::new(d.caller_failure(path, &error)),
+                error,
+            })
+    }
+    fn caller_with_context(
+        &self,
+        path: &str,
+        imports: &[&AuthorizedModule],
+        d: &mut ModuleDiagnostic,
+    ) -> Result<VerifiedCaller, CallerError> {
         use CallerError as E;
         if self.sources().entries().len() != 1 || !path.split("::").all(valid_module_segment) {
             return Err(E::Unsupported("expected one caller module"));
@@ -134,7 +172,7 @@ impl CompilerSession {
                 },
             );
         }
-        VerifiedCaller::prove(input, path, assumptions)
+        VerifiedCaller::prove(input, path, assumptions, d)
     }
 }
 impl VerifiedCaller {
@@ -142,9 +180,11 @@ impl VerifiedCaller {
         input: CompilationInput,
         path: &str,
         assumptions: BTreeMap<String, ImportAssumption>,
+        d: &mut ModuleDiagnostic,
     ) -> Result<Self, CallerError> {
         use crate::frontend::caller::Proof;
-        let (mut calls, proof) = crate::frontend::caller::verify(&input, path, &assumptions)?;
+        let (mut calls, proof, declarations) =
+            crate::frontend::caller::verify(&input, path, &assumptions, d)?;
         calls.sort_by_key(|call| call.span.start());
         let evidence = match proof {
             Proof::Delegate(module) => Evidence::Delegate(Box::new(AuthorizedModule {
@@ -158,6 +198,7 @@ impl VerifiedCaller {
             input,
             assumptions,
             calls,
+            declarations,
             evidence,
         })
     }

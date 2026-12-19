@@ -1,6 +1,7 @@
 //! Deterministic text projection of an immutable preview. No I/O, verification,
 //! replay, SummaryAudit construction, or resource-state mutation.
 mod condition;
+mod facts;
 mod source;
 use super::*;
 use crate::{
@@ -42,6 +43,14 @@ struct Renderer<'a> {
 }
 
 impl Renderer<'_> {
+    fn advice(&mut self, advice: Advice) {
+        writeln!(
+            self.out,
+            "  suggestion[unchecked/{:?}]: {}",
+            advice.target, advice.unchecked
+        )
+        .unwrap();
+    }
     fn render(&mut self) {
         writeln!(
             self.out,
@@ -177,6 +186,34 @@ impl Renderer<'_> {
             )
             .unwrap(),
         }
+        if self.explain
+            && let Some(layers) = self.preview.verification_costs()
+        {
+            writeln!(
+                self.out,
+                "retained costs by VIR source (not total solver work):"
+            )
+            .unwrap();
+            for (source, row) in layers {
+                let f = row.retained;
+                let name = source
+                    .and_then(|source| {
+                        self.preview.locate_vir_span(VirSourceSpan {
+                            source,
+                            span: ByteSpan::empty(),
+                        })
+                    })
+                    .and_then(|pos| self.preview.source_input()?.sources().entry(pos.source))
+                    .map(|file| file.logical_name());
+                writeln!(self.out,"  {source:?} path={name:?} functions={} obligations={} visits={} refinement_passes={} refinement_visits={} candidate_attempts={} rejected_checks={} attempt_errors={}",f.functions,f.total(),f.block_visits,f.refinement_passes,f.refinement_visits,f.attempts,f.rejected_obligations,f.attempt_errors).unwrap();
+                writeln!(
+                    self.out,
+                    "    CFG queries={:?} proof queries={:?} typed={:?}",
+                    f.cfg_queries, f.proof_queries, row.typed
+                )
+                .unwrap();
+            }
+        }
         self.borrow_interfaces();
         match self.preview.trust_report() {
             None => writeln!(
@@ -215,6 +252,10 @@ impl Renderer<'_> {
                 visible(diagnostic.message())
             )
             .unwrap();
+            if self.explain {
+                writeln!(self.out, "  stage=Frontend reason={:?}", issue.reason()).unwrap();
+                self.advice(issue.reason().advice());
+            }
             if let Some(source) = issue
                 .source_id()
                 .and_then(|id| self.preview.source_input()?.sources().source(id))
@@ -227,6 +268,16 @@ impl Renderer<'_> {
             }
         }
         if let Some(failure) = self.preview.failure() {
+            if self.explain {
+                writeln!(
+                    self.out,
+                    "  stage={:?} reason={:?}",
+                    failure.stage(),
+                    failure.reason()
+                )
+                .unwrap();
+                self.advice(failure.reason().advice());
+            }
             match failure {
                 PreviewFailure::Validation(e) => {
                     writeln!(self.out, "[validation] {:?}", e.kind()).unwrap();
@@ -352,7 +403,8 @@ impl Renderer<'_> {
                 }
             }
             if let Some(diagnostics) = self.preview.diagnostics() {
-                for diagnostic in diagnostics {
+                let mut shown = std::collections::BTreeSet::new();
+                for (index, diagnostic) in diagnostics.iter().enumerate() {
                     writeln!(
                         self.out,
                         "[diagnostic/explanation-not-additional] {:?}: {}",
@@ -360,7 +412,47 @@ impl Renderer<'_> {
                         visible(diagnostic.message())
                     )
                     .unwrap();
+                    writeln!(
+                        self.out,
+                        "  stage=Verification status={:?} reason={:?}",
+                        diagnostic.status(),
+                        diagnostic.reason()
+                    )
+                    .unwrap();
                     self.finding(diagnostic.finding());
+                    self.advice(diagnostic.advice());
+                    if let Some(c) = diagnostic.bound_conflict() {
+                        writeln!(
+                            self.out,
+                            "  static conflict (not an execution): required [{}, {}] {} [{}, {}]",
+                            c.left.lower(),
+                            c.left.upper(),
+                            if c.strict { "<" } else { "<=" },
+                            c.right.lower(),
+                            c.right.upper()
+                        )
+                        .unwrap();
+                    }
+                    for related in [
+                        DiagnosticReason::PrecisionLoss,
+                        DiagnosticReason::BudgetExhausted,
+                        DiagnosticReason::UnsupportedTheory,
+                    ] {
+                        if related != diagnostic.reason()
+                            && diagnostic
+                                .signals()
+                                .any(|s| s.related_reason() == Some(related))
+                        {
+                            writeln!(
+                                self.out,
+                                "  related {related:?} (not necessarily causal), unchecked: {}",
+                                related.advice().unchecked
+                            )
+                            .unwrap();
+                        }
+                    }
+                    self.fact_context(diagnostic, &mut shown);
+                    self.resource_context(index, diagnostic, &mut shown);
                     if !diagnostic.relation_queries().is_empty() {
                         writeln!(self.out, "  query-local evidence (auxiliary attempts, not necessarily the sole cause):").unwrap();
                         for query in diagnostic.relation_queries() {

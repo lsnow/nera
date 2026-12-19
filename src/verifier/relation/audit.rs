@@ -108,6 +108,7 @@ impl QueryLog {
         status: ObligationStatus,
         witness: QueryWitness,
     ) -> ObligationStatus {
+        crate::verifier::work::count(|w| w.journal_queries = w.journal_queries.saturating_add(1));
         let mut records = self.records.borrow_mut();
         if records.len() >= MAX_QUERIES_PER_SITE {
             self.overflow.set(true);

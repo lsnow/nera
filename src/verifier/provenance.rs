@@ -174,6 +174,7 @@ fn one_past(pointer: AbstractPointer, instances: &[InstanceObservation]) -> bool
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProvenanceNote {
     pub case_ordinal: usize,
+    pub outcome_ordinal: usize,
     pub issue: ProvenanceIssue,
     pub sources: Vec<VerifierFinding>,
     pub sources_truncated: bool,

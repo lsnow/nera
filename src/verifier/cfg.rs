@@ -1004,8 +1004,13 @@ fn analyze_function_cfg_attempt(
     config: CfgAnalysisConfig,
     contracts: Option<&InstantiatedContracts>,
     registry: Option<&super::summary::SummaryRegistry>,
-    selected: &BTreeSet<crate::VirSpecLoopInvariantId>,
+    attempt: loops::candidates::Attempt<'_>,
 ) -> Result<FunctionCfgAnalysis, CfgAnalysisError> {
+    let loops::candidates::Attempt {
+        selected,
+        mut on_widen,
+    } = attempt;
+    super::work::count(|w| w.cfg_attempts = w.cfg_attempts.saturating_add(1));
     let function = program
         .runtime()
         .functions
@@ -1081,6 +1086,7 @@ fn analyze_function_cfg_attempt(
         }
         pending.remove(&block_id);
         block_visits += 1;
+        super::work::count(|w| w.block_visits = w.block_visits.saturating_add(1));
 
         let block = blocks
             .get(&block_id)
@@ -1136,6 +1142,10 @@ fn analyze_function_cfg_attempt(
                         .or_default()
                         .insert(GuardedStatePrecisionLoss::RefinementVisitBudget);
                 } else {
+                    super::work::count(|w| {
+                        w.refinement_passes = w.refinement_passes.saturating_add(1);
+                        w.refinement_visits = w.refinement_visits.saturating_add(visit_cost);
+                    });
                     refinement_passes = refinement_passes.saturating_add(1);
                     refinement_block_visits = refinement_block_visits.saturating_add(visit_cost);
                     evaluated = evaluate_conditional_block(
@@ -1194,6 +1204,15 @@ fn analyze_function_cfg_attempt(
             )? {
                 pending.insert(target);
             }
+        }
+
+        // Candidate analyses have no callback. They must finish their own
+        // transfer, induction and closure audit before replacing this run.
+        if !widened_blocks.is_empty()
+            && let Some(search) = on_widen.take()
+            && let Some(checked) = search()
+        {
+            return Ok(checked);
         }
 
         if evaluated.returns.is_empty() {

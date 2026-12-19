@@ -66,6 +66,36 @@ stop execution when their condition is false.
 Verification is relative to the current supported model and trust boundary; it
 is not a proof of compiler correctness, native code correctness, or termination.
 
+## Reading a failure report
+
+For the use-after-free example above, start at the failing read. Look at the
+recorded permission and allocation states before the read. Related observations
+can help locate a change, but they are not necessarily its cause.
+
+For a bounds example, run these commands from the repository root:
+
+```sh
+sample=$(mktemp --suffix=.nera)
+printf '%s\n' 'fn main()->u64 { let a=[42]; let i=2usize; return a[i]; }' > "$sample"
+./target/debug/nera verify --explain "$sample"
+rm -f "$sample"
+```
+
+The verifier rejects the access. Look for `status=Refuted reason=Bounds` and
+`required [2, 2] < [1, 1]`: index 2 is outside an array of length 1. This is a
+static conflict, not a recorded execution. A `suggestion[unchecked/Local]`
+line is a direction to investigate. Correct the index or handle the out-of-range
+case and verify the new source separately.
+
+To compare three ways of proving the same initialization loop, run:
+
+```sh
+cargo test --test loop_burden explicit_local_prefix_and_inference_prove_the_same_read -- --nocapture
+```
+
+All three versions return 58. The inferred version needs no written loop
+invariants, but its candidate search still costs work.
+
 ## Build a native executable
 
 On x86_64 Linux, install GNU `as` and a C compiler/linker capable of producing

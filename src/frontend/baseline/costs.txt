@@ -1,0 +1,14 @@
+case/module fn stmt assert req ens frame inv pred witness action lemma using lifetime pred_use assertion | cfg post proof queries nonproven loop_attempts rejected
+spec-arena-local/local 2 22 3 0 0 0 0 0 0 0 0 0 0 0 0 | 534 0 0 153 26 0 0
+contract-arena/local 4 28 0 1 2 4 0 0 0 0 0 0 0 0 4 | 582 7 0 137 4 0 0
+loop-arena-initialize/local 2 16 0 2 0 0 3 0 0 0 0 0 0 0 0 | 189 0 0 179 97 0 0
+loop-inferred/local 2 16 0 2 0 0 0 0 0 0 0 0 0 0 0 | 187 0 0 129 69 1 0
+predicate-arena-reserve/local 5 27 0 4 7 0 0 1 1 8 0 0 0 6 0 | 854 7 0 179 1 0 0
+auxiliary-concat-call/local 2 14 0 1 1 0 0 1 0 12 1 1 0 2 0 | 233 1 0 36 0 0 0
+node-window/local 1 76 22 0 0 0 0 1 1 38 2 6 0 0 0 | 1618 0 0 298 0 0 0
+relink/app 1 9 1 0 0 0 0 0 0 0 0 0 0 0 0 | 372 0 0 50 0 0 0
+relink/forward 6 6 0 0 0 0 0 0 0 0 0 0 0 0 0 | 322 7 0 36 0 0 0
+relink/nodes 6 61 26 0 0 0 0 0 0 0 0 0 0 0 0 | 2075 7 0 369 0 0 0
+arena/app 7 59 0 3 2 0 0 0 0 0 0 0 0 4 0 | 1167 0 0 354 0 0 0
+arena/arena 4 22 0 4 7 0 2 1 1 8 0 0 0 6 0 | 578 7 0 126 8 0 0
+arena/forward 4 6 0 4 4 0 0 0 0 0 0 0 0 6 0 | 66 3 0 12 0 0 0

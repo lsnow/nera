@@ -1,6 +1,7 @@
 //! Verification-only import elaboration. Resolve public declarations before
 //! lowering the caller. Never add a callee body or relax VIR resolution.
 use super::*;
+use crate::session::diagnostics::{ModuleDiagnostic, ModuleReason, SiteRole};
 use crate::{
     HirSpecContractPosition as Side,
     InterfaceBinder::{Parameter, Result as Output},
@@ -14,6 +15,7 @@ use AstStatementKind as S;
 use AstType as T;
 use Error::Unsupported as reject;
 use std::collections::{BTreeMap, BTreeSet};
+type CallerProof = (Vec<ImportedCall>, Proof, Vec<(String, ByteSpan)>);
 mod lower;
 mod protocol;
 mod relay;
@@ -33,7 +35,8 @@ pub(crate) fn verify(
     input: &CompilationInput,
     path: &str,
     authorized: &BTreeMap<String, ImportAssumption>,
-) -> Result<(Vec<ImportedCall>, Proof)> {
+    d: &mut ModuleDiagnostic,
+) -> Result<CallerProof> {
     let source = input.source();
     let tokens = lex(source);
     if !tokens.issues().is_empty()
@@ -56,11 +59,14 @@ pub(crate) fn verify(
     {
         return Err(reject("expected a concrete sealed-interface caller"));
     }
-    let imports = Imports::resolve(&ast, authorized)?;
+    let declarations = ast.imports.clone();
+    let imports =
+        Imports::resolve(&ast, authorized, d).inspect_err(|_| d.import_sites(&declarations))?;
     let mut calls = vec![];
     if input.entry().is_none() {
-        let module = relay::verify(&ast, path, &imports, authorized, &mut calls)?;
-        return Ok((calls, Proof::Delegate(Box::new(module))));
+        let module = relay::verify(&ast, path, &imports, authorized, &mut calls, d)
+            .inspect_err(|_| d.import_sites(&declarations))?;
+        return Ok((calls, Proof::Delegate(Box::new(module)), declarations));
     }
     let entry = input.entry().unwrap();
     if !ast.public.is_empty()
@@ -84,7 +90,8 @@ pub(crate) fn verify(
             .or_default()
             .push(t.span().start());
     }
-    lower::application(&mut ast, &imports, &mut calls, &identifiers)?;
+    lower::application(&mut ast, &imports, &mut calls, &identifiers, d)
+        .inspect_err(|_| d.import_sites(&declarations))?;
     // Only actual caller functions enter HIR/VIR. The proof unit is local
     // to this invocation; it has universally quantified inputs, not an ABI.
     let graph = modules::ModuleGraph::build(&[(path.into(), &ast)], entry).map_err(frontend)?;
@@ -104,9 +111,23 @@ pub(crate) fn verify(
     let report = crate::verify_program(&resolved, input.effective().analysis())
         .map_err(Error::Verification)?;
     if !report.is_memory_checked_core0() {
+        if let Some(first) = report.diagnostics().first() {
+            let site = first.source_span();
+            for call in &calls {
+                if call.span.start() < site.end() && site.start() < call.span.end() {
+                    d.site(SiteRole::Call, call.span, Some(call.target.clone()));
+                }
+            }
+            if let [related] = d.related.as_slice()
+                && let Some(key) = related.target.clone()
+            {
+                d.target(&key);
+                d.import_sites(&declarations);
+            }
+        }
         return Err(Error::Unproved(report.diagnostics().to_vec()));
     }
-    Ok((calls, Proof::Application(Box::new(report))))
+    Ok((calls, Proof::Application(Box::new(report)), declarations))
 }
 
 fn name(expr: &AstExpression) -> Option<&str> {

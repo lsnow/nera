@@ -12,6 +12,7 @@ pub(super) fn application(
     imports: &Imports,
     calls: &mut Vec<ImportedCall>,
     identifiers: &BTreeMap<&[u8], Vec<usize>>,
+    d: &mut ModuleDiagnostic,
 ) -> Result<()> {
     let mut signatures = Params::new();
     for f in &mut ast.functions {
@@ -31,6 +32,9 @@ pub(super) fn application(
         for c in std::mem::take(&mut f.clauses) {
             if let Some(n) = predicate_argument(&c, &imports.predicate) {
                 if !required.remove(&(c.ensures, n.into())) {
+                    d.reason = ModuleReason::PredicateResponsibility;
+                    d.primary = Some(c.span);
+                    d.target(&imports.predicate_key);
                     return Err(reject("unmatched sealed predicate"));
                 }
             } else {
@@ -41,6 +45,9 @@ pub(super) fn application(
             }
         }
         if !required.is_empty() {
+            d.reason = ModuleReason::PredicateResponsibility;
+            d.primary = Some(f.span);
+            d.target(&imports.predicate_key);
             return Err(reject("missing sealed precondition or restoration"));
         }
         f.clauses = retained;
@@ -72,7 +79,9 @@ pub(super) fn application(
                 calls,
                 parameters: vec![],
                 views: BTreeMap::new(),
-                expired: BTreeSet::new(),
+                expired: BTreeMap::new(),
+                created: BTreeMap::new(),
+                d,
                 owned: BTreeSet::new(),
                 tokens: BTreeMap::new(),
                 names: BTreeSet::new(),
@@ -87,7 +96,7 @@ pub(super) fn application(
             }
             context.block(&mut f.body)?;
             if !context.owned.is_empty() {
-                return Err(Error::OutstandingOwner(f.span));
+                return Err(context.outstanding(f.span, None));
             }
             let params = context.parameters;
             extras.insert(
@@ -144,8 +153,10 @@ struct Context<'a> {
     owned: BTreeSet<String>,
     // A length is a scalar in VIR, but observing it through an old view
     // after reusing the sealed source is not an authorized source operation.
-    views: BTreeMap<String, String>,
-    expired: BTreeSet<String>,
+    views: BTreeMap<String, (String, usize)>,
+    expired: BTreeMap<String, (ByteSpan, Option<usize>)>,
+    created: BTreeMap<String, usize>,
+    d: &'a mut ModuleDiagnostic,
     names: BTreeSet<String>,
 }
 impl Context<'_> {
@@ -164,15 +175,44 @@ impl Context<'_> {
             span,
         })
     }
-    fn reuse(&mut self, source: &str) {
-        self.expired.extend(
-            self.views
-                .iter()
-                .filter(|(_, origin)| origin.as_str() == source)
-                .map(|(n, _)| n.clone()),
-        );
+    fn outstanding(&mut self, span: ByteSpan, other: Option<&BTreeSet<String>>) -> Error {
+        for (name, &idx) in &self.created {
+            if self.owned.contains(name) != other.is_some_and(|set| set.contains(name)) {
+                let call = &self.calls[idx];
+                self.d
+                    .site(SiteRole::OwnerCreated, call.span, Some(call.target.clone()));
+            }
+        }
+        Error::OutstandingOwner(span)
     }
-    fn reborrow(&mut self, arg: &AstExpression) -> Result<String> {
+    fn expired_use(&mut self, name: &str, span: ByteSpan) -> Error {
+        let (base, idx) = &self.views[name];
+        if let Some(&id) = self.created.get(base) {
+            let owner = &self.calls[id];
+            self.d.site(
+                SiteRole::OwnerCreated,
+                owner.span,
+                Some(owner.target.clone()),
+            );
+        }
+        let view = &self.calls[*idx];
+        self.d
+            .site(SiteRole::ViewCreated, view.span, Some(view.target.clone()));
+        let (reuse, index) = self.expired[name];
+        let target = index.map(|i| self.calls[i].target.clone());
+        self.d.target(target.as_ref().unwrap_or(&view.target));
+        self.d.site(SiteRole::SourceReused, reuse, target);
+        Error::ExpiredView(span)
+    }
+    // First lexical observation only, not an execution path across branches.
+    fn reuse(&mut self, source: &str, site: (ByteSpan, Option<usize>)) {
+        for (n, (origin, _)) in &self.views {
+            if origin == source {
+                self.expired.entry(n.clone()).or_insert(site);
+            }
+        }
+    }
+    fn reborrow(&mut self, arg: &AstExpression, site: (ByteSpan, Option<usize>)) -> Result<String> {
         if let X::Borrow {
             place,
             mutable: true,
@@ -180,14 +220,14 @@ impl Context<'_> {
             && matches!(place.projections.as_slice(), [P::Dereference { .. }])
             && self.tokens.contains_key(&place.base)
         {
-            self.reuse(&place.base);
+            self.reuse(&place.base, site);
             return Ok(place.base.clone());
         }
         Err(reject("expected exclusive reborrow of a sealed resource"))
     }
-    fn plain(&self, e: &AstExpression) -> Result<()> {
+    fn plain(&mut self, e: &AstExpression) -> Result<()> {
         match &e.kind {
-            X::Name(n) if self.expired.contains(n) => return Err(Error::ExpiredView(e.span)),
+            X::Name(n) if self.expired.contains_key(n) => return Err(self.expired_use(n, e.span)),
             X::Name(n) if !self.tokens.contains_key(n) => (),
             X::Bool(_) | X::Integer { .. } | X::Unit => (),
             X::Call { callee, arguments } if callee == "len" && arguments.len() == 1 => {
@@ -207,9 +247,9 @@ impl Context<'_> {
         }
         Ok(())
     }
-    fn place(&self, p: &AstPlace) -> Result<()> {
-        if self.expired.contains(&p.base) {
-            return Err(Error::ExpiredView(p.span));
+    fn place(&mut self, p: &AstPlace) -> Result<()> {
+        if self.expired.contains_key(&p.base) {
+            return Err(self.expired_use(&p.base, p.span));
         }
         if self.tokens.contains_key(&p.base) {
             return Err(reject("private sealed storage"));
@@ -337,7 +377,7 @@ impl Context<'_> {
                         }
                         for (p, a) in params.iter().zip(arguments.iter()) {
                             if sealed(p, self.imports) {
-                                self.reborrow(a)?;
+                                self.reborrow(a, (value.span, None))?;
                             } else {
                                 self.plain(a)?;
                             }
@@ -361,7 +401,7 @@ impl Context<'_> {
                 }
                 S::Return { value } => {
                     if !self.owned.is_empty() {
-                        return Err(Error::OutstandingOwner(span));
+                        return Err(self.outstanding(span, None));
                     }
                     if let Some(v) = value {
                         self.plain(v)?;
@@ -380,7 +420,7 @@ impl Context<'_> {
                         self.block(b)?;
                     }
                     if self.owned != left {
-                        return Err(Error::OutstandingOwner(span));
+                        return Err(self.outstanding(span, Some(&left)));
                     }
                 }
                 S::Block { block } => self.block(block)?,
@@ -445,10 +485,13 @@ impl Context<'_> {
                 length: capacity,
             })
         };
+        let idx = self.calls.len() - 1;
+        let site = (self.calls[idx].span, Some(idx));
         match (op, args, binding) {
             (Action::Create, [], Some(n)) => {
                 self.tokens.insert(n.clone(), true);
                 self.owned.insert(n.clone());
+                self.created.insert(n.clone(), idx);
                 out.push(init(
                     n.clone(),
                     expr(X::Allocate {
@@ -463,14 +506,14 @@ impl Context<'_> {
                 if name(arg).is_some_and(|n| self.tokens.get(n) == Some(&true)) =>
             {
                 let owner = name(arg).unwrap();
-                self.reuse(owner);
+                self.reuse(owner, site);
                 self.owned.remove(owner);
                 out.push(statement(S::Free {
                     pointer: owner.into(),
                 }))
             }
             (Action::Restore, [arg], None) => {
-                self.reborrow(arg)?;
+                self.reborrow(arg, site)?;
                 let receiver = "$receiver".to_owned();
                 out.push(statement(S::Block {
                     block: AstBlock {
@@ -483,8 +526,8 @@ impl Context<'_> {
                 }));
             }
             (Action::View(limit), [arg, count], Some(n)) => {
-                let base = self.reborrow(arg)?;
-                self.views.insert(n.clone(), base.clone());
+                let base = self.reborrow(arg, site)?;
+                self.views.insert(n.clone(), (base.clone(), idx));
                 if !matches!(
                     count.kind,
                     X::Name(_)

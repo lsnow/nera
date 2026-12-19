@@ -515,6 +515,11 @@ and preservation checks as an explicit clause. Failed candidates are discarded;
 ordinary analysis still has to prove safety. Explicit clauses are never silently
 discarded. This does not guarantee inference for arbitrary safe loops.
 
+When widening first loses precision, the verifier can pause ordinary analysis
+and try induction from the original entry. An unsuccessful search resumes the
+saved analysis without resetting its budget. This changes scheduling, not the
+proof obligations or the runtime behavior of a loop.
+
 The verifier can retain separate ownership states across loop iterations and
 use a bounded set of comparison constants to preserve relevant numeric facts.
 This supports some nested loops with conditional release. Before accepting a
@@ -596,6 +601,33 @@ closed.
 The language does not require explicit contracts for ordinary safe code in this
 release. Runtime assertions, bounded function contracts, and resource predicates
 are described below. Proof blocks remain reserved and unsupported.
+
+#### Reading verification evidence
+
+`verify --explain` reports the stage and reason separately from the status of
+an individual check. An analysis that stops before producing a report has no
+final obligation count. `Unknown` does not by itself mean the caller needs a
+stronger precondition. A static bounds conflict uses intervals from the failed
+check; it does not establish that an execution reaches that instruction.
+
+Fact traces describe recorded states, not a single execution path. Losing a
+fact at a merge is different from moving or releasing a resource. A loan of the
+same allocation can cover a disjoint range. Related query failures, candidate
+sources, and truncated traces do not establish a unique cause.
+
+Suggestions are unchecked. The Rust API can compare an unproved single-file
+preview with a separately checked revision using
+`VerificationPreview::checked_invariant_insertion`. It recognizes one explicit
+loop invariant inserted in the failing function, with matching file identity
+and configuration, unchanged surrounding source, and no trust entries. It
+neither edits the program nor changes the original verdict.
+
+`SourceAnalysis::source_costs()` counts written annotations before generic
+expansion. `VerificationPreview::verification_costs()` describes the retained
+report by source. Use `nera::verification::costs::measure` around the operation
+to include work from discarded attempts on the current thread. Do not add
+historical checks or candidate attempts to the final obligation count. Timing
+is not part of verification evidence.
 
 ### 17.1 Runtime assertions
 

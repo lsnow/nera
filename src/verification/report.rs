@@ -88,7 +88,7 @@ impl ObligationCounts {
     pub fn total(self) -> usize {
         self.proven + self.refuted + self.unknown
     }
-    fn observe(&mut self, status: ObligationStatus) {
+    pub(super) fn observe(&mut self, status: ObligationStatus) {
         match status {
             ObligationStatus::Proven => self.proven += 1,
             ObligationStatus::Refuted => self.refuted += 1,

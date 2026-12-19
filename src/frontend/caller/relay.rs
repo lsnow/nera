@@ -9,6 +9,7 @@ pub(super) fn verify(
     imports: &Imports,
     authorized: &BTreeMap<String, ImportAssumption>,
     calls: &mut Vec<ImportedCall>,
+    d: &mut ModuleDiagnostic,
 ) -> Result<ImportAssumption> {
     let identity = InterfaceModuleIdentity {
         path: path.split("::").map(String::from).collect(),
@@ -70,6 +71,10 @@ pub(super) fn verify(
                 .eq(f.parameters.iter().map(|p| Some(p.name.as_str())))
             || !matches_contract(f, *action, imports)
         {
+            d.reason = ModuleReason::DelegateMismatch;
+            d.primary = Some(expr.span);
+            d.target(key);
+            d.site(SiteRole::Contract, f.span, None);
             return Err(reject("delegate signature, arguments or contract mismatch"));
         }
         let Key::Named { module: origin, .. } = key else {

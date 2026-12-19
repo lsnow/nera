@@ -24,6 +24,7 @@ pub mod summary;
 mod transfer;
 mod vc;
 mod verify;
+pub(crate) mod work;
 
 pub use cfg::{
     CfgAnalysisConfig, CfgAnalysisError, CfgBlockAnalysis, CfgObligation, CfgObligationOrigin,
@@ -64,6 +65,7 @@ pub use transfer::{
     transfer_instruction_sequence_with_memory, transfer_instruction_with_memory,
 };
 pub use verify::{
-    FunctionPostconditionCheck, FunctionVerification, ProgramVerification, VerificationError,
-    VerifierDiagnostic, VerifierDiagnosticKind, VerifierTrustReport, verify_program,
+    DiagnosticCheck, FunctionPostconditionCheck, FunctionVerification, ProgramVerification,
+    VerificationError, VerifierDiagnostic, VerifierDiagnosticKind, VerifierTrustReport,
+    verify_program,
 };

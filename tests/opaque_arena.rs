@@ -4,6 +4,10 @@ use nera::*;
 mod arena_matrix;
 #[path = "opaque_arena/caller.rs"]
 mod caller;
+#[path = "opaque_arena/costs.rs"]
+mod costs;
+#[path = "opaque_arena/diagnostics.rs"]
+mod diagnostics;
 #[path = "support/opaque_arena.rs"]
 mod fixture;
 #[path = "opaque_arena/independent_baseline.rs"]

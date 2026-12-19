@@ -4,6 +4,15 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Extended `verify --explain` with typed failure reasons, fact and loan traces,
+  static bounds conflicts, and explicitly unchecked suggestions. Independent
+  caller diagnostics use public interfaces and caller locations only.
+- Added Rust APIs for measuring source annotations, retained checks, and
+  actual verification work separately. Reporting does not rerun verification.
+- Reduced repeated analysis for some automatically inferred loop invariants.
+  Explicit, local-prefix, and inferred proofs of the same buffer initialization
+  preserve the interpreter result and native cleanup.
+
 - Added public V2 module descriptions and in-process provider and caller
   verification for sealed resource interfaces. A description alone cannot
   authorize an import.

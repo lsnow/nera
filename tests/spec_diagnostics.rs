@@ -55,6 +55,16 @@ fn witness_theory_and_budget_failures_are_distinct_and_do_not_grant_authority() 
         let proof = &report.functions()[&VirFunctionId::new(0)].proofs()[0];
         assert_eq!(proof.status(), ObligationStatus::Unknown);
         assert_eq!(proof.failure(), Some(expected));
+        use nera::verification::{DiagnosticCheck, DiagnosticReason as R};
+        let reason = match expected {
+            SpecFailure::InvalidWitness => R::InvalidWitness,
+            SpecFailure::UnsupportedTheory => R::UnsupportedTheory,
+            SpecFailure::BudgetExceeded => R::BudgetExhausted,
+            _ => unreachable!(),
+        };
+        let d=report.diagnostics().iter().find(|d|matches!(d.check(),DiagnosticCheck::Proof{prove,failure} if *prove==proof.prove() && *failure==proof.failure())).unwrap();
+        assert_eq!(d.reason(), reason);
+        assert_eq!(d.status(), ObligationStatus::Unknown);
         assert!(unit.as_unit().specs.trust_entries().is_empty());
     }
 }

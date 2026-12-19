@@ -1047,6 +1047,29 @@ fn loop_review_fixes_preserve_native_execution_and_cleanup() {
 }
 
 #[test]
+fn loop_burden_variants_preserve_native_result_and_cleanup() {
+    #[path = "support/loop_burden.rs"]
+    mod burden;
+    for src in burden::variants() {
+        let preview = nera::verification::verify_source(
+            &SourceFile::from_text("init.nera", &src),
+            Default::default(),
+        );
+        assert!(preview.is_checked());
+        assert!(preview.trust_report().unwrap().entries().is_empty());
+        let unit = preview.validated_unit().unwrap();
+        assert_eq!(
+            interpret(unit.resolve().unwrap().runtime())
+                .unwrap()
+                .values(),
+            [VirRuntimeValue::U64(58)]
+        );
+        assert_interpreter_matches_native("loop-burden", unit);
+        assert_program_resource_ledger(unit, 1, Some(1));
+    }
+}
+
+#[test]
 fn loop_arena_initialization_and_views_preserve_native_resource_ledger() {
     #[path = "support/loop_arena.rs"]
     mod fixture;

@@ -74,6 +74,7 @@ pub(super) fn refine(
         if proposed.is_empty() || proposed == plan {
             return None;
         }
+        crate::verifier::work::count(|w| w.link_rounds = w.link_rounds.saturating_add(1));
         plan = proposed;
         let mut registry = summary::SummaryRegistry::new(summary::SummaryBinding::new(
             unit.clone(),
@@ -94,6 +95,9 @@ pub(super) fn refine(
             .iter()
             .all(|f| covered(f, &replay, &functions))
         {
+            crate::verifier::work::count(|w| {
+                w.accepted_rounds = w.accepted_rounds.saturating_add(1)
+            });
             return Some(replay);
         }
         previous = Some(replay);

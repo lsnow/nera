@@ -9,9 +9,14 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         "session::provider::",
         "session::caller::",
         "session::link::",
+        "frontend::baseline::",
+        "verification::diagnostics::",
+        "verification::facts::",
+        "verification::costs::",
+        "verifier::cfg::loops::candidates::",
         "verifier::contract",
         "verifier::summary",
-        "verification::scale_tests::resource::",
+        "verification::scale_tests::",
         "verifier::verify",
         "verifier::transfer::call",
         "verifier::resource::inductive",
@@ -26,6 +31,7 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         "auxiliary_local",
         "auxiliary_split_local",
         "node_relink",
+        "loop_burden",
         "interface_artifact",
         "contract_baseline",
         "contract_schema",
@@ -97,6 +103,8 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         "pure_source_contracts_share_interpreter_and_native_execution",
         "heap_contract_observations_preserve_native_execution",
         "arena_contracts_restore_backing_and_match_the_resource_ledger",
+        "loop_burden_variants_preserve_native_result_and_cleanup",
+        "sealed_reserve_contracts_preserve_replay_native_and_cleanup",
         "composed_module_contracts_and_erasure_preserve_native_execution",
         "recursive_contracts_use_the_ordinary_native_call_path",
         "frame_contracts_are_erased_before_native_execution",
@@ -152,7 +160,16 @@ mod tests {
         assert!(commands[0].contains(&"session::provider::"));
         assert!(commands[0].contains(&"session::caller::"));
         assert!(commands[0].contains(&"session::link::"));
-        assert!(commands[0].contains(&"verification::scale_tests::resource::"));
+        assert!(commands[0].contains(&"frontend::baseline::"));
+        assert!(commands[0].contains(&"verification::diagnostics::"));
+        assert!(commands[0].contains(&"verification::facts::"));
+        assert!(commands[0].contains(&"verification::costs::"));
+        assert!(commands[0].contains(&"verifier::cfg::loops::candidates::"));
+        assert!(commands[0].contains(&"verification::scale_tests::"));
+        assert!(commands[2].contains(&"loop_burden_variants_preserve_native_result_and_cleanup"));
+        assert!(
+            commands[2].contains(&"sealed_reserve_contracts_preserve_replay_native_and_cleanup")
+        );
         assert!(commands[0].contains(&"verifier::cfg::predicate::inductive::tests::"));
         let targets: Vec<_> = commands[1]
             .windows(2)
@@ -170,6 +187,7 @@ mod tests {
         assert!(targets.contains(&"interface_artifact"));
         assert!(targets.contains(&"contract_arena"));
         assert!(targets.contains(&"opaque_arena"));
+        assert!(targets.contains(&"loop_burden"));
         assert!(targets.contains(&"predicate_source"));
         assert!(targets.contains(&"inductive_predicate"));
         assert!(targets.contains(&"inductive_definition"));

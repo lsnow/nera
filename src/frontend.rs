@@ -6,7 +6,10 @@
 //! fn cannot_observe_draft(_: nera::DraftVirUnit) {}
 //! ```
 
+#[cfg(test)]
+mod baseline;
 mod core_projection;
+pub(crate) mod cost;
 pub mod hir;
 mod instantiate;
 mod lower;

@@ -3,6 +3,14 @@
 //! A successful analysis is relative to its runtime profile and trust boundary,
 //! not a checked native artifact or a compiler soundness theorem.
 mod command;
+pub mod costs;
+mod diagnostics;
+pub use crate::verifier::DiagnosticCheck;
+pub use diagnostics::{
+    Advice, AdviceTarget, BoundConflict, CheckedInsertion, DiagnosticEvidence, DiagnosticReason,
+    DiagnosticRecord, DiagnosticSignal,
+};
+pub mod facts;
 mod identity;
 mod report;
 pub use command::write_report;

@@ -6,6 +6,7 @@ pub use caller::{
     VerifiedCaller,
 };
 mod config;
+pub mod diagnostics;
 mod link;
 mod provider;
 pub use config::{CompilationConfig, SessionRequest};
