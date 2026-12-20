@@ -58,7 +58,8 @@ proved, and native executables are currently reported as **unverified**.
 Use `nera verify --explain <SOURCE>` to see the failed condition, where
 relevant facts came from, and which checks the verifier could not finish.
 [Reading a failure report](examples/README.md#reading-a-failure-report) shows
-how to distinguish a static contradiction from an unchecked suggestion.
+how to distinguish a static contradiction from an unchecked suggestion and why
+an assertion can remain unproved even when the report shows related bounds.
 
 ## Examples
 
@@ -342,6 +343,17 @@ and Clippy. It does not replace the full release gate.
 regressions; running both is unnecessary when testing all these features.
 `check-loops` includes both suites and the loop regressions in one deduplicated
 run; use it alone when checking the combined verification features.
+
+To run a smaller cross-section of verification and native tests on x86_64 Linux:
+
+```sh
+cargo run -p xtask -- check-stage8-matrix
+```
+
+This checks each [named test](tools/xtask/src/stage8_matrix.txt) against its
+exact Cargo target and test name. Missing or ignored tests fail the check.
+It samples contracts, resource transfers, module proofs, diagnostics and
+replay. It does not replace `check-rust` or independently certify the verifier.
 
 ## Command-line interface
 

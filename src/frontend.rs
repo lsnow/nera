@@ -983,6 +983,12 @@ pub(crate) fn analyze_sources(
         } else {
             lower::lower(&hir, sources[0])?
         };
+        let bindings = instances
+            .instances
+            .iter()
+            .map(|i| (i.generated_name.clone(), i.key.clone()))
+            .collect();
+        let vir = vir.with_instances(crate::InstanceBindings(bindings));
         Ok::<_, FrontendFailure>((hir, vir, instances))
     })();
     match result {

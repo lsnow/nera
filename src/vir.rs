@@ -402,7 +402,7 @@ impl VirUnit {
     /// Validates and seals this unit for downstream compiler phases.
     pub fn into_validated(self) -> Result<ValidatedVirUnit, VirValidationError> {
         self.validate()?;
-        Ok(ValidatedVirUnit(self))
+        Ok(ValidatedVirUnit(self, Default::default()))
     }
 
     /// Returns the immutable memory/borrow/runtime portion of this raw unit.
@@ -508,9 +508,16 @@ impl<'unit> RuntimeVirView<'unit> {
 /// The inner unit is only exposed by shared reference, preventing mutation
 /// between validation and its use by a backend or verifier.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ValidatedVirUnit(VirUnit);
+pub struct ValidatedVirUnit(VirUnit, crate::InstanceBindings);
 
 impl ValidatedVirUnit {
+    /// Only the source pipeline supplies this context. Revalidating raw VIR
+    /// cannot recover instance identities from generated function names.
+    pub(crate) fn with_instances(mut self, bindings: crate::InstanceBindings) -> Self {
+        self.1 = bindings;
+        self
+    }
+
     #[must_use]
     pub const fn as_unit(&self) -> &VirUnit {
         &self.0

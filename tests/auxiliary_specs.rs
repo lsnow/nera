@@ -13,6 +13,31 @@ fn finite_helpers_check_empty_facts_and_single_node_call_conversion() {
     );
 }
 
+#[test]
+fn finite_actions_report_their_runtime_anchor_without_a_separate_occurrence() {
+    let out = frontend_checks::accepted("auxiliary-node.nera", NODE);
+    let unit = out.vir().unwrap().resolve().unwrap();
+    let report = nera::verify_program(&unit, Default::default()).unwrap();
+    assert!(report.is_memory_checked_core0());
+    let actions = out.vir().unwrap().as_unit().specs.predicate_actions();
+    assert_eq!(actions.len(), 3);
+    for action in actions {
+        let function = &report.functions()[&action.location.function()];
+        let check = function
+            .cfg()
+            .obligations()
+            .iter()
+            .find(|c| {
+                c.obligation().kind()
+                    == nera::ResourceObligationKind::PredicateActionValid { action: action.id }
+            })
+            .unwrap();
+        assert_eq!(check.finding().occurrence(), None);
+        assert_eq!(check.finding().origin(), action.origin);
+        assert_eq!(check.location(), action.location);
+    }
+}
+
 fn rejected(source: &str, message: &str) {
     let output = nera::analyze(&nera::SourceFile::from_text("rejected-helper.nera", source));
     assert_ne!(

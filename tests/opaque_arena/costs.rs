@@ -108,10 +108,37 @@ fn independent_measurements_do_not_charge_the_application_for_provider_work() {
     let full = fixture::session(LIBRARY, FORWARD, APP);
     let (linked, link) = measure(|| full.link_application(&a, &[&r], &[&p]).unwrap());
     let (_, replay) = measure(|| linked.replay(&full).unwrap());
-    assert_eq!(link.programs, 3);
+    assert_eq!((link.programs, replay.programs), (3, 3));
+    assert_eq!(link.unattributed, replay.unattributed);
     assert_eq!(link.work, replay.work);
     assert_eq!(link.layers, replay.layers);
     assert_eq!(link.layers.len(), 5);
+    // Both single-source proofs use source zero. Only the program ordinal
+    // separates them from one another and from the closed application's files.
+    let (closed, whole) = measure(|| full.verify("app").unwrap());
+    assert_eq!(linked.preview(), &closed);
+    for (run, isolated) in [(1, &make), (2, &application), (3, &whole)] {
+        assert_eq!(isolated.programs, 1);
+        assert_eq!(isolated.layers.len(), if run == 3 { 3 } else { 1 });
+        for (&(ordinal, source), work) in &isolated.layers {
+            assert_eq!(ordinal, 1);
+            assert_eq!(link.layers.get(&(run, source)), Some(work));
+        }
+    }
+    for counter in [
+        (|w: &Work| w.cfg_attempts) as fn(&Work) -> u64,
+        |w| w.block_visits,
+        |w| w.journal_queries,
+        |w| w.difference_queries,
+        |w| w.difference_steps,
+        |w| w.link_rounds,
+        |w| w.accepted_rounds,
+    ] {
+        assert_eq!(
+            counter(&link.work),
+            counter(&make.work) + counter(&application.work) + counter(&whole.work)
+        );
+    }
     assert!(linked.preview().is_checked());
     assert_eq!(linked.preview().counts().unwrap().total(), 1821);
     assert_eq!(
@@ -129,6 +156,7 @@ fn independent_measurements_do_not_charge_the_application_for_provider_work() {
         ("delegate", delegate),
         ("application", application),
         ("reuse", reuse),
+        ("closed", whole),
         ("link", link),
         ("replay", replay),
     ] {

@@ -2,6 +2,8 @@
 //! frame and owner-identity replay live with the located predicate tests.
 #[path = "node_relink/authorization.rs"]
 mod authorization;
+#[path = "node_relink/auxiliary.rs"]
+mod auxiliary;
 #[path = "support/cli_process.rs"]
 mod cli_process;
 #[path = "node_relink/end_to_end.rs"]

@@ -47,7 +47,7 @@ pub(super) fn validate(
     if summary.binding.function != function
         || summary.binding.config != config
         || summary.binding.unit.application_entry != program.application_entry()
-        || &summary.binding.unit.implementation != program.as_unit()
+        || &summary.binding.unit.implementation != program.validated()
     {
         return Err(E::Binding);
     }

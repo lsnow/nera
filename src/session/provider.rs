@@ -114,6 +114,23 @@ impl VerifiedProvider {
     }
 }
 
+// Keep this check before verification: an application entry assumption is
+// never an admissible premise for issuing a provider, even if unused.
+fn provider_program(
+    unit: &crate::ValidatedVirUnit,
+) -> Result<crate::ResolvedVirUnit<'_>, ProviderError> {
+    let program = unit
+        .resolve()
+        .map_err(ProviderError::Resolution)?
+        .for_provider();
+    if !unit.as_unit().specs.trust_entries().is_empty() {
+        return Err(ProviderError::Unsupported(
+            "provider cannot rely on application trust",
+        ));
+    }
+    Ok(program)
+}
+
 impl CompilerSession {
     /// Use `CompilerSession::new` with exactly the explicit source closure.
     /// `path` names the providing module, not a function or an application.
@@ -130,10 +147,7 @@ impl CompilerSession {
         let unit = frontend
             .vir()
             .ok_or_else(|| E::Frontend(frontend.issues().to_vec()))?;
-        let program = unit.resolve().map_err(E::Resolution)?.for_provider();
-        if !unit.as_unit().specs.trust_entries().is_empty() {
-            return Err(E::Unsupported("provider cannot rely on application trust"));
-        }
+        let program = provider_program(unit)?;
         if components(&program).iter().any(|c| c.recursive) {
             return Err(E::Unsupported("provider requires an acyclic call graph"));
         }

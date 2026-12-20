@@ -10,8 +10,10 @@ use crate::{
     },
 };
 mod advice;
+mod comparison;
 mod reason;
 pub use advice::{Advice, AdviceTarget, BoundConflict, CheckedInsertion};
+pub use comparison::AssertionBounds;
 #[cfg(test)]
 mod tests;
 pub use reason::DiagnosticReason;

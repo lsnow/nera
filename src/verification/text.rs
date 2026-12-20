@@ -421,6 +421,13 @@ impl Renderer<'_> {
                     .unwrap();
                     self.finding(diagnostic.finding());
                     self.advice(diagnostic.advice());
+                    if let Some(b) = self.preview.assertion_bounds(index) {
+                        writeln!(self.out,
+                            "  recorded before {:?} at {:?} (observation only): v{} - v{} <= {}, v{} - v{} <= {}; comparison result unknown",
+                            b.predicate, b.comparison, b.left.get(), b.right.get(), b.left_minus_right,
+                            b.right.get(), b.left.get(), b.right_minus_left
+                        ).unwrap();
+                    }
                     if let Some(c) = diagnostic.bound_conflict() {
                         writeln!(
                             self.out,

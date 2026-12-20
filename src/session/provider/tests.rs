@@ -7,6 +7,8 @@ use crate::{
     },
 };
 
+mod trust;
+
 fn session() -> CompilerSession {
     let sources = SourceDatabase::new(vec![SourceInput::new(
         "arena",
@@ -43,6 +45,34 @@ fn same_vir_cannot_exchange_application_and_provider_bindings() {
                 .summary()
                 .validate_structure(&provider, id, config),
             Err(SummaryValidationError::Binding)
+        );
+    }
+}
+
+#[test]
+fn closed_reports_cannot_be_exchanged_between_provider_budgets() {
+    let original = session();
+    let mut request = original.requested().clone();
+    request.analysis.max_block_visits -= 1;
+    let changed = CompilerSession::new(original.sources().clone(), request).unwrap();
+    let a = original.verify_provider("arena").unwrap();
+    let b = changed.verify_provider("arena").unwrap();
+    assert_eq!(a.root(), b.root());
+    assert_eq!(a.analysis.frontend().vir(), b.analysis.frontend().vir());
+    let program = provider_program(a.analysis.frontend().vir().unwrap()).unwrap();
+    let first = program.runtime().functions.first().unwrap();
+    for (own, other, context) in [(&a, &b, &original), (&b, &a, &changed)] {
+        let config = context.effective().analysis();
+        check_closure(&program, &own.report, config).unwrap();
+        assert!(!other.matches_session(context, "arena"));
+        assert_eq!(
+            other.report.functions()[&first.id]
+                .summary()
+                .validate_structure(&program, first.id, config),
+            Err(SummaryValidationError::Binding)
+        );
+        assert!(
+            matches!(check_closure(&program, &other.report, config), Err(ProviderError::Unclosed(name)) if name == first.name)
         );
     }
 }

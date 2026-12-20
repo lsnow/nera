@@ -27,6 +27,41 @@ fn modules(files: &[(&str, &str)]) -> CompilerSession {
     .unwrap()
 }
 
+// Include the unassigned part (e.g. global link rounds) exactly once. Listing
+// all fields in the literal forces new counters to choose an accounting rule.
+fn check_balance(sample: &crate::verification::costs::Measurement) {
+    use crate::verification::costs::Work;
+    macro_rules! sum {
+        ($($field:ident),+ $(,)?) => {
+            Work { $($field: sample.unattributed.$field + sample.layers.values().map(|w| w.$field).sum::<u64>()),+ }
+        };
+    }
+    assert_eq!(
+        sample.work,
+        sum!(
+            cfg_attempts,
+            block_visits,
+            refinement_passes,
+            refinement_visits,
+            link_rounds,
+            accepted_rounds,
+            candidate_attempts,
+            failed_candidates,
+            candidate_errors,
+            journal_queries,
+            difference_queries,
+            difference_unknown,
+            difference_refuted,
+            difference_budget,
+            difference_inconsistent,
+            difference_invalid,
+            difference_overflow,
+            difference_steps,
+            completed_branches,
+        )
+    );
+}
+
 // 8.6.8: the uninstrumented control is a separate verification, never part
 // of the work sample. Compare complete reports, not just the success bit.
 fn paired(
@@ -46,6 +81,13 @@ fn paired(
     let (preview, sample) = measure(|| session.verify(path).unwrap());
     assert_eq!(sample.programs, 1);
     assert!(!sample.truncated);
+    check_balance(&sample);
+    assert!(
+        sample
+            .layers
+            .keys()
+            .all(|(run, id)| *run == 1 && session.sources().entry(*id).is_some())
+    );
     assert!(
         control == preview,
         "metering changed the verification report for {path}"
@@ -73,7 +115,32 @@ fn paired(
         (observation.programs, observation.work),
         (0, Work::default())
     );
+    assert!(observation.layers.is_empty() && !observation.truncated);
+    check_balance(&observation);
     assert!(control == preview);
+    if let Some(counts) = preview.counts() {
+        let layers = preview.verification_costs().unwrap();
+        assert_eq!(
+            layers.values().map(|l| l.retained.total()).sum::<usize>(),
+            counts.total()
+        );
+        assert_eq!(
+            layers
+                .values()
+                .map(|l| l.retained.cfg.unknown)
+                .sum::<usize>(),
+            counts.cfg.unknown
+        );
+        assert_eq!(
+            layers
+                .values()
+                .map(|l| l.retained.cfg.refuted)
+                .sum::<usize>(),
+            counts.cfg.refuted
+        );
+    } else {
+        assert!(preview.verification_costs().is_none());
+    }
     (preview, sample)
 }
 
@@ -152,6 +219,22 @@ fn measure(
         let w = sample.layers[&(1, session.sources().id(name).unwrap())];
         let t = row.typed;
         let s = written[name];
+        let count = s.requires + s.ensures + s.frames;
+        assert_eq!(s.contracts(), count);
+        assert_eq!(
+            s.density(),
+            Some(100.0 * count as f64 / s.statements as f64)
+        );
+        assert_eq!(f.trust_entries, 0);
+        eprintln!(
+            "layer {label}/{} contracts={count} density={:.1} lifetime={} visits={} journal={} difference={}",
+            module.unwrap_or("local"),
+            s.density().unwrap(),
+            s.lifetimes,
+            w.block_visits,
+            w.journal_queries,
+            w.difference_queries
+        );
         writeln!(
             work,
             "{label}/{} {} {} {} {} | {} {} {} {} {} {} | {} {} {} {}",

@@ -615,6 +615,13 @@ fact at a merge is different from moving or releasing a resource. A loan of the
 same allocation can cover a disjoint range. Related query failures, candidate
 sources, and truncated traces do not establish a unique cause.
 
+For an unknown assertion immediately following the comparison that defines its
+condition, `VerificationPreview::assertion_bounds` can show both difference
+bounds recorded in one state before the comparison. The comparison may not
+have used those facts. This observation neither runs the solver nor changes the
+verdict. Predicate actions retain their own identities and source origins even
+when several actions have the same runtime location.
+
 Suggestions are unchecked. The Rust API can compare an unproved single-file
 preview with a separately checked revision using
 `VerificationPreview::checked_invariant_insertion`. It recognizes one explicit
@@ -792,7 +799,9 @@ ordinary Boolean semantics, and there is no source `prove` statement.
 `CompilerSession::verify_provider` checks the provider and its full source
 dependency closure without an application entry. Only a successful check can
 issue an authorized provider view. Neither a V1 source-bound projection nor a
-detached V2 public description grants import rights.
+detached V2 public description grants import rights. Independent providers
+require concrete declarations. Registered entry assumptions, even unused ones,
+are not accepted for provider verification or final application linking.
 
 `verify_caller` takes one caller source and authorized imports. The supported
 profile covers direct forwarding and the sealed owner protocol used by the
@@ -906,7 +915,7 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v177; HIR is
+execution alone is not a resource proof. Summary schema/profile is v178; HIR is
 V64, VIR is V70, and the erased runtime dump remains v27.
 
 A resource transition publishes its new state only after all required checks
@@ -941,8 +950,15 @@ implementation and its verification evidence. Equal public shapes do not make
 proofs interchangeable. V1 rejects explicit public contracts and opaque type
 declarations rather than publishing partial contracts or private fields. It
 does not authorize independent summary imports. Repeated audit checks can
-reuse diagnostic byte counts from the same independently verified report, but
-must still compare the evidence.
+reuse diagnostic byte counts from the same verified report, but must still
+compare the evidence.
+
+In closed generic programs, resource summaries bind each generated function to
+its definition and normalized type and constant arguments, even when those
+arguments do not affect runtime code. Revalidating raw VIR cannot reconstruct
+the source instance mapping. Matching a recorded memory trace alone does not
+establish a specification proof. Replay runs the Rust verifier again; it is not
+an independent certificate checker.
 
 ### 17.5 Auxiliary lemmas
 

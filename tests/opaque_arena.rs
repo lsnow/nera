@@ -12,6 +12,8 @@ mod diagnostics;
 mod fixture;
 #[path = "opaque_arena/independent_baseline.rs"]
 mod independent_baseline;
+#[path = "opaque_arena/invalidation.rs"]
+mod invalidation;
 #[path = "opaque_arena/link.rs"]
 mod link;
 #[path = "opaque_arena/provider.rs"]

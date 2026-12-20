@@ -23,6 +23,11 @@ pub mod verification;
 pub mod verifier;
 mod versions;
 pub mod vir;
+
+/// Proof context for source instantiations erased from runtime VIR. Preserve
+/// the mapping to generated slots, not just the unordered set of arguments.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct InstanceBindings(std::sync::Arc<[(String, frontend::InstanceKey)]>);
 pub use versions::CompilerVersions;
 
 pub use borrow_interface::{

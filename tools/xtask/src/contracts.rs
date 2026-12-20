@@ -13,6 +13,8 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         "verification::diagnostics::",
         "verification::facts::",
         "verification::costs::",
+        "verification::identity::",
+        "verifier::relation::audit::",
         "verifier::cfg::loops::candidates::",
         "verifier::contract",
         "verifier::summary",
@@ -20,6 +22,7 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         "verifier::verify",
         "verifier::transfer::call",
         "verifier::resource::inductive",
+        "verifier::resource::predicate::tests::",
         "verifier::cfg::predicate::inductive::tests::",
         "frontend::hir::validation::spec",
         "vir::validate::spec",
@@ -43,6 +46,13 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         "contract_composition",
         "contract_arena",
         "contract_acceptance",
+        "stage8_contracts",
+        "stage8_resources",
+        "stage8_instances",
+        "stage8_diagnostics",
+        "stage8_readiness",
+        "provenance_audit",
+        "ghost_non_interference",
         "scalar_memory",
         "summary_audit",
         "summary_calls",
@@ -91,8 +101,11 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         commands[1].extend(["--test", target]);
     }
     commands[2].extend([
+        "resource_exports_and_raw_nodes_preserve_native_execution_and_cleanup",
+        "predicate_resource_fields_preserve_native_result_and_cleanup",
         "auxiliary_specs_preserve_native_results_and_real_resource_cleanup",
         "node_relink_native_execution_is_distinct_from_resource_proof",
+        "module_cleanup_order_is_observable_even_when_owner_roles_and_sum_are_unchanged",
         "n01_node_window_erases_proof_actions_and_keeps_native_cleanup",
         "n02_detached_node_has_its_original_native_allocation",
         "n04_ended_node_loans_allow_detached_then_remaining_cleanup",
@@ -184,10 +197,33 @@ mod tests {
                 .len()
         );
         assert!(targets.contains(&"node_relink"));
+        assert!(commands.iter().flatten().any(|s| *s
+            == "module_cleanup_order_is_observable_even_when_owner_roles_and_sum_are_unchanged"));
         assert!(targets.contains(&"interface_artifact"));
         assert!(targets.contains(&"contract_arena"));
         assert!(targets.contains(&"opaque_arena"));
         assert!(targets.contains(&"loop_burden"));
+        assert!(targets.contains(&"stage8_contracts"));
+        assert!(targets.contains(&"stage8_resources"));
+        assert!(targets.contains(&"stage8_instances"));
+        assert!(targets.contains(&"stage8_diagnostics"));
+        assert!(targets.contains(&"stage8_readiness"));
+        assert!(targets.contains(&"provenance_audit"));
+        assert!(targets.contains(&"ghost_non_interference"));
+        assert!(commands[0].contains(&"verifier::resource::predicate::tests::"));
+        assert!(
+            commands
+                .iter()
+                .flatten()
+                .any(|s| *s
+                    == "resource_exports_and_raw_nodes_preserve_native_execution_and_cleanup")
+        );
+        assert!(
+            commands
+                .iter()
+                .flatten()
+                .any(|s| *s == "predicate_resource_fields_preserve_native_result_and_cleanup")
+        );
         assert!(targets.contains(&"predicate_source"));
         assert!(targets.contains(&"inductive_predicate"));
         assert!(targets.contains(&"inductive_definition"));

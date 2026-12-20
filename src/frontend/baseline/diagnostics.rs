@@ -51,6 +51,23 @@ fn failure_sites_and_available_evidence() {
         assert_eq!(preview.outcome(), PreviewOutcome::Unproved);
         let report = preview.verification().unwrap();
         let source = session.sources().id("app").unwrap();
+        let layers = preview.verification_costs().unwrap();
+        assert_eq!(layers.len(), 3);
+        let app_cost = &layers[&Some(source)].retained;
+        assert!(app_cost.cfg.refuted > 0);
+        assert!(
+            layers
+                .iter()
+                .filter(|(id, _)| **id != Some(source))
+                .all(|(_, l)| l.retained.cfg.refuted == 0 && l.retained.cfg.unknown == 0)
+        );
+        eprintln!(
+            "failure {label} total={} app={:?} work={:?} elapsed={:?}",
+            preview.counts().unwrap().total(),
+            app_cost.cfg,
+            sample.work,
+            sample.elapsed
+        );
         let start = APP.find(from).unwrap();
         let mut hits = 0;
         let mut related_loan = false;
@@ -142,7 +159,13 @@ fn exhausted_budget_has_no_success_or_obligation_counts() {
     let (preview, sample) = paired(&session, "input.nera");
     assert!(sample.work.cfg_attempts > 0);
     assert!(preview.verification_costs().is_none());
-    eprintln!("budget {:?} {:?}", preview.outcome(), preview.failure());
+    eprintln!(
+        "budget {:?} {:?} work={:?} elapsed={:?}",
+        preview.outcome(),
+        preview.failure(),
+        sample.work,
+        sample.elapsed
+    );
     assert_eq!(preview.outcome(), PreviewOutcome::BudgetAborted);
     assert!(preview.is_resolved());
     assert!(preview.failure().is_some());

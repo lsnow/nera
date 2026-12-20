@@ -1,6 +1,7 @@
 use super::*;
 use crate::verifier::transfer_instruction;
 use crate::{ByteSpan, SpannedVirInstruction, VirInstruction, VirType, VirValue};
+mod acceptance;
 mod boolean_consequences;
 mod call_observations;
 mod fields;

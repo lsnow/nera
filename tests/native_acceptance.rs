@@ -66,6 +66,34 @@ fn node_relink_native_execution_is_distinct_from_resource_proof() {
 }
 
 #[test]
+fn module_cleanup_order_is_observable_even_when_owner_roles_and_sum_are_unchanged() {
+    let swapped =
+        node_relink::NODES.replace("free(left); free(right);", "free(right); free(left);");
+    assert_ne!(swapped, node_relink::NODES);
+    let original = node_relink::modules(node_relink::NODES);
+    let changed = node_relink::modules(&swapped);
+    assert_eq!(
+        original.as_unit().runtime.abis,
+        changed.as_unit().runtime.abis
+    );
+    for (program, expected, wrong) in [(&original, 312, 321), (&changed, 321, 312)] {
+        let resolved = program.resolve().unwrap();
+        let report = verify_program(&resolved, Default::default()).unwrap();
+        assert!(report.is_memory_checked_core0() && report.trust_report().entries().is_empty());
+        assert_eq!(
+            interpret(resolved.runtime()).unwrap().values(),
+            [VirRuntimeValue::U64(42)]
+        );
+        let machine = X86_64_UNKNOWN_LINUX_GNU
+            .codegen_program(resolved.runtime())
+            .unwrap();
+        let assembly = X86_64_UNKNOWN_LINUX_GNU.emit_assembly(&machine).unwrap();
+        assert_eq!(run_resource_ledger(&assembly, 3, Some(expected)), 42);
+        assert_eq!(run_resource_ledger(&assembly, 3, Some(wrong)), 124);
+    }
+}
+
+#[test]
 fn n01_node_window_erases_proof_actions_and_keeps_native_cleanup() {
     let name = "node-window.nera";
     let source = include_str!("../spec/cases/verify/node-window.nera");
@@ -74,8 +102,8 @@ fn n01_node_window_erases_proof_actions_and_keeps_native_cleanup() {
     assert_interpreter_matches_native("node-window", window);
     assert_program_resource_ledger(window, 7, Some(7654321));
 
-    // Remove only ghost actions. Keep runtime assertions and every write.
-    let plain = source
+    // First blank the actions, keeping every runtime assertion and write.
+    let mut plain = source
         .lines()
         .map(|line| {
             if ["fold ", "unfold ", "finish "]
@@ -90,8 +118,37 @@ fn n01_node_window_erases_proof_actions_and_keeps_native_cleanup() {
         .collect::<Vec<_>>()
         .join("\n");
     assert_ne!(plain, source);
+    let declarations_only = analyze(&SourceFile::from_text(name, &plain));
+    let declarations_only = declarations_only.vir().unwrap();
+    assert_eq!(
+        declarations_only.as_unit().specs.helpers,
+        window.as_unit().specs.helpers
+    );
+    assert!(
+        declarations_only
+            .as_unit()
+            .specs
+            .predicate_actions()
+            .is_empty()
+    );
+    assert_eq!(
+        declarations_only.as_unit().runtime,
+        window.as_unit().runtime
+    );
+
+    // Then blank the declarations too, keeping runtime source offsets intact.
+    let declarations = plain.find("predicate Span(").unwrap()..plain.find("fn main()").unwrap();
+    plain.replace_range(declarations.clone(), &" ".repeat(declarations.len()));
     let plain = analyze(&SourceFile::from_text(name, plain));
     let plain = plain.vir().unwrap();
+    let (with, without) = (window.as_unit(), plain.as_unit());
+    assert_eq!(with.specs.helpers.len(), 2);
+    assert_eq!(with.specs.predicate_actions().len(), 38);
+    assert!(without.specs.helpers.is_empty() && without.specs.predicates().is_empty());
+    assert!(without.specs.predicate_actions().is_empty());
+    assert_eq!(with.memory, without.memory);
+    assert_eq!(with.borrows, without.borrows);
+    assert_eq!(with.runtime, without.runtime);
     let assembly = |unit: &ValidatedVirUnit| {
         let resolved = unit.resolve().unwrap();
         let machine = X86_64_UNKNOWN_LINUX_GNU
@@ -99,7 +156,9 @@ fn n01_node_window_erases_proof_actions_and_keeps_native_cleanup() {
             .unwrap();
         X86_64_UNKNOWN_LINUX_GNU.emit_assembly(&machine).unwrap()
     };
-    assert_eq!(assembly(window), assembly(plain));
+    let expected = assembly(window);
+    assert_eq!(expected, assembly(declarations_only));
+    assert_eq!(expected, assembly(plain));
 }
 
 #[test]

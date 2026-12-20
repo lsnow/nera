@@ -7,8 +7,8 @@ pub mod costs;
 mod diagnostics;
 pub use crate::verifier::DiagnosticCheck;
 pub use diagnostics::{
-    Advice, AdviceTarget, BoundConflict, CheckedInsertion, DiagnosticEvidence, DiagnosticReason,
-    DiagnosticRecord, DiagnosticSignal,
+    Advice, AdviceTarget, AssertionBounds, BoundConflict, CheckedInsertion, DiagnosticEvidence,
+    DiagnosticReason, DiagnosticRecord, DiagnosticSignal,
 };
 pub mod facts;
 mod identity;

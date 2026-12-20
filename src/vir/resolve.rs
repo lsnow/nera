@@ -103,6 +103,10 @@ impl<'unit> ResolvedVirUnit<'unit> {
         (!self.provider).then_some(self.runtime.entry)
     }
 
+    pub(crate) const fn validated(&self) -> &'unit ValidatedVirUnit {
+        self.validated
+    }
+
     pub(crate) const fn as_unit(&self) -> &'unit VirUnit {
         self.validated.as_unit()
     }

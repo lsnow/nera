@@ -80,6 +80,18 @@ impl LinkedApplication<'_> {
     }
 }
 
+// A checked preview alone is not sufficient for the final link gate.
+pub(super) fn check_closed_application(preview: &VerificationPreview) -> Result<(), LinkError> {
+    if !preview.is_checked()
+        || !preview
+            .verification()
+            .is_some_and(|report| report.trust_report().entries().is_empty())
+    {
+        return Err(LinkError::ClosedVerification);
+    }
+    Ok(())
+}
+
 struct Plan<'a> {
     callers: BTreeMap<String, &'a VerifiedCaller>,
     // A provider's private source dependencies cannot be replaced separately.
@@ -284,13 +296,7 @@ impl CompilerSession {
         let preview = self
             .verify(&logical)
             .map_err(|_| LinkError::ClosedVerification)?;
-        if !preview.is_checked()
-            || !preview
-                .verification()
-                .is_some_and(|report| report.trust_report().entries().is_empty())
-        {
-            return Err(LinkError::ClosedVerification);
-        }
+        check_closed_application(&preview)?;
         Ok(LinkedApplication {
             preview,
             steps,

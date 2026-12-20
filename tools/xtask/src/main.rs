@@ -9,6 +9,7 @@ mod loops;
 mod regression;
 mod spec_local;
 mod stage4;
+mod stage8_matrix;
 
 const FUZZ_ITERATIONS: &str = "20000";
 const FRONTEND_FUZZ_SEED: &str = "5640004548657764954";
@@ -309,6 +310,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         "check-spec-local" => spec_local::run(&root),
         "check-contracts" => contracts::run(&root),
         "check-loops" => loops::run(&root),
+        "check-stage8-matrix" => stage8_matrix::run(&root),
         "stage4" => {
             stage4::check(&root)?;
             run_frontend_regression(&root)
@@ -833,6 +835,7 @@ fn print_help() {
            check-spec-local Run the stage 8.1 focused Spec/VC acceptance union\n\
            check-contracts Run the stage 8.2 contract/frame acceptance union\n\
            check-loops Run the stage 8.3 loop acceptance union\n\
+           check-stage8-matrix Run exact stage 8 audit probes (not the full gate)\n\
            generate-vir Refresh checked-in VIR corpus snapshots\n\
            stage4    Run VIR regression and frontend fuzz\n\
            check-verifier Run verifier tests and the deterministic verifier fuzz gate\n\

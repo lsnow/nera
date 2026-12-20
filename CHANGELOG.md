@@ -4,6 +4,15 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Fixed resource summary reuse across distinct generic instances whose
+  arguments disappear from runtime instructions. Summary profile v178 binds
+  normalized type and constant arguments to their generated functions.
+- Fixed location lookup for predicate actions that share a runtime instruction
+  or have no separate occurrence. `verify --explain` can now show recorded
+  bounds for an unknown assertion without changing the verification result.
+- Added `cargo run -p xtask -- check-stage8-matrix` to run named regressions
+  for contracts, ownership, module verification, diagnostics and replay.
+
 - Extended `verify --explain` with typed failure reasons, fact and loan traces,
   static bounds conflicts, and explicitly unchecked suggestions. Independent
   caller diagnostics use public interfaces and caller locations only.
@@ -19,8 +28,9 @@ All notable changes to the public Nera preview are documented here.
 - Added caller proof reuse checks and dependency replay against the actual
   implementations before admitting a closed application for execution.
 - Checked two arena implementations across two capacities and five entries,
-  including native allocation and release order. Resource summaries now use
-  v177; HIR V64, VIR V70 and the erased runtime format v27 are unchanged.
+  including native allocation and release order. Summary v177 introduced
+  entry-context binding; HIR V64, VIR V70 and the erased runtime format v27
+  are unchanged.
 
 - Added checked local insertion and removal in doubly linked segments and
   acyclic forwarding of unchanged sealed owners.

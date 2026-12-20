@@ -173,6 +173,12 @@ impl CfgObligation {
                 occurrence: Some(location),
                 ..
             } => location,
+            // Predicate actions are anchored directly at a runtime point.
+            // Unlike a loop clause they have no separate edge occurrence.
+            VerifierFindingSite::Spec {
+                location: crate::VirSpecLocation::Runtime(location),
+                ..
+            } => location,
             VerifierFindingSite::Spec { .. } => unreachable!(),
         }
     }

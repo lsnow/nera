@@ -23,7 +23,8 @@ installation is required. The stage 8 example demonstrates contracts and loop
 invariants. Finite and bounded inductive resource predicates have separate
 [conformance examples](../README.md#inductive-resources). The [two-segment call](../spec/cases/verify/auxiliary-concat-call.nera)
 and [scalar loop](../spec/cases/verify/auxiliary-loop.nera) demonstrate checked
-auxiliary lemmas. Independently imported module proofs remain unsupported.
+auxiliary lemmas. The [arena walkthrough](#independent-arena-verification)
+uses the Rust API for independent verification, not detached proof files.
 
 ## Build and inspect
 
@@ -87,6 +88,26 @@ static conflict, not a recorded execution. A `suggestion[unchecked/Local]`
 line is a direction to investigate. Correct the index or handle the out-of-range
 case and verify the new source separately.
 
+For a different kind of failure, try this branch merge:
+
+```sh
+sample=$(mktemp --suffix=.nera)
+cat > "$sample" <<'NERA'
+fn main()->u64 {return choose(true,3);}
+fn choose(flag:bool,x:u64)->u64 requires x<=3; ensures result==old(x); {
+    let mut y=0; if flag {y=x;} else {y=x;} assert y==x; return y;
+}
+NERA
+./target/debug/nera verify --explain "$sample" || test "$?" -eq 1
+./target/debug/nera run "$sample"
+rm -f "$sample"
+```
+
+Both branches copy `x` into `y`. The report shows two zero difference bounds
+marked `observation only`, but the runtime comparison rule does not use them.
+The assertion remains `Unknown` and verification exits with status 1. The
+interpreter returns 3 for this input; that run does not discharge the assertion.
+
 To compare three ways of proving the same initialization loop, run:
 
 ```sh
@@ -121,6 +142,7 @@ Run the [arena matrix](../tests/support/arena_matrix.rs) from the repository roo
 ```sh
 cargo test --test opaque_arena independent_proofs_link -- --nocapture
 cargo test --test opaque_arena reuse::
+cargo test --test opaque_arena invalidation::
 cargo test --test opaque_arena link::
 ```
 
