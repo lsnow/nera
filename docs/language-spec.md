@@ -805,9 +805,24 @@ are not accepted for provider verification or final application linking.
 
 `verify_caller` takes one caller source and authorized imports. The supported
 profile covers direct forwarding and the sealed owner protocol used by the
-arena: creation, mutable slice borrowing, restoration, and consumption. Clients
+arena: creation, mutable slice borrowing, restoration, consumption, and
+replacement. Clients
 must check the returned length before indexing. `len(result) <= count` allows
 an empty result; it does not promise a successful reservation.
+
+For a sealed replacement `Own<A> → Own<B>`, the caller must supply the
+input predicate and receives the result predicate. Each opaque type is paired
+with one imported unary predicate by qualified identity. In every normal return
+world, the provider must release the old allocation and return a distinct live
+allocation with a writable, freeable owner permission covering the entire
+object. A possible release effect alone is insufficient. Direct forwarding
+must repeat the input and output responsibilities on the correct binders.
+
+In the [bump arena](../spec/cases/modules/bump/bump.nera), `grow` preserves
+the cursor but invalidates views of the old region. A reservation that returns
+an empty slice does not advance the cursor. This is distinct from allocation
+failure, which aborts. The independent client cannot assume that a request
+succeeds or that migration preserves individual element values.
 
 `VerifiedCaller::check_reuse` compares all direct dependencies. It accepts
 exact matches and restricted changes such as relaxing an unsigned count bound,

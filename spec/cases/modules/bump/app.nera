@@ -1,0 +1,82 @@
+module app;
+use bump::Region;
+use bump::Expanded;
+use bump::Ready;
+use bump::Live;
+use bump::create;
+use bump::reserve;
+use bump::grow;
+use bump::allocate;
+use bump::reset;
+use bump::discard;
+use bump::release;
+
+fn seed(p:&mut Region)->u64
+requires Ready(p);
+ensures Ready(p);
+{
+    let first=reserve(&mut *p,2usize);
+    if len(first)==2usize {
+        first[0]=12;
+        first[1]=30;
+        return 1;
+    }
+    return 0;
+}
+fn extend(p:&mut Expanded)->u64
+requires Live(p);
+ensures Live(p);
+{
+    let next=allocate(&mut *p,6usize);
+    if len(next)==6usize {next[5]=7;return 1;}
+    return 0;
+}
+fn inspect(p:&mut Expanded)->u64
+requires Live(p);
+ensures Live(p);
+{
+    let all=allocate(&mut *p,8usize);
+    if len(all)==8usize {return all[0]+all[1]+all[7];}
+    return 0;
+}
+fn main()->u64 {
+    let small=create();
+    let a=seed(&mut *small);
+    let large=grow(small);
+    let b=extend(&mut *large);
+    reset(&mut *large);
+    let sum=inspect(&mut *large);
+    release(large);
+    if a==1 {if b==1 {return sum;}}
+    return 0;
+}
+
+fn cancel()->u64 {
+    let small=create();
+    let empty=reserve(&mut *small,0usize);
+    let zero=len(empty)==0usize;
+    let first=reserve(&mut *small,4usize);
+    let ok=len(first)==4usize;
+    let extra=reserve(&mut *small,1usize);
+    let exhausted=len(extra)==0usize;
+    discard(small);
+    if zero {if ok {if exhausted {return 49;}}}
+    return 0;
+}
+fn retry()->u64 {
+    let small=create();
+    let first=reserve(&mut *small,3usize);
+    let prefix=len(first)==3usize;
+    let short=reserve(&mut *small,2usize);
+    let failed=len(short)==0usize;
+    let large=grow(small);
+    let excess=allocate(&mut *large,6usize);
+    let retryable=len(excess)==0usize;
+    let tail=allocate(&mut *large,5usize);
+    let fit=len(tail)==5usize;
+    let extra=allocate(&mut *large,1usize);
+    let full=len(extra)==0usize;
+    release(large);
+    if prefix {if failed {if retryable {if fit {if full {return 49;}}}}}
+    return 0;
+}

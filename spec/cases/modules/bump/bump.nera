@@ -1,0 +1,124 @@
+module bump;
+pub opaque struct Region { cursor:usize, slots:[u64;4], }
+pub opaque struct Expanded { cursor:usize, slots:[u64;8], }
+pub predicate Ready(p:ptr<Region>) {
+    exists used:usize = p.cursor;
+    owns(p);
+    initialized(p.slots,0usize..4usize);
+    used<=4usize;
+}
+pub predicate Live(p:ptr<Expanded>) {
+    exists used:usize = p.cursor;
+    owns(p);
+    initialized(p.slots,0usize..8usize);
+    used<=8usize;
+}
+pub fn create()->Own<Region>
+ensures Ready(result);
+ensures result.cursor==0usize;
+{
+    let p=alloc<Region>(1);
+    p.cursor=0usize;
+    p.slots=[0;4];
+    fold Ready(p);
+    return p;
+}
+pub fn reserve(p:&mut Region,count:usize)->&mut [u64]
+requires Ready(p);
+requires count<=8usize;
+ensures Ready(p);
+ensures p.cursor==old(p.cursor)+len(result);
+ensures len(result)<=count;
+ensures len(result)==0usize || len(result)==count;
+ensures old(p.cursor)<=p.cursor;
+{
+    unfold Ready(p);
+    let start=p.cursor;
+    let end=start+count;
+    if end<=4usize {
+        p.cursor=end;
+        let prefix=&mut p.slots[0usize..start];
+        let view=&mut p.slots[start..end];
+        // Exercise the previous prefix while the new mutable loan is live.
+        if len(prefix)>0usize { let prior=prefix[0]; }
+        fold Ready(p);
+        return view;
+    }
+    let empty=&mut p.slots[0usize..0usize];
+    fold Ready(p);
+    return empty;
+}
+pub fn grow(p:Own<Region>)->Own<Expanded>
+requires Ready(p);
+ensures Live(result);
+ensures result.cursor==old(p.cursor);
+{
+    unfold Ready(p);
+    let q=alloc<Expanded>(1);
+    // Move the entire initialized slab, including any unused suffix. Commit
+    // the old cursor only after copying; publish no intermediate view.
+    let saved=p.cursor;
+    q.cursor=0usize;
+    q.slots=[0;8];
+    let mut i=0usize;
+    while i<4usize {
+        invariant i<=4usize;
+        q.slots[i]=p.slots[i];
+        i=i+1usize;
+    }
+    q.cursor=saved;
+    free(p);
+    finish Ready(p);
+    fold Live(q);
+    return q;
+}
+pub fn allocate(p:&mut Expanded,count:usize)->&mut [u64]
+requires Live(p);
+requires count<=8usize;
+ensures Live(p);
+ensures p.cursor==old(p.cursor)+len(result);
+ensures len(result)<=count;
+ensures len(result)==0usize || len(result)==count;
+ensures old(p.cursor)<=p.cursor;
+{
+    unfold Live(p);
+    let start=p.cursor;
+    let end=start+count;
+    if end<=8usize {
+        p.cursor=end;
+        let prefix=&mut p.slots[0usize..start];
+        let view=&mut p.slots[start..end];
+        if len(prefix)>0usize { let prior=prefix[0]; }
+        fold Live(p);
+        return view;
+    }
+    let empty=&mut p.slots[0usize..0usize];
+    fold Live(p);
+    return empty;
+}
+pub fn reset(p:&mut Expanded)
+requires Live(p);
+ensures Live(p);
+ensures p.cursor==0usize;
+{
+    unfold Live(p);
+    p.cursor=0usize;
+    fold Live(p);
+    return;
+}
+pub fn discard(p:Own<Region>)
+requires Ready(p);
+{
+    unfold Ready(p);
+    free(p);
+    finish Ready(p);
+    return;
+}
+pub fn release(p:Own<Expanded>)
+requires Live(p);
+{
+    unfold Live(p);
+    free(p);
+    finish Live(p);
+    return;
+}

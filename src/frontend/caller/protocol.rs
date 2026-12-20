@@ -9,12 +9,18 @@ pub(super) enum Action {
     View(u64),
     Restore,
     Consume,
+    /// Consume the source owner and produce an owner of the indexed protocol.
+    Replace(usize),
 }
-pub(super) struct Imports {
+pub(super) struct Protocol {
     pub ty: String,
     pub predicate: String,
     pub predicate_key: Key,
-    pub actions: BTreeMap<String, (Key, Action)>,
+    nominal: Key,
+}
+pub(super) struct Imports {
+    pub protocols: Vec<Protocol>,
+    pub actions: BTreeMap<String, (Key, usize, Action)>,
     pub capacity: u64,
 }
 impl Imports {
@@ -25,8 +31,8 @@ impl Imports {
     ) -> Result<Self> {
         let mut symbols = BTreeSet::new();
         let mut modules = BTreeSet::new();
-        let mut ty = None;
-        let mut predicate = None;
+        let mut types = BTreeMap::new();
+        let mut predicates = vec![];
         let mut functions = vec![];
         for (import, span) in &ast.imports {
             let (path, local) = import
@@ -49,12 +55,13 @@ impl Imports {
                 module: module.summary.module().identity.clone(),
                 name: local.into(),
             };
-            if module.summary.opaque_types().contains(&key) && ty.is_none() {
-                ty = Some((key, local));
-            } else if module.summary.contracts().predicates.contains_key(&key)
-                && predicate.is_none()
-            {
-                predicate = Some((key, local));
+            if module.summary.opaque_types().contains(&key) {
+                types.insert(key, local);
+            } else if let Some(params) = module.summary.contracts().predicates.get(&key) {
+                let [Ty::Nominal(nominal)] = params.as_slice() else {
+                    return Err(Error::Import(import.clone()));
+                };
+                predicates.push((key, local, nominal));
             } else if let Some(f) = module
                 .summary
                 .module()
@@ -72,41 +79,40 @@ impl Imports {
         if modules.len() != authorized.len() {
             return Err(reject("extraneous authorization"));
         }
-        let (nominal, ty) = ty.ok_or(reject("missing opaque type import"))?;
-        let (pred, predicate) = predicate.ok_or(reject("missing predicate import"))?;
-        let pointee = Ty::Nominal(nominal.clone());
+        // Pair by qualified identity, never declaration order. Two predicates
+        // for one type would make a local owner token ambiguous.
+        let mut protocols = vec![];
+        for (predicate_key, predicate, nominal) in predicates {
+            let ty = types
+                .remove(nominal)
+                .ok_or(reject("missing or ambiguous opaque type import"))?;
+            protocols.push(Protocol {
+                ty: ty.into(),
+                predicate: predicate.into(),
+                predicate_key,
+                nominal: nominal.clone(),
+            });
+        }
+        if !types.is_empty() || protocols.is_empty() {
+            return Err(reject("missing predicate import"));
+        }
         let mut actions = BTreeMap::new();
         let mut capacity = 1;
         for (local, f, module) in functions {
-            if !module.summary.opaque_types().contains(&nominal)
-                || module
-                    .summary
-                    .contracts()
-                    .predicates
-                    .get(&pred)
-                    .map(Vec::as_slice)
-                    != Some(std::slice::from_ref(&pointee))
-            {
-                d.target(&f.identity);
-                d.reason = ModuleReason::PredicateResponsibility;
-                return Err(reject("inconsistent sealed dependency"));
-            }
-            let action = classify(f, module, &pred, &pointee).ok_or_else(|| {
+            let (index, action) = classify(f, module, &protocols).ok_or_else(|| {
                 d.target(&f.identity);
                 Error::Import(local.into())
             })?;
             if let Action::View(bound) = action {
                 capacity = capacity.max(bound);
             }
-            actions.insert(local.into(), (f.identity.clone(), action));
+            actions.insert(local.into(), (f.identity.clone(), index, action));
         }
         if actions.is_empty() {
             return Err(reject("missing authorized operations"));
         }
         Ok(Self {
-            ty: ty.into(),
-            predicate: predicate.into(),
-            predicate_key: pred,
+            protocols,
             actions,
             capacity,
         })
@@ -134,10 +140,19 @@ pub(super) fn upper_bound(clause: &Clause) -> bool {
 fn classify(
     f: &InterfaceFunction,
     m: &ImportAssumption,
-    predicate: &Key,
-    ty: &Ty,
-) -> Option<Action> {
+    protocols: &[Protocol],
+) -> Option<(usize, Action)> {
     let c = m.summary.contracts().functions.get(&f.identity)?;
+    let resolve = |key: &Key| {
+        let index = protocols.iter().position(|p| &p.predicate_key == key)?;
+        let protocol = &protocols[index];
+        let ty = Ty::Nominal(protocol.nominal.clone());
+        (m.summary.opaque_types().contains(&protocol.nominal)
+            && m.summary.contracts().predicates.get(key)?.as_slice() == std::slice::from_ref(&ty))
+        .then_some((index, ty))
+    };
+    let predicate = &c.predicates.first()?.predicate;
+    let (index, ty) = resolve(predicate)?;
     let effects = m.effects.get(&f.identity)?;
     let exit = m.exits.get(&f.identity)?;
     if !c.entry_trust.is_empty()
@@ -179,7 +194,24 @@ fn classify(
         && effects.may_free.is_empty()
         && touched.clone().all(|r| *r == EffectTarget::Fresh)
     {
-        return Some(Action::Create);
+        return Some((index, Action::Create));
+    }
+    if *exit == SealedExit::ReplacedInput {
+        let [before, after] = c.predicates.as_slice() else {
+            return None;
+        };
+        let (dest, result) = resolve(&after.predicate)?;
+        return (f.parameters == [owner]
+            && f.result == Ty::Own(Box::new(result))
+            && c.requires.is_empty()
+            && *before == pre
+            && after.side == Side::Ensures
+            && after.resources == [Output]
+            && effects.may_free == [input].into()
+            && touched
+                .into_iter()
+                .all(|r| matches!(r, EffectTarget::Parameter(0) | EffectTarget::Fresh)))
+        .then_some((index, Action::Replace(dest)));
     }
     if touched.into_iter().any(|r| *r != input) {
         return None;
@@ -191,7 +223,7 @@ fn classify(
         && c.predicates == [pre.clone()]
         && effects.may_free == [input].into()
     {
-        return Some(Action::Consume);
+        return Some((index, Action::Consume));
     }
     if !effects.may_free.is_empty() || c.predicates != [pre, post] {
         return None;
@@ -201,7 +233,7 @@ fn classify(
         && *exit == SealedExit::LiveInput
         && c.requires.is_empty()
     {
-        return Some(Action::Restore);
+        return Some((index, Action::Restore));
     }
     if f.parameters != [borrowed, Ty::Integer(I::Usize)]
         || f.result != slice
@@ -223,5 +255,5 @@ fn classify(
         source,
         Observation::Value(Parameter(1)) | Observation::Entry(1)
     ) && (1..=64).contains(&limit))
-    .then_some(Action::View(limit))
+    .then_some((index, Action::View(limit)))
 }

@@ -41,6 +41,8 @@ impl crate::verification::VerificationPreview {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SealedExit {
     FreshOwner,
+    /// Every normal world releases input zero and returns a distinct whole owner.
+    ReplacedInput,
     ReleasedInput,
     LiveInput,
     InputView,
@@ -78,6 +80,27 @@ fn sealed_exit(body: &crate::verifier::summary::FunctionSummary) -> Option<Seale
                     _ => None,
                 })?;
                 match (&permission.authority, id) {
+                    (A::Owner, ResourceName::Fresh(_)) if state(&input) == Some(Dead) => {
+                        use crate::verifier::summary::SummaryRange;
+                        use crate::{
+                            AccessPermission, FreeCapability, OwnershipState,
+                            PermissionAvailability,
+                        };
+                        let old = w.resources.iter().find(|r| r.name == input)?;
+                        let fresh = w.resources.iter().find(|r| &r.name == id)?;
+                        if w.effects.may_free != Knowledge::Known(vec![input.clone()])
+                            || old.ownership != OwnershipState::Unowned
+                            || fresh.ownership != OwnershipState::Owned
+                            || p.offset.upper() != 0
+                            || permission.availability != PermissionAvailability::Available
+                            || permission.access != AccessPermission::Write
+                            || permission.free != FreeCapability::Yes
+                            || !matches!(permission.range, SummaryRange::Exact(r) if r.start()==0 && r.end()==fresh.size)
+                        {
+                            return None;
+                        }
+                        SealedExit::ReplacedInput
+                    }
                     (A::Owner, ResourceName::Fresh(_)) => SealedExit::FreshOwner,
                     (A::InputLoan(_), i) if i == &input => SealedExit::InputView,
                     _ => return None,
@@ -189,6 +212,75 @@ fn project(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replacement_needs_the_release_and_the_whole_fresh_permission_in_every_world() {
+        use crate::verifier::summary::{ReturnWorld, SummaryRange, SummaryValue};
+        use crate::{
+            SourceFile,
+            session::CompilerSession,
+            source::{SourceDatabase, SourceInput},
+        };
+        let input = |name: &str, s: &str| {
+            SourceInput::new(name, SourceFile::from_text(format!("{name}.nera"), s))
+        };
+        let db = SourceDatabase::new(vec![
+            input(
+                "bump",
+                include_str!("../../../spec/cases/modules/bump/bump.nera"),
+            ),
+            input(
+                "app",
+                include_str!("../../../spec/cases/modules/bump/app.nera"),
+            ),
+        ])
+        .unwrap();
+        let v = CompilerSession::modules(db, Default::default(), "app::main")
+            .unwrap()
+            .verify("app")
+            .unwrap();
+        let id = v
+            .validated_unit()
+            .unwrap()
+            .as_unit()
+            .runtime
+            .functions
+            .iter()
+            .find(|f| f.name == "bump::grow")
+            .unwrap()
+            .id;
+        let summary = v.verification().unwrap().functions()[&id].summary();
+        assert_eq!(sealed_exit(summary), Some(SealedExit::ReplacedInput));
+        let reject = |change: fn(&mut ReturnWorld)| {
+            let mut changed = summary.clone();
+            let Knowledge::Known(alts) = &mut changed.normal_returns else {
+                panic!()
+            };
+            let worlds = &mut alts[0].worlds;
+            let mut other = worlds[0].clone();
+            change(&mut other);
+            worlds.push(other);
+            assert_eq!(sealed_exit(&changed), None);
+        };
+        reject(|w| w.effects.may_free = Knowledge::Unknown);
+        reject(|w| {
+            w.resources
+                .iter_mut()
+                .find(|r| matches!(r.name, ResourceName::Input { .. }))
+                .unwrap()
+                .liveness = crate::LivenessState::Live
+        });
+        reject(|w| {
+            let q = w
+                .values
+                .iter_mut()
+                .find_map(|v| match &mut v.value {
+                    SummaryValue::Permission(q) => Some(q),
+                    _ => None,
+                })
+                .unwrap();
+            q.range = SummaryRange::Exact(crate::ByteRange::new(0, 8).unwrap());
+        });
+    }
     #[test]
     fn absent_or_unbound_effects_are_not_empty() {
         let empty = SummaryEffects {

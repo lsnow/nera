@@ -4,6 +4,11 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Added a bump arena that grows once from four to eight slots. Tests cover
+  disjoint reservations, exhaustion, retry, expired views, and native cleanup.
+- Extended independent verification to calls that consume one sealed owner
+  and return a fresh owner of another opaque type, including direct forwarding.
+
 - Fixed resource summary reuse across distinct generic instances whose
   arguments disappear from runtime instructions. Summary profile v178 binds
   normalized type and constant arguments to their generated functions.

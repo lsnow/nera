@@ -164,6 +164,28 @@ The loop-based constructor releases its temporary buffer before the owner.
 The direct initializer allocates only the owner. Both produce the same result,
 but the resource ledger distinguishes their cleanup behavior.
 
+## Growing a bump arena
+
+The [client](../spec/cases/modules/bump/app.nera) writes two values into a
+four-slot [arena](../spec/cases/modules/bump/bump.nera), gives up the old
+owner to grow to eight slots, then reserves the remaining six slots. Run from
+the repository root:
+
+```sh
+d=spec/cases/modules/bump
+cargo run --bin nera -- verify --module bump=$d/bump.nera --module app=$d/app.nera --entry app::main
+cargo run --bin nera -- run --module bump=$d/bump.nera --module app=$d/app.nera --entry app::main
+cargo test --test bump
+# Native ledger: x86-64 Linux with cc
+cargo test --test native_acceptance bump_migration_and_cancellation_preserve_native_cleanup -- --exact
+```
+
+Expect `Checked` and a return value of 49. Try `app::retry` to see a request
+for six slots fail with five remaining, followed by a successful request for
+five. `app::cancel` fills the original region and releases it without growing.
+Both also return 49, but the ledger observes two releases for growth and only
+one for cancellation.
+
 ## Node relinking across modules
 
 This additional conformance case illustrates why execution and verification

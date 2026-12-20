@@ -60,7 +60,7 @@ pub(super) fn verify(
         let X::Call { callee, arguments } = &expr.kind else {
             return Err(reject("expected direct call"));
         };
-        let (key, action) = imports
+        let (key, protocol, action) = imports
             .actions
             .get(callee)
             .ok_or_else(|| Error::Import(callee.clone()))?;
@@ -69,7 +69,7 @@ pub(super) fn verify(
                 .iter()
                 .map(name)
                 .eq(f.parameters.iter().map(|p| Some(p.name.as_str())))
-            || !matches_contract(f, *action, imports)
+            || !matches_contract(f, *protocol, *action, imports)
         {
             d.reason = ModuleReason::DelegateMismatch;
             d.primary = Some(expr.span);
@@ -145,8 +145,9 @@ pub(super) fn verify(
     })
 }
 
-fn matches_contract(f: &AstFunction, action: Action, imports: &Imports) -> bool {
-    let ty = T::Named(imports.ty.clone());
+fn matches_contract(f: &AstFunction, protocol: usize, action: Action, imports: &Imports) -> bool {
+    let source = &imports.protocols[protocol];
+    let ty = T::Named(source.ty.clone());
     let owner = T::OwnPointer {
         pointee: Box::new(ty.clone()),
     };
@@ -157,6 +158,12 @@ fn matches_contract(f: &AstFunction, action: Action, imports: &Imports) -> bool 
     let (params, result) = match action {
         Action::Create => (vec![], owner),
         Action::Consume => (vec![owner], T::Unit),
+        Action::Replace(dest) => (
+            vec![owner],
+            T::OwnPointer {
+                pointee: Box::new(T::Named(imports.protocols[dest].ty.clone())),
+            },
+        ),
         Action::Restore => (vec![borrow(ty)], T::Unit),
         Action::View(_) => (
             vec![borrow(ty), T::Usize],
@@ -176,8 +183,14 @@ fn matches_contract(f: &AstFunction, action: Action, imports: &Imports) -> bool 
         if clause.effect.is_some() || clause.helper.is_some() {
             return false;
         }
-        if let Some(actual) = predicate_argument(clause, &imports.predicate) {
-            let expected = if action == Action::Create {
+        let predicate = match action {
+            Action::Replace(dest) if clause.ensures => &imports.protocols[dest].predicate,
+            _ => &source.predicate,
+        };
+        if let Some(actual) = predicate_argument(clause, predicate) {
+            let expected = if action == Action::Create
+                || (matches!(action, Action::Replace(_)) && clause.ensures)
+            {
                 "result"
             } else {
                 &f.parameters[0].name

@@ -21,20 +21,25 @@ pub(super) fn application(
         }
         let mut required = BTreeSet::new();
         for p in &f.parameters {
-            if sealed(&p.ty, imports) {
-                required.insert((false, p.name.clone()));
-                required.insert((true, p.name.clone()));
+            if let Some(index) = sealed(&p.ty, imports) {
+                required.insert((index, false, p.name.clone()));
+                required.insert((index, true, p.name.clone()));
             } else if !matches!(p.ty, T::U64 | T::Usize | T::Bool) {
                 return Err(reject("unsupported caller parameter"));
             }
         }
         let mut retained = vec![];
         for c in std::mem::take(&mut f.clauses) {
-            if let Some(n) = predicate_argument(&c, &imports.predicate) {
-                if !required.remove(&(c.ensures, n.into())) {
+            if let Some((index, n)) = imports
+                .protocols
+                .iter()
+                .enumerate()
+                .find_map(|(i, p)| predicate_argument(&c, &p.predicate).map(|n| (i, n)))
+            {
+                if !required.remove(&(index, c.ensures, n.into())) {
                     d.reason = ModuleReason::PredicateResponsibility;
                     d.primary = Some(c.span);
-                    d.target(&imports.predicate_key);
+                    d.target(&imports.protocols[index].predicate_key);
                     return Err(reject("unmatched sealed predicate"));
                 }
             } else {
@@ -44,10 +49,10 @@ pub(super) fn application(
                 retained.push(c);
             }
         }
-        if !required.is_empty() {
+        if let Some((index, _, _)) = required.first() {
             d.reason = ModuleReason::PredicateResponsibility;
             d.primary = Some(f.span);
-            d.target(&imports.predicate_key);
+            d.target(&imports.protocols[*index].predicate_key);
             return Err(reject("missing sealed precondition or restoration"));
         }
         f.clauses = retained;
@@ -90,8 +95,8 @@ pub(super) fn application(
                 if !context.names.insert(p.name.clone()) {
                     return Err(reject("duplicate parameter"));
                 }
-                if sealed(&p.ty, imports) {
-                    context.tokens.insert(p.name.clone(), false);
+                if let Some(index) = sealed(&p.ty, imports) {
+                    context.tokens.insert(p.name.clone(), index);
                 }
             }
             context.block(&mut f.body)?;
@@ -110,17 +115,18 @@ pub(super) fn application(
         }
     }
     ast.imports.clear();
-    ast.structs.push(AstStruct {
-        opaque: false,
-        name: imports.ty.clone(),
-        generics: vec![],
-        fields: vec![AstStructField {
-            name: VIEW.into(),
-            ty: storage(imports),
+    ast.structs
+        .extend(imports.protocols.iter().map(|protocol| AstStruct {
+            opaque: false,
+            name: protocol.ty.clone(),
+            generics: vec![],
+            fields: vec![AstStructField {
+                name: VIEW.into(),
+                ty: storage(imports),
+                span: ast.span,
+            }],
             span: ast.span,
-        }],
-        span: ast.span,
-    });
+        }));
     Ok(())
 }
 fn storage(i: &Imports) -> T {
@@ -129,8 +135,18 @@ fn storage(i: &Imports) -> T {
         length: i.capacity,
     }
 }
-fn sealed(t: &T, i: &Imports) -> bool {
-    matches!(t,T::Reference{pointee,mutable:true} if **pointee==T::Named(i.ty.clone()))
+fn sealed(t: &T, i: &Imports) -> Option<usize> {
+    let T::Reference {
+        pointee,
+        mutable: true,
+    } = t
+    else {
+        return None;
+    };
+    let T::Named(ty) = &**pointee else {
+        return None;
+    };
+    i.protocols.iter().position(|p| p.ty == *ty)
 }
 fn ready(block: &AstBlock, locals: &Params, done: &Params) -> bool {
     block.statements.iter().all(|s|match &s.kind {
@@ -147,9 +163,9 @@ struct Context<'a> {
     extras: &'a Params,
     calls: &'a mut Vec<ImportedCall>,
     parameters: Vec<AstParameter>,
-    // Only the imported constructor introduces owned tokens. Other sealed
-    // inputs carry exactly the pre/post responsibility checked above.
-    tokens: BTreeMap<String, bool>,
+    // Tokens retain their protocol even after consumption: plain expressions
+    // must never regain access to private storage through a spent name.
+    tokens: BTreeMap<String, usize>,
     owned: BTreeSet<String>,
     // A length is a scalar in VIR, but observing it through an old view
     // after reusing the sealed source is not an authorized source operation.
@@ -212,13 +228,18 @@ impl Context<'_> {
             }
         }
     }
-    fn reborrow(&mut self, arg: &AstExpression, site: (ByteSpan, Option<usize>)) -> Result<String> {
+    fn reborrow(
+        &mut self,
+        arg: &AstExpression,
+        protocol: usize,
+        site: (ByteSpan, Option<usize>),
+    ) -> Result<String> {
         if let X::Borrow {
             place,
             mutable: true,
         } = &arg.kind
             && matches!(place.projections.as_slice(), [P::Dereference { .. }])
-            && self.tokens.contains_key(&place.base)
+            && self.tokens.get(&place.base) == Some(&protocol)
         {
             self.reuse(&place.base, site);
             return Ok(place.base.clone());
@@ -300,13 +321,20 @@ impl Context<'_> {
                     if let X::Call { callee, arguments } = &mut value.kind
                         && callee != "len"
                     {
-                        if let Some((key, op)) = self.imports.actions.get(callee) {
+                        if let Some((key, protocol, op)) = self.imports.actions.get(callee) {
                             self.calls.push(ImportedCall {
                                 target: key.clone(),
                                 span: value.span,
                             });
                             let start = b.statements.len();
-                            self.action(*op, arguments, binding.clone(), span, &mut b.statements)?;
+                            self.action(
+                                *protocol,
+                                *op,
+                                arguments,
+                                binding.clone(),
+                                span,
+                                &mut b.statements,
+                            )?;
                             // A comparison can carry a scalar across a CFG edge
                             // without carrying the temporary loan. Keep the
                             // actual borrow and its use in one lexical scope.
@@ -376,8 +404,8 @@ impl Context<'_> {
                             return Err(reject("local arity"));
                         }
                         for (p, a) in params.iter().zip(arguments.iter()) {
-                            if sealed(p, self.imports) {
-                                self.reborrow(a, (value.span, None))?;
+                            if let Some(index) = sealed(p, self.imports) {
+                                self.reborrow(a, index, (value.span, None))?;
                             } else {
                                 self.plain(a)?;
                             }
@@ -442,6 +470,7 @@ impl Context<'_> {
     }
     fn action(
         &mut self,
+        protocol: usize,
         op: Action,
         args: &[AstExpression],
         binding: Option<String>,
@@ -487,15 +516,24 @@ impl Context<'_> {
         };
         let idx = self.calls.len() - 1;
         let site = (self.calls[idx].span, Some(idx));
+        // Replace models two distinct responsibilities, not a cast of the
+        // old token. Never copy values or private layout into the new model.
+        if let Action::Replace(dest) = op {
+            if binding.is_none() {
+                return Err(reject("missing replacement owner"));
+            }
+            self.action(protocol, Action::Consume, args, None, span, out)?;
+            return self.action(dest, Action::Create, &[], binding, span, out);
+        }
         match (op, args, binding) {
             (Action::Create, [], Some(n)) => {
-                self.tokens.insert(n.clone(), true);
+                self.tokens.insert(n.clone(), protocol);
                 self.owned.insert(n.clone());
                 self.created.insert(n.clone(), idx);
                 out.push(init(
                     n.clone(),
                     expr(X::Allocate {
-                        element_type: T::Named(self.imports.ty.clone()),
+                        element_type: T::Named(self.imports.protocols[protocol].ty.clone()),
                         count: 1,
                     }),
                     false,
@@ -503,7 +541,9 @@ impl Context<'_> {
                 out.push(assign(place(n), empty()));
             }
             (Action::Consume, [arg], None)
-                if name(arg).is_some_and(|n| self.tokens.get(n) == Some(&true)) =>
+                if name(arg).is_some_and(|n| {
+                    self.tokens.get(n) == Some(&protocol) && self.created.contains_key(n)
+                }) =>
             {
                 let owner = name(arg).unwrap();
                 self.reuse(owner, site);
@@ -513,7 +553,7 @@ impl Context<'_> {
                 }))
             }
             (Action::Restore, [arg], None) => {
-                self.reborrow(arg, site)?;
+                self.reborrow(arg, protocol, site)?;
                 let receiver = "$receiver".to_owned();
                 out.push(statement(S::Block {
                     block: AstBlock {
@@ -526,7 +566,7 @@ impl Context<'_> {
                 }));
             }
             (Action::View(limit), [arg, count], Some(n)) => {
-                let base = self.reborrow(arg, site)?;
+                let base = self.reborrow(arg, protocol, site)?;
                 self.views.insert(n.clone(), (base.clone(), idx));
                 if !matches!(
                     count.kind,

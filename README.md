@@ -112,6 +112,12 @@ arena implementation into either caller session. The same caller proofs work
 with two separately verified implementations. Linking still needs every actual
 source file and rechecks the closed program. Try the [proof reuse walkthrough](examples/README.md#independent-arena-verification).
 
+The [growing bump arena](examples/README.md#growing-a-bump-arena) moves from
+four to eight `u64` slots. Growth consumes the original owner, so old views
+cannot be used to access the new storage. The verifier checks alignment,
+disjoint reservations, and cursor preservation. It does not prove that every
+copied element equals its original value.
+
 ### Inductive resources
 
 The preview supports a bounded inductive predicate profile: an empty base case
