@@ -157,6 +157,11 @@ The [cyclic graph examples](examples/README.md#cyclic-graphs) separate raw
 edges from ownership. The verifier checks any number of laps around a fixed
 three-node graph, then checks both incoming edge updates before deletion.
 
+The [dynamic region examples](examples/README.md#dynamic-regions) borrow
+multiple parts of the same allocation for writing. They cover adjacent or
+separated slices, blocks, matrix rows and columns, three-way scatter/gather,
+and swapping two live object-pool slots.
+
 ### What node relinking verifies
 
 The [local example](spec/cases/verify/node-relink.nera) inserts a third node,

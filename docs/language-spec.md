@@ -837,6 +837,19 @@ after destruction and address reuse. The provider can be verified separately,
 but this by-value protocol still requires the complete module sources for
 client verification.
 
+`pool::swap` checks both tickets against the same pool before taking two
+mutable element borrows. The verifier separately checks initialization,
+bounds and distinct slots. The operation preserves the free-list head,
+links, generation counters and initialized length.
+
+The [dynamic region examples](../spec/cases/modules/regions/regions.nera)
+use index relations and the actual layout to prove that simultaneous mutable
+borrows cover disjoint half-open byte ranges. Adjacent windows are allowed.
+Distinct starting indices alone do not prove that wider windows are disjoint.
+For three single-element destinations, the program checks all three pairs
+before writing. The examples use fixed dimensions and runtime indices, not
+arbitrary-length index sets.
+
 The [buddy allocator](../spec/cases/modules/buddy/buddy.nera) uses a similar
 by-value `Block` protocol. A mutable view requires a borrow of the live heap.
 For a checked `ArraySlice` return, different outcomes of one call may select
@@ -956,8 +969,8 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v181; HIR is
-V64, VIR is V70, and the erased runtime dump remains v27.
+execution alone is not a resource proof. Summary schema/profile is v182 and the relation
+kernel is v173. HIR is V64, VIR is V70, and the erased runtime dump remains v27.
 
 A resource transition publishes its new state only after all required checks
 succeed. A failed transition does not undo earlier program writes, refund proof

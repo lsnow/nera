@@ -222,6 +222,27 @@ The transfer example moves a live node to another list and back. The step
 example borrows a successor and restores its back link before returning the
 segment. Neither example implements arbitrary-length traversal and cleanup.
 
+## Dynamic regions
+
+The [page operations](../spec/cases/modules/regions/regions.nera) borrow
+non-overlapping windows, four-word blocks and parts of a 4 × 6 matrix.
+`scatter` accepts the three indices in any order and returns before writing
+if any two coincide. The [client](../spec/cases/modules/regions/app.nera)
+checks the tag and individual destinations as well as the sum.
+
+```sh
+d=spec/cases/modules
+cargo run --bin nera -- verify --module regions=$d/regions/regions.nera --module app=$d/regions/app.nera --entry app::main
+cargo run --bin nera -- run --module regions=$d/regions/regions.nera --module app=$d/regions/app.nera --entry app::main
+cargo run --bin nera -- verify --module pool=$d/pool/pool.nera --module slots=$d/regions/slots.nera --entry slots::main
+```
+
+The [slot client](../spec/cases/modules/regions/slots.nera) swaps two live
+payloads and rejects duplicate tickets. Select `slots::reuse` or
+`slots::foreign` to exercise stale tickets or tickets from a different pool.
+All four entries return 42. They verify locally but their summaries are not
+closed for use by further callers.
+
 ## Cyclic graphs
 
 The [raw graph](../spec/cases/modules/graph/graph.nera) follows A → C → B → A

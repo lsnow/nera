@@ -185,6 +185,79 @@ writes ();
     return 0;
 }
 
+// Membership is separate from byte-range separation. Read both tickets
+// against the same pool before borrowing either payload for writing.
+fn live(p:&mut Pool,t:Ticket)->bool
+requires Ready(p);
+ensures Ready(p);
+writes ();
+{
+    unfold Ready(p);
+    let id=&raw mut p.anchor;
+    let i=t.slot;
+    let same=t.origin==id;
+    let g=t.generation;
+    if same {
+        if i==0usize {
+            if p.next0==3usize {
+                let current=p.gen0;
+                if g==current {
+                    assert same; assert i==0usize;
+                    assert p.next0==3usize; assert g==current;
+                    fold Ready(p); return true;
+                }
+            }
+        }
+        if i==1usize {
+            if p.next1==3usize {
+                let current=p.gen1;
+                if g==current {
+                    assert same; assert i==1usize;
+                    assert p.next1==3usize; assert g==current;
+                    fold Ready(p); return true;
+                }
+            }
+        }
+    }
+    fold Ready(p); return false;
+}
+
+pub fn swap(p:&mut Pool,a:Ticket,b:Ticket)->bool
+requires Ready(p);
+ensures Ready(p);
+ensures p.head==old(p.head);
+ensures p.next0==old(p.next0);
+ensures p.next1==old(p.next1);
+ensures p.gen0==old(p.gen0);
+ensures p.gen1==old(p.gen1);
+ensures p.initialized_count==old(p.initialized_count);
+{
+    let first=live(&mut *p,a);
+    let second=live(&mut *p,b);
+    unfold Ready(p);
+    let i=a.slot;
+    let j=b.slot;
+    if first {
+        if second {
+            if p.initialized_count==2usize {
+                if i<2usize {
+                    if j<2usize {
+                        if i!=j {
+                            let left=&mut p.slots[i];
+                            let right=&mut p.slots[j];
+                            let tmp=*left;
+                            *left=*right;
+                            *right=tmp;
+                            fold Ready(p); return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fold Ready(p); return false;
+}
+
 pub fn destroy(p:Own<Pool>)
 requires Ready(p);
 {

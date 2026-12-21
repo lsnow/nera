@@ -1,0 +1,26 @@
+module app;
+use regions::Page;
+use regions::windows;
+use regions::blocks;
+use regions::rows;
+use regions::columns;
+use regions::scatter;
+
+fn main()->u64 {
+    let mut p=Page {tag:7,data:[0;24]};
+    let w=windows(&mut p,1usize,5usize,5usize,10usize);
+    let b=blocks(&mut p,4usize,3usize);
+    let r=rows(&mut p,2usize,1usize,0usize,4usize);
+    let c=columns(&mut p,3usize,0usize,5usize);
+    let s=scatter(&mut p,23usize,0usize,7usize,10,12,20);
+    if w!=42 {return 0;}
+    if b!=42 {return 0;}
+    if r!=42 {return 0;}
+    if c!=42 {return 0;}
+    if s!=42 {return 0;}
+    if p.tag!=7 {return 0;}
+    if p.data[23]!=10 {return 0;}
+    if p.data[0]!=12 {return 0;}
+    if p.data[7]==20 {return s;}
+    return 0;
+}

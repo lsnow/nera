@@ -232,6 +232,28 @@ pub(super) fn project(
             push(premise)?;
         }
     }
+    // A direct disequality needs no choices for other pairs. Project to a
+    // weaker set of premises rather than enumerating all permutations. Keep
+    // the actual guard, intervals and all non-strict bounds for replay.
+    if goal.comparison == RelationComparison::NotEqual {
+        let direct = |p: &DifferencePremise| {
+            matches!(*p,
+            DifferencePremise::Compare { comparison: RelationComparison::NotEqual, left, right }
+            if (left == goal.left && right == goal.right) || (left == goal.right && right == goal.left))
+        };
+        if premises.iter().any(direct) && state.relations().can_separate_pairs(&premises, limits) {
+            premises.retain(|p| {
+                direct(p)
+                    || !matches!(
+                        p,
+                        DifferencePremise::Compare {
+                            comparison: RelationComparison::NotEqual,
+                            ..
+                        }
+                    )
+            });
+        }
+    }
     Ok(premises)
 }
 

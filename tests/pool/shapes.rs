@@ -77,20 +77,11 @@ impl Shape {
 
 // No change to a callee body, its guards, parameter/result ABI or the
 // application. Only source offsets shift when contract lines are added.
+#[path = "../support/runtime_shape.rs"]
+mod runtime_shape;
 fn erased(lib: &str) -> RuntimeVirProgram {
     let analysis = full(lib, COLD, "app::cold").analyze("app").unwrap();
-    let mut r = analysis.frontend().vir().unwrap().as_unit().runtime.clone();
-    for f in &mut r.functions {
-        f.source_span = ByteSpan::empty();
-        for b in &mut f.blocks {
-            b.source_span = ByteSpan::empty();
-            b.terminator.source_span = ByteSpan::empty();
-            for i in &mut b.instructions {
-                i.source_span = ByteSpan::empty();
-            }
-        }
-    }
-    r
+    runtime_shape::normalize(analysis.frontend().vir().unwrap().as_unit().runtime.clone())
 }
 const COLD: &str = "module app;use pool::Pool;use pool::Ready;use pool::create;use pool::destroy;fn cold()->u64 {let p=create();destroy(p);return 42;}";
 
@@ -120,7 +111,7 @@ fn every_free_list_permutation_is_closed_under_pop_push_failure_and_saturation()
             let proof = provider(&refined)
                 .verify_provider("pool")
                 .unwrap_or_else(|e| panic!("{shape:?}, saturated={saturated}: {e:?}"));
-            assert_eq!(proof.verified_function_count(), 5);
+            assert_eq!(proof.verified_function_count(), 7);
             steps += 1;
         }
     }

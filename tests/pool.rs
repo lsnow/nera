@@ -35,8 +35,8 @@ fn provider_distinguishes_result_storage_from_pool_and_ticket_inputs() {
     let compiler = provider(LIB);
     let (proof, measured) = measure(|| compiler.verify_provider("pool").unwrap());
     eprintln!("provider {:?} {measured:?}", proof.verification_cost());
-    assert_eq!(proof.verified_function_count(), 5);
-    assert_eq!(proof.root().effects().len(), 5);
+    assert_eq!(proof.verified_function_count(), 7);
+    assert_eq!(proof.root().effects().len(), 6);
     for (key, e) in proof.root().effects() {
         let InterfaceDeclarationIdentity::Named { name, .. } = key else {
             panic!()
@@ -50,6 +50,11 @@ fn provider_distinguishes_result_storage_from_pool_and_ticket_inputs() {
             ),
             "put" => (vec![Parameter(0), Parameter(1)], vec![Parameter(0)], vec![]),
             "get" => (vec![Parameter(0), Parameter(1)], vec![], vec![]),
+            "swap" => (
+                vec![Parameter(0), Parameter(1), Parameter(2)],
+                vec![Parameter(0)],
+                vec![],
+            ),
             "destroy" => (vec![], vec![], vec![Parameter(0)]),
             _ => panic!(),
         };
@@ -74,7 +79,7 @@ fn clients_use_only_closed_operations_and_no_representation_annotations() {
         let report = v.verification().unwrap();
         assert!(report.trust_report().entries().is_empty());
         let unit = v.validated_unit().unwrap();
-        assert_eq!(report.functions().len(), 9);
+        assert_eq!(report.functions().len(), 11);
         for f in &unit.as_unit().runtime.functions {
             let body = &report.functions()[&f.id];
             let summary = body.summary();

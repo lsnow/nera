@@ -72,33 +72,10 @@ pub(super) fn specialize(lib: &str, mode: usize, class: usize, saturated: bool) 
     }
     (refined, grant)
 }
+#[path = "../support/runtime_shape.rs"]
+mod runtime_shape;
 fn erased(v: &VerificationPreview) -> RuntimeVirProgram {
-    let mut r = v.validated_unit().unwrap().as_unit().runtime.clone();
-    for f in &mut r.functions {
-        f.source_span = ByteSpan::empty();
-        for b in &mut f.blocks {
-            b.source_span = ByteSpan::empty();
-            b.terminator.source_span = ByteSpan::empty();
-            for (index, i) in b.instructions.iter_mut().enumerate() {
-                i.source_span = ByteSpan::empty();
-                // Added clauses renumber proof origins. Normalize only the
-                // source-map index at this same instruction, never loan IDs.
-                let origin = VirOriginId::new(index as u32);
-                match &mut i.instruction {
-                    VirInstruction::LoanBegin { effect, .. }
-                    | VirInstruction::LoanBeginChecked { effect, .. }
-                    | VirInstruction::LoanAliasShared { effect, .. }
-                    | VirInstruction::LoanReborrow { effect, .. }
-                    | VirInstruction::LoanEnd { effect } => effect.origin = origin,
-                    VirInstruction::LoanAliasAuthority { effect, .. }
-                    | VirInstruction::LoanReborrowAuthority { effect, .. }
-                    | VirInstruction::LoanEndAuthority { effect } => effect.origin = origin,
-                    _ => {}
-                }
-            }
-        }
-    }
-    r
+    runtime_shape::normalize(v.validated_unit().unwrap().as_unit().runtime.clone())
 }
 fn word(r: &ResourcePostState, start: u64) -> U64Interval {
     r.scalar_contents

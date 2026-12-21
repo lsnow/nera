@@ -4,6 +4,12 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Added dynamic window, block, matrix and scatter/gather examples, plus
+  `pool::swap` for exchanging two distinct live payloads.
+- Summary profile v182 and relation kernel v173 preserve pairwise index
+  facts across repeated SSA arguments and retain exact refinements of
+  unchanged memory observations in postconditions.
+
 - Added a raw cyclic graph with verified traversal, edge replacement and
   cleanup, plus a separate example of stale handles after pool slot reuse.
 - Summary profile v181 supports exact singleton packages across loop edges

@@ -559,6 +559,7 @@ impl PureContract {
         }
         let mut budget = VcQueryBudget::new(VcLimits::default());
         budget.relation_limits = limits;
+        let mut exact_history = BTreeMap::new();
         for observation in &self.observations {
             let S::Memory { parameter, old, .. } = observation.snapshot else {
                 unreachable!()
@@ -636,7 +637,25 @@ impl PureContract {
                         }),
                     );
                 }
+                if let (AbstractValue::U64(interval), Some(expr)) = (value, expression)
+                    && let Some(n) = interval.exact_value()
+                {
+                    exact_history.insert(expr, n);
+                }
                 snapshots.insert(observation.snapshot, (*value, expression));
+            }
+        }
+        // Numeric evaluation canonicalizes exact words to constants. Preserve
+        // a branch refinement across independently readable old/current cells
+        // with the very same immutable history before that canonicalization.
+        // Never follow a field address, create a snapshot or change the heap.
+        for (snapshot, (value, expression)) in &mut snapshots {
+            if matches!(snapshot, S::Memory { .. })
+                && let (AbstractValue::U64(interval), Some(expr)) = (value, expression)
+                && let Some(&n) = exact_history.get(expr)
+                && let Some(narrow) = interval.intersection(U64Interval::exact(n))
+            {
+                *interval = narrow;
             }
         }
         self.clauses

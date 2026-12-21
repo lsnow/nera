@@ -62,7 +62,97 @@ pub struct RelationState {
     losses: BTreeSet<RelationPrecisionLoss>,
 }
 
+// Large sets of independent disequalities need not be split to learn
+// interval bounds. Keep every disequality as a separate must fact and close
+// the convex premises only. First exhibit a model of the *whole* input so
+// projection cannot hide inconsistent premises. This one deterministic try
+// is never a proof of a goal or an assumption about the runtime order.
+fn separate_pairs(
+    premises: &[DifferencePremise],
+    limits: DifferenceLimits,
+    bounds: &BTreeMap<Pair, i128>,
+) -> bool {
+    use DifferencePremise as P;
+    if limits.max_branches < 2 || premises.len() > limits.max_steps / 2 {
+        return false;
+    }
+    let count = premises
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                P::Compare {
+                    comparison: RelationComparison::NotEqual,
+                    ..
+                }
+            )
+        })
+        .count();
+    if count <= limits.max_branches.ilog2() as usize {
+        return false;
+    }
+    let mut model = BTreeMap::new();
+    for p in premises {
+        if let P::Interval { value, interval } = p {
+            let alias = representative(bounds, *value);
+            let Some(n) = model
+                .get(&alias)
+                .copied()
+                .or_else(|| interval.lower().checked_add(model.len() as u64))
+            else {
+                return false;
+            };
+            model.insert(*value, n);
+        }
+    }
+    let get = |term| match RelationOperand::from_term(term)? {
+        RelationOperand::Constant(n) => Some(i128::from(n)),
+        RelationOperand::Value(v) => model.get(&v).copied().map(i128::from),
+    };
+    premises.iter().all(|p| match *p {
+        P::Interval { value, interval } => model
+            .get(&value)
+            .is_some_and(|n| (interval.lower()..=interval.upper()).contains(n)),
+        P::Bound { left, right, bound } => get(left)
+            .zip(get(right))
+            .is_some_and(|(l, r)| l - r <= bound),
+        P::EqualOffset {
+            left,
+            right,
+            offset,
+        } => get(left)
+            .zip(get(right))
+            .is_some_and(|(l, r)| l - r == offset),
+        P::Compare {
+            comparison: RelationComparison::NotEqual,
+            left,
+            right,
+        } => get(left).zip(get(right)).is_some_and(|(l, r)| l != r),
+        _ => false,
+    })
+}
+
+// Only two established zero bounds justify sharing a coordinate. The model
+// above is deliberately not used to merge any facts.
+fn representative(bounds: &BTreeMap<Pair, i128>, value: VirValueId) -> VirValueId {
+    bounds
+        .range((Some(value), None)..(Some(value), Some(value)))
+        .find_map(|(&(_, other), &bound)| {
+            let other = other?;
+            (bound == 0 && bounds.get(&(Some(other), Some(value))) == Some(&0)).then_some(other)
+        })
+        .unwrap_or(value)
+}
+
 impl RelationState {
+    pub(super) fn can_separate_pairs(
+        &self,
+        premises: &[DifferencePremise],
+        limits: DifferenceLimits,
+    ) -> bool {
+        separate_pairs(premises, limits, &self.bounds)
+    }
+
     /// Preserve direct consequences of checked affine values before an edge
     /// drops an operand. For example, `end = start + count` still entails
     /// `start <= end` when only start/end cross the edge. No new closure or
@@ -264,8 +354,28 @@ impl RelationState {
                 interval: *interval,
             });
         }
+        let convex: Vec<_>;
+        let separate = self.can_separate_pairs(&premises, limits);
+        let closure = if separate {
+            convex = premises
+                .iter()
+                .filter(|p| {
+                    !matches!(
+                        p,
+                        DifferencePremise::Compare {
+                            comparison: RelationComparison::NotEqual,
+                            ..
+                        }
+                    )
+                })
+                .cloned()
+                .collect();
+            &convex
+        } else {
+            &premises
+        };
         let query = solve_difference(
-            &premises,
+            closure,
             DifferenceGoal {
                 comparison: RelationComparison::Equal,
                 left: RelationTerm::Constant(0),
@@ -319,8 +429,34 @@ impl RelationState {
                 )
                 && (a.value().is_some() || b.value().is_some())
             {
+                let canonical = |operand| match operand {
+                    RelationOperand::Value(v) if separate => {
+                        RelationOperand::Value(representative(&bounds, v))
+                    }
+                    other => other,
+                };
+                let (a, b) = (canonical(a), canonical(b));
                 self.disequalities.insert((a.min(b), a.max(b)));
             }
+        }
+        if separate {
+            // Avoid duplicating the Cartesian product of independent interval
+            // endpoints on every CFG alias. The two unary bounds remain.
+            let unary: BTreeMap<_, _> = bounds
+                .iter()
+                .filter(|((l, r), _)| l.is_none() || r.is_none())
+                .map(|(&k, &v)| (k, v))
+                .collect();
+            bounds.retain(|&(l, r), b| {
+                // U64 variables implicitly have a zero lower bound, so the
+                // solver need not export 0 - r <= 0 as a nontrivial edge.
+                let lower = unary.get(&(None, r)).copied().unwrap_or(0);
+                l.is_none()
+                    || r.is_none()
+                    || !unary
+                        .get(&(l, None))
+                        .is_some_and(|a| a.checked_add(lower).is_some_and(|sum| sum <= *b))
+            });
         }
         self.bounds = bounds;
         self.limit(limits);
@@ -358,6 +494,25 @@ impl RelationState {
             result.forget_all(RelationPrecisionLoss::Budget);
             return result;
         }
+        // A wide edge can pass one SSA word many times. When the dense
+        // projection alone would overflow, keep one image per source plus
+        // bidirectional zero bounds to the other copies. All endpoints read
+        // the same old state, including when a target shadows a source.
+        let mut images = BTreeMap::new();
+        if !self.disequalities.is_empty() && nodes.len() * (nodes.len() - 1) > MAX_FACTS {
+            nodes.retain(|&(target, source)| {
+                let (Some(t), Some(s)) = (target, source) else {
+                    return true;
+                };
+                let first = *images.entry(s).or_insert(t);
+                if first == t {
+                    return true;
+                }
+                result.bounds.insert((Some(t), Some(first)), 0);
+                result.bounds.insert((Some(first), Some(t)), 0);
+                false
+            });
+        }
         for &(target_a, source_a) in &nodes {
             for &(target_b, source_b) in &nodes {
                 if target_a == target_b {
@@ -375,6 +530,12 @@ impl RelationState {
         }
         let project_operand = |operand| match operand {
             RelationOperand::Constant(_) => vec![operand],
+            RelationOperand::Value(source) if !images.is_empty() => images
+                .get(&source)
+                .copied()
+                .map(RelationOperand::Value)
+                .into_iter()
+                .collect(),
             RelationOperand::Value(source) => sources
                 .iter()
                 .filter_map(|(&target, &old)| {
@@ -645,6 +806,68 @@ mod tests {
             assert!(!relations.precision_losses().is_empty());
             assert_eq!(relations.bounds().count(), 0);
         }
+    }
+
+    #[test]
+    fn independent_pairs_do_not_impose_the_model_order_or_hide_contradictions() {
+        let limits = DifferenceLimits::default();
+        let neq = |(a, b)| DifferencePremise::Compare {
+            comparison: RelationComparison::NotEqual,
+            left: word(id(a)),
+            right: word(id(b)),
+        };
+        let pairs = [(0, 1), (0, 2), (1, 2)].map(neq);
+        let mut premises = pairs.to_vec();
+        let mut values = BTreeMap::new();
+        for n in 0..3 {
+            let interval = crate::U64Interval::new(0, 2).unwrap();
+            values.insert(id(n), AbstractValue::U64(interval));
+            premises.push(DifferencePremise::Interval {
+                value: id(n),
+                interval,
+            });
+        }
+        let mut facts = RelationState::new();
+        assert!(facts.can_separate_pairs(&premises, limits));
+        assert!(!facts.can_separate_pairs(
+            &premises,
+            DifferenceLimits {
+                max_steps: 1,
+                ..limits
+            }
+        ));
+        facts.learn(&pairs, &values, limits);
+        assert!(facts.precision_losses().is_empty());
+        assert_eq!(facts.disequalities().len(), 3);
+        for assignment in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let value = |id: Option<VirValueId>| id.map_or(0, |v| assignment[v.get() as usize]);
+            assert!(
+                facts
+                    .bounds()
+                    .all(|b| value(b.left) - value(b.right) <= b.bound)
+            );
+        }
+        premises.push(DifferencePremise::Bound {
+            left: word(id(1)),
+            right: word(id(0)),
+            bound: 0,
+        });
+        assert!(!facts.can_separate_pairs(&premises, limits));
+        premises.push(DifferencePremise::Bound {
+            left: word(id(0)),
+            right: word(id(1)),
+            bound: 0,
+        });
+        facts.learn(&premises, &values, limits);
+        assert!(!facts.precision_losses().is_empty());
+        assert!(facts.disequalities().is_empty());
     }
 
     #[test]

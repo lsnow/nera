@@ -1,0 +1,96 @@
+module regions;
+
+// The first element is eight bytes past the allocation base.
+pub struct Page { tag:u64, data:[u64;24], }
+
+// Nonempty independent windows. Adjacency is legal, as is a gap.
+pub fn windows(p:&mut Page,a:usize,b:usize,c:usize,d:usize)->u64
+requires a<b;
+requires b<=c;
+requires c<d;
+requires d<=24usize;
+ensures p.tag==old(p.tag);
+{
+    let left=&mut p.data[a..b];
+    let right=&mut p.data[c..d];
+    left[0]=12;
+    right[0]=30;
+    return left[0]+right[0];
+}
+
+// Six blocks of four words. The higher block is borrowed first.
+pub fn blocks(p:&mut Page,high:usize,low:usize)->u64
+requires low<high;
+requires high<6usize;
+ensures p.tag==old(p.tag);
+{
+    let h=high+high;
+    let l=low+low;
+    let a=h+h;
+    let b=l+l;
+    let upper=&mut p.data[a..a+4usize];
+    let lower=&mut p.data[b..b+4usize];
+    upper[0]=30;
+    lower[3]=12;
+    return lower[3]+upper[0];
+}
+
+// Row-major 4 x 6. Each window spans two adjacent columns. Its start
+// column can vary independently of the other window's start column.
+pub fn rows(p:&mut Page,r:usize,s:usize,u:usize,v:usize)->u64
+requires s<r;
+requires r<4usize;
+requires u<5usize;
+requires v<5usize;
+ensures p.tag==old(p.tag);
+{
+    let x=r+r+r;
+    let y=s+s+s;
+    let a=x+x+u;
+    let b=y+y+v;
+    let lower=&mut p.data[a..a+2usize];
+    let upper=&mut p.data[b..b+2usize];
+    lower[0]=12;
+    upper[1]=30;
+    return lower[0]+upper[1];
+}
+
+// Same row: the shared row offset cancels, not the column indices.
+pub fn columns(p:&mut Page,r:usize,u:usize,v:usize)->u64
+requires r<4usize;
+requires u<v;
+requires v<6usize;
+ensures p.tag==old(p.tag);
+{
+    let half=r+r+r;
+    let base=half+half;
+    let left=&mut p.data[base+u];
+    let right=&mut p.data[base+v];
+    *left=12;
+    *right=30;
+    return *left+*right;
+}
+
+// Scatter in the caller's order and gather in reverse. Reject duplicates
+// before any write; no sorting or restriction on the permutation.
+pub fn scatter(p:&mut Page,i:usize,j:usize,k:usize,x:u64,y:u64,z:u64)->u64
+requires i<24usize;
+requires j<24usize;
+requires k<24usize;
+ensures p.tag==old(p.tag);
+{
+    if i!=j {
+        if i!=k {
+            if j!=k {
+                let first=&mut p.data[i];
+                let second=&mut p.data[j];
+                let third=&mut p.data[k];
+                *first=x;
+                *second=y;
+                *third=z;
+                return *third+*second+*first;
+            }
+        }
+    }
+    return 0;
+}

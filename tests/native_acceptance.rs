@@ -232,6 +232,37 @@ fn intrusive_removal_and_live_transfer_preserve_owner_release_order() {
     assert_resource_ledger(intrusive::STEP, 2, Some(12));
 }
 
+#[path = "support/regions.rs"]
+mod regions;
+
+#[test]
+fn dynamic_regions_and_slot_swaps_preserve_native_results_and_cleanup() {
+    let page = regions::page(regions::REGIONS, regions::APP);
+    let analysis = page.analyze("app").unwrap();
+    let unit = analysis.frontend().vir().unwrap();
+    assert_eq!(
+        interpret(unit.resolve().unwrap().runtime())
+            .unwrap()
+            .values(),
+        &[VirRuntimeValue::U64(42)]
+    );
+    assert_interpreter_matches_native("dynamic regions", unit);
+    assert_program_resource_ledger(unit, 0, None);
+    for (entry, count, order) in regions::CASES {
+        let session = regions::slots(regions::POOL, entry);
+        let analysis = session.analyze("slots").unwrap();
+        let unit = analysis.frontend().vir().unwrap();
+        assert_eq!(
+            interpret(unit.resolve().unwrap().runtime())
+                .unwrap()
+                .values(),
+            &[VirRuntimeValue::U64(42)]
+        );
+        assert_interpreter_matches_native(entry, unit);
+        assert_program_resource_ledger(unit, count, Some(order));
+    }
+}
+
 #[path = "support/graph.rs"]
 mod graph;
 
