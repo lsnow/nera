@@ -51,9 +51,15 @@ impl ResourceState {
         {
             return false;
         }
-        if entry.allocations.values().any(|a| {
-            !a.object_state().resource_payloads().is_empty()
-                || !a.object_state().active_variants().is_empty()
+        if entry.allocations.iter().any(|(id, a)| {
+            // An initialized raw field may have a proved-empty owner slot.
+            // Only carry such negative facts under an exact inductive frame:
+            // the entire allocation must match again on every backedge.
+            let slots = a.object_state().resource_payloads();
+            !a.object_state().active_variants().is_empty()
+                || !slots.is_empty()
+                    && (!entry.inductive_references_allocation(*id)
+                        || slots.values().any(|s| !matches!(s, MovePathState::Moved)))
         }) {
             return false;
         }
@@ -77,7 +83,7 @@ impl ResourceState {
             }
         }
         for id in modified {
-            // Closed opaque packages require exact restoration at every backedge,
+            // Closed inductive packages require exact restoration at every backedge,
             // including the original initialization and historical cell facts.
             // This provisional frame is checked by inductive_loop_resources_match.
             if entry.inductive_references_allocation(*id) {

@@ -41,8 +41,8 @@ use std::{fmt, sync::Arc};
 pub(crate) use projection::project;
 pub use validate::SummaryValidationError;
 
-pub const SUMMARY_SCHEMA_VERSION: u32 = 180;
-pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v180";
+pub const SUMMARY_SCHEMA_VERSION: u32 = 181;
+pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v181";
 
 /// One typed implementation snapshot per report. Formatting is lazy and
 /// diagnostic only: neither a Debug string nor its checksum defines identity.

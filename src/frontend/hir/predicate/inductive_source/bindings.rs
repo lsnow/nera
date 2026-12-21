@@ -282,28 +282,37 @@ impl Bindings {
         }
     }
 
-    /// Stable loop candidates never select a constructor or carry an opening.
+    /// A concrete candidate must be a closed step over a hidden base.
+    /// The resource frame still rechecks both and the entire head allocation.
     pub(in crate::frontend::hir) fn loop_input(&self) -> Self {
-        if self.tails.is_empty()
-            && self
-                .entries
-                .values()
-                .all(|e| e.carrier.is_none() && e.phase == Phase::Closed)
-        {
+        if self.stable_candidates() {
             self.clone()
         } else {
             Self::default()
         }
     }
 
-    pub(in crate::frontend::hir) fn retains_after_rebinding(&self, local: HirLocalId) -> bool {
+    fn stable_candidates(&self) -> bool {
         self.tails.is_empty()
-            && self.entries.values().all(|e| {
-                e.carrier.is_none()
-                    && e.phase == Phase::Closed
-                    && e.root != local
-                    && !e.parameters.contains(&local)
+            && self.entries.values().all(|e| match e.carrier {
+                None => e.phase == Phase::Closed,
+                Some(Carrier::Step { tail, .. }) => {
+                    e.phase == Phase::Closed
+                        && self.entries.get(&tail).is_some_and(|b| {
+                            b.phase == Phase::Hidden && b.carrier == Some(Carrier::Base)
+                        })
+                }
+                Some(Carrier::Base) => e.phase == Phase::Hidden,
+                _ => false,
             })
+    }
+
+    pub(in crate::frontend::hir) fn retains_after_rebinding(&self, local: HirLocalId) -> bool {
+        self.stable_candidates()
+            && self
+                .entries
+                .values()
+                .all(|e| e.root != local && !e.parameters.contains(&local))
     }
 
     pub(super) fn opaque(&self, holder: u32) -> bool {
@@ -501,6 +510,31 @@ impl Bindings {
         }
         self.entries.get_mut(&holder)?.parameters[before] = parameters[before];
         Some(())
+    }
+
+    pub(super) fn propose_local_change(
+        &mut self,
+        predicate: HirPredicateId,
+        holder: u32,
+        body: &InductiveDefinition<HirTypeId>,
+        parameters: &[HirLocalId],
+    ) {
+        let Some(entry) = self.entries.get(&holder) else {
+            return;
+        };
+        let Some(Carrier::Step { tail, .. }) = entry.carrier else {
+            return;
+        };
+        if entry.predicate == predicate
+            && entry.phase == Phase::Open
+            && self
+                .entries
+                .get(&tail)
+                .is_some_and(|e| e.phase == Phase::Closed && e.carrier == Some(Carrier::Base))
+            && body.local_address_change(&entry.parameters, parameters)
+        {
+            self.entries.get_mut(&holder).unwrap().parameters = parameters.to_vec();
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

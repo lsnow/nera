@@ -48,6 +48,70 @@ fn parent(
     Ok(found)
 }
 
+/// Rebuild a top-level, concrete one-step package around its *same* empty
+/// child. Unlike refold, this consumes the old instance. It cannot change
+/// a nested edge behind an outer opening or recover a consumed permission.
+pub(super) fn replace_singleton(
+    input: &ResourceState,
+    old: &InductiveInstance,
+    action: &InductiveAction,
+    budget: &mut LogicBudget,
+) -> Result<ResourceState, Error> {
+    let (binding, tail) = step(action)?;
+    let opening = old.opening.as_ref().ok_or_else(invalid)?;
+    let h = cleanup::check_opening(old, opening.id).map_err(Error::Resource)?;
+    let child = input
+        .inductive_predicate_instance(tail)
+        .ok_or_else(invalid)?;
+    if old.stale
+        || old.opaque_origin.is_some()
+        || opening.tail != TailReceipt::Pending
+        || h.binding != Some(binding)
+        || h.borrowing.is_some()
+        || h.storage.is_some()
+        || child.branch() != Some(BranchId::Base)
+        || h.tail != child.id
+        || parent(input, old.id, budget)?.is_some()
+        || parent(input, child.id, budget)? != Some(action.holder)
+    {
+        return Err(invalid());
+    }
+    if input.value(binding.permission) != Some(&AbstractValue::Permission(h.permission))
+        || input.value(binding.pointer) != Some(&AbstractValue::Pointer(h.pointer))
+    {
+        return Err(Error::Resource(PredicateError::MissingAuthority));
+    }
+    super::super::transition::check_holder_frame(
+        &input.predicates,
+        &[action.holder, tail],
+        &[action.holder],
+    )
+    .map_err(Error::Resource)?;
+    let mut candidate = input.transition_candidate();
+    candidate.predicates.inductive.remove(&action.holder);
+    // The ordinary fresh constructor checks every field, head ownership,
+    // initialization, separation and evaluated child argument before sealing.
+    let InductiveActionKind::Fold { witnesses, .. } = &action.kind else {
+        return Err(invalid());
+    };
+    step::transfer_step_with_budget(
+        &candidate,
+        &old.memory,
+        &old.definition,
+        old.definition.module,
+        &StepEffect::Fold {
+            holder: action.holder,
+            parameters: action.parameters.clone(),
+            witnesses: witnesses.clone(),
+            head: binding,
+            tail,
+            tail_instance: child.id,
+        },
+        None,
+        budget,
+    )
+}
+
 /// Replay the frozen relation, not the overwritten fields. Each parent was
 /// authenticated at unfold; the child must still be its exact live receipt.
 fn old_edge(

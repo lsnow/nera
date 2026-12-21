@@ -4,6 +4,11 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Added a raw cyclic graph with verified traversal, edge replacement and
+  cleanup, plus a separate example of stale handles after pool slot reuse.
+- Summary profile v181 supports exact singleton packages across loop edges
+  and checked replacement of one address observation with a fresh instance.
+
 - Added intrusive queue examples for head, middle and tail removal, live node
   transfer between lists, and checking a borrowed successor's back link.
 - Added independent verification for restricted word-only calls with no

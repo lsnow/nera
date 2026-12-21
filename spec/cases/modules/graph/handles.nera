@@ -1,0 +1,39 @@
+module handles;
+use pool::Pool;
+use pool::Ready;
+use pool::Ticket;
+use pool::create;
+use pool::take;
+use pool::get;
+use pool::put;
+use pool::destroy;
+
+// A separate representation: two directed edges on live pool coordinates.
+// Copying an edge copies no permission. A saved target can expire.
+struct Arc { source:Ticket, target:Ticket, }
+fn main()->u64 {
+    let p=create();
+    let a=take(&mut *p,12);
+    let b=take(&mut *p,30);
+    let ab=Arc {source:a,target:b};
+    let ba=Arc {source:b,target:a};
+    let before=get(&mut *p,ab.target)+get(&mut *p,ba.target);
+    let removed=put(&mut *p,ab.source);
+    let replacement=take(&mut *p,18);
+    let stale=get(&mut *p,ba.target);
+    let duplicate=put(&mut *p,ba.target);
+    let updated=Arc {source:ba.source,target:replacement};
+    let after=get(&mut *p,updated.target);
+    destroy(p);
+    if duplicate {return 0;}
+    if removed {
+        if replacement.slot==a.slot {
+            if replacement.generation>a.generation {
+                if stale==0 {
+                    if after==18 {return before;}
+                }
+            }
+        }
+    }
+    return 0;
+}

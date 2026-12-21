@@ -317,16 +317,15 @@ impl Elaborator {
             .map(|term| bindings::child_local(term, body, &parameters, &witnesses))
             .collect::<Vec<_>>();
         let bindings = &mut self.scopes.last_mut().unwrap().inductive_bindings;
-        if operation == Op::Fold
-            && !base
-            && !opaque
-            && !borrowed
-            && explicit.is_empty()
-            && let Some((before, _)) =
+        if operation == Op::Fold && !base && !opaque && !borrowed && explicit.is_empty() {
+            if let Some((before, _)) =
                 crate::predicate_logic::auxiliary::induction::segment_shape(body)
                     .and_then(|shape| shape.predecessor)
-        {
-            let _ = bindings.propose_relink(predicate, holder, &parameters, before);
+            {
+                let _ = bindings.propose_relink(predicate, holder, &parameters, before);
+            } else {
+                bindings.propose_local_change(predicate, holder, body, &parameters);
+            }
         }
         let carrier = bindings
             .select(predicate, &parameters, head, base, &child, operation)

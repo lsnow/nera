@@ -1,0 +1,6 @@
+module app;
+use graph::walk;
+fn main()->u64 {
+    let value=walk(3);
+    return value;
+}

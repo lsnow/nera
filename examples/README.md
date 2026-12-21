@@ -222,6 +222,24 @@ The transfer example moves a live node to another list and back. The step
 example borrows a successor and restores its back link before returning the
 segment. Neither example implements arbitrary-length traversal and cleanup.
 
+## Cyclic graphs
+
+The [raw graph](../spec/cases/modules/graph/graph.nera) follows A → C → B → A
+for a caller-supplied number of laps. It redirects both edges into C before
+freeing C, checks the remaining two-node cycle and releases B and A. The graph
+size and route are fixed. The example client runs three laps and returns 42.
+
+```sh
+d=spec/cases/modules
+cargo run --bin nera -- verify --module graph=$d/graph/graph.nera --module app=$d/graph/app.nera --entry app::main
+cargo run --bin nera -- run --module graph=$d/graph/graph.nera --module app=$d/graph/app.nera --entry app::main
+cargo run --bin nera -- verify --module pool=$d/pool/pool.nera --module handles=$d/graph/handles.nera --entry handles::main
+```
+
+The separate [handle example](../spec/cases/modules/graph/handles.nera) reuses
+a pool slot. A saved edge still names the old generation. Access requires a
+pool borrow and a valid ticket; copying a ticket grants no permission.
+
 ## Splitting and merging buddy blocks
 
 The [allocator](../spec/cases/modules/buddy/buddy.nera) rounds requests of one

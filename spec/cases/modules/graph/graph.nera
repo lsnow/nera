@@ -1,0 +1,93 @@
+module graph;
+
+struct Vertex { value:u64, arc:ptr<Vertex>, jump:ptr<Vertex>, }
+
+// Exactly one vertex: the primary edge reaches the empty base. Neither
+// destination is owned by this package, even if the two addresses coincide.
+predicate Edge(v:ptr<Vertex>,stop:ptr<Vertex>,dest:ptr<Vertex>) {
+    if (v == stop) { }
+    else {
+        exists link:ptr<Vertex>=v.arc;
+        owns(v);
+        initialized(v,0usize..1usize);
+        v.arc == stop;
+        v.jump == dest;
+        Edge(link,stop,v);
+    }
+}
+
+pub fn walk(rounds:u64)->u64
+    ensures result<=42;
+{
+    // The three independent owners form this region's complete membership.
+    let a=alloc<Vertex>(1);
+    let b=alloc<Vertex>(1);
+    let c=alloc<Vertex>(1);
+    let x=&raw mut *a;
+    let y=&raw mut *b;
+    let z=&raw mut *c;
+    let home=x; // distinct holder for the second empty base at x
+    a.value=10; a.arc=y; a.jump=z;
+    b.value=12; b.arc=x; b.jump=z;
+    c.value=20; c.arc=home; c.jump=y;
+    fold Edge(y,y,a); fold Edge(a,y,z);
+    fold Edge(x,x,b); fold Edge(b,x,z);
+    fold Edge(home,home,c); fold Edge(c,home,y);
+
+    // Follow A -> C -> B -> A. Dispatch by the loaded addresses. Each
+    // target needs its own owner, never the authority of the source edge.
+    let mut i=0;
+    let mut sum=0;
+    while i<rounds {
+        invariant i<=rounds;
+        invariant sum<=42;
+        unfold Edge(a,y,z);
+        let first=a.value;
+        let target=a.jump;
+        assert target==z;
+        fold Edge(a,y,z);
+        if target==z {
+            unfold Edge(c,home,y);
+            let next=c.jump;
+            let second=c.value;
+            assert next==y;
+            fold Edge(c,home,y);
+            if next==y {
+                unfold Edge(b,x,z);
+                let back=b.arc;
+                assert back==x;
+                let third=b.value;
+                fold Edge(b,x,z);
+                sum=first+second+third;
+            }
+        }
+        i=i+1;
+    }
+
+    // Redirect both incoming jumps before deleting C. A and B now form
+    // a two-cycle with parallel edges. Check it again after reclamation.
+    unfold Edge(a,y,z);
+    a.jump=y;
+    fold Edge(a,y,y);
+    unfold Edge(b,x,z);
+    b.jump=x;
+    fold Edge(b,x,x);
+    unfold Edge(c,home,y);
+    unfold Edge(home,home,c); finish Edge(home,home,c);
+    free(c); finish Edge(c,home,y);
+    unfold Edge(a,y,y);
+    assert a.arc==y; assert a.jump==y;
+    unfold Edge(b,x,x);
+    assert b.arc==x; assert b.jump==x;
+
+    // Tear down the remaining region without following either cycle.
+    a.arc=null<Vertex>(); a.jump=null<Vertex>();
+    b.arc=null<Vertex>(); b.jump=null<Vertex>();
+    assert a.arc==null<Vertex>(); assert a.jump==null<Vertex>();
+    assert b.arc==null<Vertex>(); assert b.jump==null<Vertex>();
+    unfold Edge(y,y,a); finish Edge(y,y,a);
+    unfold Edge(x,x,b); finish Edge(x,x,b);
+    free(b); finish Edge(b,x,x);
+    free(a); finish Edge(a,y,y);
+    return sum;
+}

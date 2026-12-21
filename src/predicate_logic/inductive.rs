@@ -139,6 +139,71 @@ pub struct ConstructorShape<T> {
 }
 
 impl<T: Copy + Eq> InductiveDefinition<T> {
+    /// Syntactic candidate for rebuilding a singleton with one changed
+    /// address observation. The descent field must point at the unchanged
+    /// endpoint; the other field's parameter is replaced by the root in the
+    /// child. Both equalities and the base are checked independently by the
+    /// resource consumer. No ownership of either target follows from this.
+    pub(crate) fn local_address_change<A: Eq>(&self, old: &[A], new: &[A]) -> bool {
+        use InductiveTerm::{Field, Parameter, Witness};
+        let [Parameter(root)] = self.step.owns.as_slice() else {
+            return false;
+        };
+        let [child] = self.step.children.as_slice() else {
+            return false;
+        };
+        fn equal_to<T>(r: &AddressRelation<T>, parameter: u32) -> Option<&InductiveTerm<T>> {
+            match (&r.left, &r.right) {
+                (Parameter(p), term) if r.equal && *p == parameter => Some(term),
+                (term, Parameter(p)) if r.equal && *p == parameter => Some(term),
+                _ => None,
+            }
+        }
+        let Some(&Parameter(end)) = equal_to(&self.guard, *root) else {
+            return false;
+        };
+        let descent = match child.get(*root as usize) {
+            Some(Witness {
+                branch: BranchId::Step,
+                index,
+            }) => self
+                .step
+                .witnesses
+                .get(*index as usize)
+                .and_then(|w| w.default.as_ref()),
+            other => other,
+        };
+        let Some(Field {
+            root: r,
+            field: link,
+        }) = descent
+        else {
+            return false;
+        };
+        if r != root
+            || old.len() != self.parameters.len()
+            || old.len() != new.len()
+            || !self
+                .step
+                .relations
+                .iter()
+                .any(|rel| equal_to(rel, end) == descent)
+        {
+            return false;
+        }
+        let mut changes = old.iter().zip(new).enumerate().filter(|(_, (a, b))| a != b);
+        let Some((i, _)) = changes.next() else {
+            return false;
+        };
+        changes.next().is_none()
+            && i != *root as usize
+            && i != end as usize
+            && child.get(i) == Some(&Parameter(*root))
+            && self.step.relations.iter().any(|rel| {
+                matches!(equal_to(rel, i as u32), Some(Field {root:r,field}) if r == root && field != link)
+            })
+    }
+
     pub fn validate(
         &self,
         schema: &impl InductiveSchema<T>,

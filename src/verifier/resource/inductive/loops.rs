@@ -1,15 +1,34 @@
-//! Exact opaque responsibilities in existing loop induction frames. No
+//! Exact opaque or singleton responsibilities in loop induction frames. No
 //! constructor abstraction, traversal or resource creation happens here.
 use super::*;
 
 impl ResourceState {
     pub(in crate::verifier) fn stable_inductive_loop_frame(&self) -> bool {
-        self.predicates.sealed_inductive.is_empty()
-            && self.predicates.inductive.values().all(|p| {
-                matches!(&p.construction, instance::Construction::Opaque(h)
-                    if h.binding.is_some() && h.storage.is_none() && h.borrowing.is_none())
-            })
-            && self.check_joined_inductive().is_ok()
+        // Do not transport symbolic witnesses tied to a changing scalar or
+        // an external address snapshot as part of a concrete loop premise.
+        let addresses = |p: &InductiveInstance| {
+            p.arguments
+                .iter()
+                .chain(&p.witnesses)
+                .all(|a| matches!(a, instance::Argument::Address(..)))
+        };
+        self.predicates.inductive.values().all(|p| {
+            let head =
+                match &p.construction {
+                    instance::Construction::Opaque(h) => h,
+                    instance::Construction::Step(h)
+                        if p.opaque_origin.is_none()
+                            && addresses(p)
+                            && self.predicates.sealed_inductive.get(&h.tail).is_some_and(
+                                |base| base.branch() == Some(BranchId::Base) && addresses(base),
+                            ) =>
+                    {
+                        &h.carrier
+                    }
+                    _ => return false,
+                };
+            head.binding.is_some() && head.storage.is_none() && head.borrowing.is_none()
+        }) && self.check_joined_inductive().is_ok()
     }
 
     pub(in crate::verifier::resource) fn inductive_loop_resources_match(
@@ -20,7 +39,7 @@ impl ResourceState {
             && self.stable_inductive_loop_frame()
             && expected.stable_inductive_loop_frame()
             && expected.predicates.inductive.values().all(|p| {
-                let head = p.construction.carrier().expect("closed opaque frame");
+                let head = p.construction.carrier().expect("closed inductive frame");
                 self.allocation(head.allocation) == expected.allocation(head.allocation)
             })
     }
@@ -36,6 +55,7 @@ impl ResourceState {
             return false;
         }
         self.predicates.inductive = entry.predicates.inductive.clone();
+        self.predicates.sealed_inductive = entry.predicates.sealed_inductive.clone();
         true
     }
 }

@@ -153,6 +153,10 @@ cover removal from a three-member queue, moving a live node between lists,
 and borrowing one successor on a segment of unknown length. They do not yet
 verify a traversal loop over an arbitrary list.
 
+The [cyclic graph examples](examples/README.md#cyclic-graphs) separate raw
+edges from ownership. The verifier checks any number of laps around a fixed
+three-node graph, then checks both incoming edge updates before deletion.
+
 ### What node relinking verifies
 
 The [local example](spec/cases/verify/node-relink.nera) inserts a third node,

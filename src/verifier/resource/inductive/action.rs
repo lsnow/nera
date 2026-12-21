@@ -20,7 +20,8 @@ pub enum ActionCarrier {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InductiveActionKind {
-    /// On an open holder this means refold of that same instance.
+    /// An ordinary refold preserves identity. A checked singleton
+    /// replacement retires the old opening and constructs a fresh instance.
     Fold {
         carrier: ActionCarrier,
         witnesses: Vec<Option<VirValue>>,
@@ -113,7 +114,15 @@ fn transfer_action_inputs(
             }
             return super::checked_borrow::open::transfer(input, old, action, budget);
         }
-        if instance::snapshot(input, definition, &action.parameters, budget)? != old.arguments {
+        let supplied = instance::snapshot(input, definition, &action.parameters, budget)?;
+        if supplied != old.arguments {
+            if opened.is_none()
+                && definition
+                    .body
+                    .local_address_change(&old.arguments, &supplied)
+            {
+                return super::relink::replace_singleton(input, old, action, budget);
+            }
             return Err(resource(PredicateError::InvalidBinding));
         }
     } else if !matches!(action.kind, InductiveActionKind::Fold { .. }) {

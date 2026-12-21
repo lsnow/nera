@@ -232,6 +232,37 @@ fn intrusive_removal_and_live_transfer_preserve_owner_release_order() {
     assert_resource_ledger(intrusive::STEP, 2, Some(12));
 }
 
+#[path = "support/graph.rs"]
+mod graph;
+
+#[test]
+fn cyclic_graph_laps_and_pool_coordinates_preserve_real_cleanup() {
+    for (n, answer) in graph::CASES {
+        let compiler = graph::full(graph::GRAPH, &graph::app(n));
+        let analysis = compiler.analyze("app").unwrap();
+        let unit = analysis.frontend().vir().unwrap();
+        assert_eq!(
+            interpret(unit.resolve().unwrap().runtime())
+                .unwrap()
+                .values(),
+            &[VirRuntimeValue::U64(answer)]
+        );
+        assert_interpreter_matches_native("raw cycle", unit);
+        assert_program_resource_ledger(unit, 3, Some(321));
+    }
+    let compiler = graph::handles();
+    let analysis = compiler.analyze("handles").unwrap();
+    let unit = analysis.frontend().vir().unwrap();
+    assert_eq!(
+        interpret(unit.resolve().unwrap().runtime())
+            .unwrap()
+            .values(),
+        &[VirRuntimeValue::U64(42)]
+    );
+    assert_interpreter_matches_native("pool cycle", unit);
+    assert_program_resource_ledger(unit, 1, Some(1));
+}
+
 #[path = "support/buddy.rs"]
 mod buddy;
 

@@ -956,7 +956,7 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v180; HIR is
+execution alone is not a resource proof. Summary schema/profile is v181; HIR is
 V64, VIR is V70, and the erased runtime dump remains v27.
 
 A resource transition publishes its new state only after all required checks
@@ -977,6 +977,18 @@ An ordinary refold still requires the original parameters. The
 [segment example](../spec/cases/verify/node-window.nera) rejoins and splits the
 whole after each edit. Concatenation requires a checked constructor path on
 the left; a sealed, opaque prefix alone does not supply one.
+
+In the [cyclic graph](../spec/cases/modules/graph/graph.nera), each closed
+package owns one node above an empty base. Neither outgoing edge owns its
+target. A loop may carry such concrete packages with concrete address arguments
+and witnesses if every back edge restores the same packages, permissions and
+complete node allocations. This does not admit a changing chain of owners.
+
+A top-level singleton may replace one address observation when its descent
+field still points to the unchanged endpoint and the child takes the root in
+place of that observation. The verifier checks the original opening, exclusive
+owner and exact empty child, then validates a fresh fold against current memory.
+Success retires the old instance. Address equality alone never authorizes access.
 
 An [opened successor](../spec/cases/verify/intrusive-step.nera) can establish
 that its back link equals the predecessor address while the checked loan,

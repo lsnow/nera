@@ -87,6 +87,73 @@ fn detached_head_changes_lists_only_via_an_atomic_fresh_fold() {
 }
 
 #[test]
+fn singleton_replacement_requires_the_same_owner_and_base_and_retires_the_opening() {
+    // Replay just the edit phase with the real graph constructors in one block.
+    let graph = include_str!("../../../../../../spec/cases/modules/graph/graph.nera");
+    let (setup, _) = graph.split_once("    // Follow").unwrap();
+    let (_, edit) = graph
+        .split_once("    unfold Edge(a,y,z);\n    a.jump=y;")
+        .unwrap();
+    let src = format!(
+        "{}    let sum=0;\n    unfold Edge(a,y,z);\n    a.jump=y;{edit}",
+        setup
+            .replace("module graph;", "")
+            .replace("pub fn walk(rounds:u64)", "fn main()")
+    );
+    let out = crate::analyze(&crate::SourceFile::from_text("edit.nera", src));
+    let unit = out.vir().unwrap().as_unit();
+    let pred = &unit.specs.predicates()[0];
+    let actions = unit.specs.predicate_actions();
+    let request = |i: usize| typed_request(unit, &actions[i], pred, 0).unwrap();
+    let mut state = before(unit, actions[7].location);
+    let holder = PredicateHolder(request(7).holder);
+    let other = PredicateHolder(request(3).holder);
+    let head = request(7).head().unwrap();
+    let run = |state: &ResourceState, i: usize| transfer(unit, &actions[i], pred, 0, state);
+    let saved = state.clone();
+    let old = state.inductive_predicate_instance(holder).unwrap().id();
+    assert!(state.inductive_opening(holder).is_some());
+    let Some(AbstractValue::Permission(p)) = state.value(head.permission).copied() else {
+        panic!()
+    };
+    let mut missing = state.clone();
+    *missing.value_mut(head.permission).unwrap() =
+        AbstractValue::Permission(p.with_availability(PermissionAvailability::Consumed));
+    assert!(matches!(
+        run(&missing, 7),
+        Err(ActionFailure::Rejected(PredicateError::MissingAuthority))
+    ));
+    // The former observation no longer describes the edited field.
+    assert!(state.try_replace(|s| run(s, 1)).is_err());
+    assert_eq!(state, saved);
+    state.try_replace(|s| run(s, 7)).unwrap();
+    assert_ne!(
+        state.inductive_predicate_instance(holder).unwrap().id(),
+        old
+    );
+    assert!(state.inductive_opening(holder).is_none());
+    assert!(state.inductive_direct_child(holder).is_none());
+    let reopened = run(&state, 14).unwrap();
+    assert_eq!(
+        reopened.inductive_direct_child(holder).unwrap(),
+        saved.inductive_direct_child(holder).unwrap()
+    );
+    assert_eq!(
+        state.inductive_predicate_instance(other),
+        saved.inductive_predicate_instance(other)
+    );
+    assert_eq!(state.allocations(), saved.allocations());
+    assert_eq!(
+        state.value(head.permission),
+        Some(&AbstractValue::Permission(
+            p.with_availability(PermissionAvailability::Consumed)
+        ))
+    );
+    assert!(run(&state, 7).is_err());
+    assert!(run(&state, 6).is_err());
+}
+
+#[test]
 fn n02_insertion_consumes_and_removal_returns_the_same_owner() {
     let source = crate::SourceFile::from_text(
         "ownership.nera",
