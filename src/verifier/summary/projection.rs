@@ -1235,6 +1235,18 @@ impl Projector<'_> {
         resources.sort_by(|a, b| a.name.cmp(&b.name));
         resources
     }
+    // The alias table also names pointer and permission parameters. Address
+    // tests may select a segment branch locally, but are not word guards.
+    // As with other private guards, keep every complete return world.
+    fn word_guard_term(&self, value: VirValueId) -> Option<ScalarTerm> {
+        let term = self.aliases.get(&value)?;
+        if let ScalarTerm::Input(i) = term
+            && self.function.signature.parameters.get(*i) != Some(&VirType::U64)
+        {
+            return None;
+        }
+        Some(term.clone())
+    }
     fn guard(&mut self, state: &ResourceState) -> Vec<SummaryGuard> {
         let mut guard = Vec::new();
         for fact in state.path_condition().facts().into_iter().flatten() {
@@ -1256,10 +1268,8 @@ impl Projector<'_> {
                     left,
                     right,
                 } => self
-                    .aliases
-                    .get(&left)
-                    .cloned()
-                    .zip(self.aliases.get(&right).cloned())
+                    .word_guard_term(left)
+                    .zip(self.word_guard_term(right))
                     .map(|(left, right)| SummaryGuard::Compare {
                         predicate,
                         left,
@@ -1279,10 +1289,8 @@ impl Projector<'_> {
         // representable bounds so wrappers retain those numeric input guards.
         for bound in state.relations().bounds() {
             let input = |id| {
-                self.aliases
-                    .get(&id)
+                self.word_guard_term(id)
                     .filter(|term| matches!(term, ScalarTerm::Input(_)))
-                    .cloned()
             };
             let mapped = match (bound.left, bound.right) {
                 (Some(id), None) => u64::try_from(bound.bound)
@@ -1351,8 +1359,8 @@ impl Projector<'_> {
                     };
                     return Some(SummaryGuard::Compare {
                         predicate,
-                        left: self.aliases.get(&left)?.clone(),
-                        right: self.aliases.get(&right)?.clone(),
+                        left: self.word_guard_term(left)?,
+                        right: self.word_guard_term(right)?,
                     });
                 }
             }

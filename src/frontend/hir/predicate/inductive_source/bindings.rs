@@ -474,18 +474,26 @@ impl Bindings {
         if !parent(previous, holder) || previous == next || next == holder {
             return None;
         }
-        let (left, child) = if !self.entries.contains_key(&next) && !self.tails.contains_key(&next)
-        {
-            (previous, next) // insert one independent head
-        } else if parent(next, previous) {
-            (next, holder) // detach the old predecessor
-        } else {
-            return None;
-        };
+        // A detached head can be proposed for a new insertion, never
+        // refolded on its own. The consumer authenticates its live receipt.
+        let detached = self.entries.get(&next).is_some_and(|e| {
+            e.phase == Phase::Detached && e.predicate == predicate && e.root == parameters[before]
+        });
+        let (left, child) =
+            if (!self.entries.contains_key(&next) || detached) && !self.tails.contains_key(&next) {
+                (previous, next) // insert one independent head
+            } else if parent(next, previous) {
+                (next, holder) // detach the old predecessor
+            } else {
+                return None;
+            };
         let Some(Carrier::Step { tail, .. }) = &mut self.entries.get_mut(&left)?.carrier else {
             return None;
         };
         *tail = child;
+        if detached {
+            self.entries.remove(&next);
+        }
         if left == next {
             let removed = self.entries.get_mut(&previous)?;
             removed.phase = Phase::Detached;

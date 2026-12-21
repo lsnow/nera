@@ -30,8 +30,13 @@ impl<'environment> TransferBuilder<'environment> {
         // continuation under its emitted obligation. The obligation remains
         // unresolved when the condition is unknown, so this refinement cannot
         // by itself make the enclosing sequence verified.
-        self.state
-            .conjoin_path_fact(PathFact::boolean(condition_id, true));
+        // A definitely true SSA value already describes that continuation.
+        // Recording a redundant guard for each proved assertion can exhaust
+        // the path budget and erase unrelated (nonconstant) branch facts.
+        if condition != AbstractBool::True {
+            self.state
+                .conjoin_path_fact(PathFact::boolean(condition_id, true));
+        }
         Ok(())
     }
 }

@@ -130,6 +130,14 @@ impl ResourceState {
         Some(parent.opening.as_ref()?.id)
     }
 
+    /// A grouping hint only. Replacement must still check the exact
+    /// opening, carrier and owner on the current input.
+    pub(in crate::verifier) fn has_detached_head(&self, holder: PredicateHolder) -> bool {
+        self.inductive_predicate_instance(holder)
+            .and_then(|instance| instance.opening.as_ref())
+            .is_some_and(|opening| opening.tail == TailReceipt::Reassigned)
+    }
+
     pub(super) fn record_inductive_finish(&mut self, finished: InductiveInstanceId) {
         for parent in self.predicates.inductive.values_mut() {
             if !parent.folded

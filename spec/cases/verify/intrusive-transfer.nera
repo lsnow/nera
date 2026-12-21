@@ -1,0 +1,148 @@
+// Two disjoint lists with stable header/trailer sentinels. Move a live
+// member to the second list and back, without allocating a replacement.
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+predicate Span(root:ptr<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>) {
+    if (root == end) { before == last; }
+    else {
+        exists step:ptr<Node>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Span(step,end,root,last);
+    }
+}
+fn main()->u64 {
+    let end=null<Node>();
+    let head=alloc<Node>(1); let phead=&raw mut *head;
+    head.value=0; head.prev=end; head.next=end;
+    let n1=alloc<Node>(1); let pn1=&raw mut *n1;
+    n1.value=1; n1.prev=end; n1.next=end;
+    let n2=alloc<Node>(1); let pn2=&raw mut *n2;
+    n2.value=42; n2.prev=end; n2.next=end;
+    let n3=alloc<Node>(1); let pn3=&raw mut *n3;
+    n3.value=3; n3.prev=end; n3.next=end;
+    let tail=alloc<Node>(1); let ptail=&raw mut *tail;
+    tail.value=4; tail.prev=end; tail.next=end;
+    let z=ptail;
+    head.next=ptail; tail.prev=phead;
+    assert head.prev == end; assert head.next == ptail;
+    assert tail.prev == phead; assert tail.next == end;
+    fold Span(end,end,tail,z);
+    fold Span(tail,end,head,z);
+    fold Span(head,end,end,z);
+
+    let stop=null<Node>();
+    let front=alloc<Node>(1); let first=&raw mut *front;
+    let back=alloc<Node>(1); let last=&raw mut *back;
+    front.value=0; front.prev=stop; front.next=last;
+    back.value=0; back.prev=first; back.next=stop;
+    fold Span(stop,stop,back,last);
+    fold Span(back,stop,front,last);
+    fold Span(front,stop,stop,last);
+
+    // Append n1.
+    assert n1.prev == end; assert n1.next == end;
+    unfold Span(head,end,end,z);
+    unfold Span(tail,end,head,z);
+    n1.prev=phead; n1.next=ptail; head.next=pn1; tail.prev=pn1;
+    fold Span(tail,end,n1,z);
+    fold Span(n1,end,head,z);
+    fold Span(head,end,end,z);
+
+    // Append n2.
+    assert n2.prev == end; assert n2.next == end;
+    unfold Span(head,end,end,z);
+    unfold Span(n1,end,head,z);
+    unfold Span(tail,end,n1,z);
+    n2.prev=pn1; n2.next=ptail; n1.next=pn2; tail.prev=pn2;
+    fold Span(tail,end,n2,z);
+    fold Span(n2,end,n1,z);
+    fold Span(n1,end,head,z);
+    fold Span(head,end,end,z);
+
+    // Append n3.
+    assert n3.prev == end; assert n3.next == end;
+    unfold Span(head,end,end,z);
+    unfold Span(n1,end,head,z);
+    unfold Span(n2,end,n1,z);
+    unfold Span(tail,end,n2,z);
+    n3.prev=pn2; n3.next=ptail; n2.next=pn3; tail.prev=pn3;
+    fold Span(tail,end,n3,z);
+    fold Span(n3,end,n2,z);
+    fold Span(n2,end,n1,z);
+    fold Span(n1,end,head,z);
+    fold Span(head,end,end,z);
+
+    // Remove n2.
+    unfold Span(head,end,end,z);
+    unfold Span(n1,end,head,z);
+    unfold Span(n2,end,n1,z);
+    unfold Span(n3,end,n2,z);
+    assert n1.next == pn2; assert n2.prev == pn1;
+    assert n3.prev == pn2; assert n2.next == pn3;
+    n1.next=pn3; n3.prev=pn1; n2.prev=end; n2.next=end;
+    fold Span(n3,end,n1,z);
+    fold Span(n1,end,head,z);
+    fold Span(head,end,end,z);
+    assert n2.prev == end; assert n2.next == end;
+    let answer=n2.value;
+    n2.value=answer+1;
+    // Transfer to the second list.
+    unfold Span(front,stop,stop,last);
+    unfold Span(back,stop,front,last);
+    n2.prev=first; n2.next=last; front.next=pn2; back.prev=pn2;
+    fold Span(back,stop,n2,last);
+    fold Span(n2,stop,front,last);
+    fold Span(front,stop,stop,last);
+
+    unfold Span(front,stop,stop,last);
+    unfold Span(n2,stop,front,last);
+    unfold Span(back,stop,n2,last);
+    assert front.next == pn2; assert n2.prev == first;
+    assert n2.next == last; assert back.prev == pn2;
+    front.next=last; back.prev=first; n2.prev=stop; n2.next=stop;
+    fold Span(back,stop,front,last);
+    fold Span(front,stop,stop,last);
+    assert n2.prev == end; assert n2.next == end;
+
+    // Reinsert the same owner at the tail.
+    unfold Span(head,end,end,z);
+    unfold Span(n1,end,head,z);
+    unfold Span(n3,end,n1,z);
+    unfold Span(tail,end,n3,z);
+    n2.prev=pn3; n2.next=ptail; n3.next=pn2; tail.prev=pn2;
+    fold Span(tail,end,n2,z);
+    fold Span(n2,end,n3,z);
+    fold Span(n3,end,n1,z);
+    fold Span(n1,end,head,z);
+    fold Span(head,end,end,z);
+    // Retire the current chain.
+    unfold Span(head,end,end,z);
+    unfold Span(n1,end,head,z);
+    unfold Span(n3,end,n1,z);
+    unfold Span(n2,end,n3,z);
+    unfold Span(tail,end,n2,z);
+    assert head.prev == end; assert head.next == pn1;
+    assert n1.prev == phead; assert n1.next == pn3;
+    assert n3.prev == pn1; assert n3.next == pn2;
+    assert n2.prev == pn3; assert n2.next == ptail;
+    assert tail.prev == pn2; assert tail.next == end;
+    let total=n2.value;
+    unfold Span(end,end,tail,z); finish Span(end,end,tail,z);
+    free(tail);
+    finish Span(tail,end,n2,z);
+    free(n2);
+    finish Span(n2,end,n3,z);
+    free(n3);
+    finish Span(n3,end,n1,z);
+    free(n1);
+    finish Span(n1,end,head,z);
+    free(head);
+    finish Span(head,end,end,z);
+    unfold Span(front,stop,stop,last);
+    unfold Span(back,stop,front,last);
+    assert front.next == last; assert back.prev == first;
+    unfold Span(stop,stop,back,last); finish Span(stop,stop,back,last);
+    free(back); finish Span(back,stop,front,last);
+    free(front); finish Span(front,stop,stop,last);
+    return total;
+}

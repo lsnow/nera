@@ -209,6 +209,29 @@ fn n05_native_replacements_check_cleanup_independently_of_return_value() {
     assert_eq!(run_resource_ledger(&assembly, 3, Some(321)), 124);
 }
 
+#[path = "support/intrusive.rs"]
+mod intrusive;
+
+#[test]
+fn intrusive_removal_and_live_transfer_preserve_owner_release_order() {
+    for (which, expected, order) in intrusive::CASES {
+        let client = intrusive::client(which);
+        let compiler = intrusive::full(intrusive::LIB, &client);
+        let analysis = compiler.analyze("app").unwrap();
+        let unit = analysis.frontend().vir().unwrap();
+        assert_eq!(
+            interpret(unit.resolve().unwrap().runtime())
+                .unwrap()
+                .values(),
+            &[VirRuntimeValue::U64(expected)]
+        );
+        assert_interpreter_matches_native("intrusive selection", unit);
+        assert_program_resource_ledger(unit, 5, Some(order));
+    }
+    assert_resource_ledger(intrusive::TRANSFER, 7, Some(5342176));
+    assert_resource_ledger(intrusive::STEP, 2, Some(12));
+}
+
 #[path = "support/buddy.rs"]
 mod buddy;
 

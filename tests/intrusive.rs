@@ -1,0 +1,275 @@
+//! Local intrusive-list operations and a scalar-only module boundary.
+#[path = "support/intrusive.rs"]
+mod fixture;
+use ObligationStatus::{Refuted, Unknown};
+use ResourceObligationKind as K;
+use fixture::*;
+use nera::{
+    session::{CallerError, CompilerSession, VerifiedProvider},
+    verification::{self, DiagnosticCheck, costs::measure},
+    verifier::summary::{CallSummaryOutcome, SummaryState},
+    *,
+};
+fn provider(source: &str) -> VerifiedProvider {
+    CompilerSession::new(db(&[("queue", source)]), Default::default())
+        .unwrap()
+        .verify_provider("queue")
+        .unwrap()
+}
+fn caller(source: &str) -> CompilerSession {
+    CompilerSession::modules(db(&[("app", source)]), Default::default(), "app::main").unwrap()
+}
+fn run(unit: &ValidatedVirUnit) -> u64 {
+    let r = interpret(unit.resolve().unwrap().runtime()).unwrap();
+    let [VirRuntimeValue::U64(n)] = r.values() else {
+        panic!()
+    };
+    *n
+}
+#[test]
+fn all_removal_paths_are_checked_without_the_entry_literal() {
+    let (p, m) = measure(|| provider(LIB));
+    eprintln!("provider {:?} {m:?}", p.verification_cost());
+    assert_eq!(p.verified_function_count(), 1);
+    let public = p.root().summary();
+    assert!(public.module().types.is_empty());
+    assert!(public.contracts().predicates.is_empty());
+    assert_eq!(public.module().functions.len(), 1);
+    let key = &public.module().functions[0].identity;
+    assert_eq!(public.contracts().functions[key].ensures.len(), 4);
+    let effects = &p.root().effects()[key];
+    assert!(
+        effects.may_read.is_empty() && effects.may_write.is_empty() && effects.may_free.is_empty()
+    );
+    for (index, expected, _) in CASES {
+        let app = client(index);
+        let cs = caller(&app);
+        let proof = cs.verify_caller("app", &[p.root()]).unwrap();
+        assert_eq!(proof.verified_function_count(), 1);
+        assert_eq!(proof.calls().len(), 1);
+        assert_eq!(&proof.calls()[0].target, key);
+        let compiler = full(LIB, &app);
+        let linked = compiler.link_application(&proof, &[], &[&p]).unwrap();
+        let report = linked.preview().verification().unwrap();
+        assert!(report.trust_report().entries().is_empty());
+        assert!(report.functions().values().all(|f| f.is_verified()
+            && f.summary().state == SummaryState::Closed
+            && f.summary().audit_complete));
+        assert_eq!(run(linked.validated_unit()), expected);
+        if index == 2 {
+            linked.replay(&compiler).unwrap();
+            let (v, work) = measure(|| compiler.verify("app").unwrap());
+            assert_eq!(work.work.link_rounds, 0);
+            let analysis = compiler.analyze("app").unwrap();
+            let costs = analysis.source_costs().unwrap();
+            assert_eq!(
+                (
+                    costs["app"].contracts(),
+                    costs["app"].actions,
+                    costs["app"].lifetimes
+                ),
+                (0, 0, 0)
+            );
+            eprintln!(
+                "source {costs:?}\nretained {:?}\nwork {work:?}",
+                v.verification_costs()
+            );
+            let f = report
+                .functions()
+                .values()
+                .find(|f| f.summary().call_uses.is_empty())
+                .unwrap();
+            let answers = f
+                .cfg()
+                .returns()
+                .iter()
+                .map(|r| {
+                    assert_eq!(r.state().predicate_instance_count(), 0);
+                    assert_eq!(r.state().allocations().len(), 5);
+                    for alloc in r.state().allocations().values() {
+                        assert_eq!(
+                            (alloc.liveness(), alloc.ownership()),
+                            (LivenessState::Dead, OwnershipState::Unowned)
+                        );
+                    }
+                    let [AbstractValue::U64(n)] = r.values() else {
+                        panic!()
+                    };
+                    n.exact_value().unwrap()
+                })
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(answers, [17, 23, 42].into());
+        }
+    }
+}
+#[test]
+fn word_imports_neither_erase_argument_evaluation_nor_share_result_witnesses() {
+    let p = provider(LIB);
+    for arg in ["1usize", "1+1", "true", "missing", "2,2", "remove(2)"] {
+        let app = APP.replace("remove(2)", &format!("remove({arg})"));
+        assert!(
+            matches!(
+                caller(&app).verify_caller("app", &[p.root()]),
+                Err(CallerError::Unsupported(
+                    "expected a bound word call with a u64 literal"
+                ))
+            ),
+            "{arg}"
+        );
+    }
+    for statement in [
+        "assert value==42;",
+        "let other=remove(2); assert value==other;",
+    ] {
+        let app = APP.replace("return value;", &format!("{statement} return value;"));
+        let Err(CallerError::Unproved(ds)) = caller(&app).verify_caller("app", &[p.root()]) else {
+            panic!("{statement}")
+        };
+        assert!(ds.iter().any(|d|d.status()==Unknown && matches!(d.check(),DiagnosticCheck::Resource(o) if matches!(o.kind(),K::CheckTrue{..}))));
+    }
+    let constrained =
+        provider("module queue; pub fn remove(x:u64)->u64 requires x<=1; {return x;}");
+    assert!(
+        matches!(caller(APP).verify_caller("app",&[constrained.root()]),Err(CallerError::Import(name)) if name=="remove")
+    );
+}
+#[test]
+fn a_wrong_neighbour_in_an_unexecuted_arm_rejects_the_producer() {
+    for (old, bad, site) in [
+        (
+            "tail.prev=pn1;",
+            "tail.prev=end;",
+            "fold Span(tail,end,n1,z);",
+        ),
+        (
+            "n2.prev=phead;",
+            "n2.prev=pn1;",
+            "fold Span(n2,end,head,z);",
+        ),
+        ("n3.prev=pn1;", "n3.prev=pn2;", "fold Span(n3,end,n1,z);"),
+        (
+            "n2.next=ptail; tail.prev=pn2; n3.prev=end;",
+            "n2.next=pn3; tail.prev=pn2; n3.prev=end;",
+            "fold Span(tail,end,n2,z);",
+        ),
+    ] {
+        let lib = LIB.replace(old, bad);
+        assert_ne!(lib, LIB);
+        let v = full(&lib, APP).verify("app").unwrap();
+        assert!(!v.is_checked());
+        let r = v.verification().unwrap();
+        let id = v
+            .validated_unit()
+            .unwrap()
+            .as_unit()
+            .runtime
+            .functions
+            .iter()
+            .find(|f| f.name == "queue::remove")
+            .unwrap()
+            .id;
+        let offset = lib.find(bad).unwrap();
+        let at = offset + lib[offset..].find(site).unwrap();
+        assert!(r.diagnostics().iter().any(|d|d.function()==id && d.source_span().start()==at && d.status()==Unknown && matches!(d.check(),DiagnosticCheck::Resource(o) if matches!(o.kind(),K::PredicateActionValid{..}))),"{old}");
+        assert!(
+            r.functions()
+                .values()
+                .flat_map(|f| &f.summary().call_uses)
+                .any(|c| c.symbol == "queue::remove" && c.outcome == CallSummaryOutcome::NotClosed)
+        );
+    }
+}
+fn preview(src: &str) -> verification::VerificationPreview {
+    verification::verify_source(
+        &SourceFile::from_text("transfer.nera", src),
+        Default::default(),
+    )
+}
+#[path = "intrusive/step.rs"]
+mod step;
+
+#[test]
+fn same_live_allocation_can_change_lists_twice() {
+    let v = preview(TRANSFER);
+    assert!(v.is_checked());
+    assert_eq!(run(v.validated_unit().unwrap()), 43);
+    let report = v.verification().unwrap();
+    assert!(report.trust_report().entries().is_empty());
+    let f = report.functions().values().next().unwrap();
+    assert_eq!(f.summary().state, SummaryState::Closed);
+    let [exit] = f.cfg().returns() else { panic!() };
+    assert_eq!(exit.state().predicate_instance_count(), 0);
+    assert_eq!(exit.state().allocations().len(), 7);
+    assert!(
+        exit.state().allocations().values().all(
+            |a| a.liveness() == LivenessState::Dead && a.ownership() == OwnershipState::Unowned
+        )
+    );
+}
+#[test]
+fn transfer_requires_the_detached_owner_both_links_and_exclusive_access() {
+    for (from, to, site, status, check) in [
+        (
+            "back.prev=pn2;",
+            "",
+            "fold Span(back,stop,n2,last);",
+            Unknown,
+            0,
+        ),
+        (
+            "front.next=pn2;",
+            "front.next=pn1;",
+            "fold Span(back,stop,n2,last);",
+            Unknown,
+            0,
+        ),
+        (
+            "n2.value=answer+1;",
+            "let loan=&mut *n2; free(n2);let seen=loan.value;",
+            "free(n2);",
+            Refuted,
+            1,
+        ),
+        ("free(n2);", "free(n2); free(n2);", "free(n2);", Refuted, 3),
+        ("n2.value=answer+1;", "free(n2);", ".prev", Refuted, 2),
+        ("n2.value=answer+1;", "free(n1);", "free(n1);", Refuted, 3),
+        (
+            "finish Span(front,stop,stop,last);",
+            "",
+            "return total;",
+            Refuted,
+            4,
+        ),
+    ] {
+        let src = TRANSFER.replace(from, to);
+        let start = TRANSFER.find(from).unwrap() + if from == "free(n2);" { from.len() } else { 0 };
+        let at = start + src[start..].find(site).unwrap();
+        let v = preview(&src);
+        assert!(!v.is_checked(), "{from}");
+        let diagnostics = v.verification().unwrap().diagnostics();
+        assert!(
+            diagnostics.iter().any(|d| {
+                let DiagnosticCheck::Resource(o) = d.check() else {
+                    return false;
+                };
+                d.source_span().start() == at
+                    && d.status() == status
+                    && matches!(
+                        (check, o.kind()),
+                        (0, K::PredicateActionValid { .. })
+                            | (1, K::LoanCompatible { .. })
+                            | (2, K::AllocationLive { .. })
+                            | (3, K::PermissionAvailable { .. })
+                            | (
+                                4,
+                                K::PredicateBoundaryRestored {
+                                    function_exit: true,
+                                    ..
+                                }
+                            )
+                    )
+            }),
+            "{to} {site} {at} {diagnostics:?}"
+        );
+    }
+}

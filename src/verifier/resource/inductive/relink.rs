@@ -111,7 +111,7 @@ pub(in crate::verifier) fn replace(
     };
     let (rh, suffix) = step(right)?;
     let (lh, child) = step(left)?;
-    let opened = |holder| {
+    let opened = |holder, receipt| {
         let old = input
             .inductive_predicate_instance(holder)
             .ok_or_else(invalid)?;
@@ -121,7 +121,7 @@ pub(in crate::verifier) fn replace(
             || old.memory != *memory
             || old.definition != *d
             || old.opaque_origin.is_some()
-            || opening.tail != TailReceipt::Pending
+            || opening.tail != receipt
             || h.borrowing.is_some()
             || h.storage.is_some()
             || old.arguments.len() != d.body.parameters.len()
@@ -136,8 +136,8 @@ pub(in crate::verifier) fn replace(
         }
         Ok((old, b, h))
     };
-    let (a, ab, ah) = opened(left.holder)?;
-    let (b, bb, bh) = opened(right.holder)?;
+    let (a, ab, ah) = opened(left.holder, TailReceipt::Pending)?;
+    let (b, bb, bh) = opened(right.holder, TailReceipt::Pending)?;
     let q = input
         .inductive_predicate_instance(suffix)
         .ok_or_else(invalid)?;
@@ -152,19 +152,25 @@ pub(in crate::verifier) fn replace(
     old_edge(b, q, &profile, budget)?;
     let pred = parent(input, b.id, budget)?.ok_or_else(invalid)?;
     let prefix = parent(input, a.id, budget)?;
+    let mut reused = None;
     let (middle, detached) = if let Some(x) = insert {
         let (binding, tail) = step(x)?;
-        if pred != left.holder
-            || child != x.holder
-            || tail != right.holder
-            || input.predicates.contains(&x.holder)
-        {
+        if pred != left.holder || child != x.holder || tail != right.holder {
             return Err(invalid());
+        }
+        if input.predicates.contains(&x.holder) {
+            // Only a completed removal leaves this distinct receipt. Do not
+            // follow its obsolete tail, restore authority or reuse witnesses.
+            let (old, owner, _) = opened(x.holder, TailReceipt::Reassigned)?;
+            if owner != binding || parent(input, old.id, budget)?.is_some() {
+                return Err(invalid());
+            }
+            reused = Some(x.holder);
         }
         old_edge(a, b, &profile, budget)?;
         (binding, None)
     } else {
-        let (x, binding, _) = opened(pred)?;
+        let (x, binding, _) = opened(pred, TailReceipt::Pending)?;
         if child != right.holder
             || parent(input, x.id, budget)? != Some(left.holder)
             || x.id == a.id
@@ -190,6 +196,9 @@ pub(in crate::verifier) fn replace(
     // permission is restored here: every supplied head must already be owned.
     let mut sources = vec![left.holder, right.holder, suffix];
     let mut destinations = vec![left.holder];
+    if let Some(holder) = reused {
+        sources.push(holder);
+    }
     if detached.is_some() {
         sources.push(pred);
         destinations.push(pred);
@@ -199,6 +208,9 @@ pub(in crate::verifier) fn replace(
     let mut out = input.transition_candidate();
     out.predicates.inductive.remove(&left.holder);
     out.predicates.inductive.remove(&right.holder);
+    if let Some(holder) = reused {
+        out.predicates.inductive.remove(&holder);
+    }
     if detached.is_some() {
         out.predicates.inductive.remove(&pred);
     }

@@ -85,6 +85,83 @@ pub(in crate::verifier::resource::inductive) fn check_anchor(
     check_view(state, parent, view, opened.binding, budget)
 }
 
+impl ResourceState {
+    /// Eliminate the pure field equality of a *currently opened* segment
+    /// step. This is a boolean observation only. Neither operand is rewritten
+    /// and no address is used to select a permission or a child to open.
+    pub(in crate::verifier) fn opened_predecessor_matches(
+        &self,
+        observed: AbstractPointer,
+        expected: AbstractPointer,
+    ) -> Option<bool> {
+        use crate::predicate_logic::auxiliary::induction::segment_shape;
+        let AddressOrigin::Snapshot {
+            allocation,
+            bytes,
+            access,
+            ..
+        } = observed.address_origin?
+        else {
+            return None;
+        };
+        if !observed.has_address_identity()
+            || !matches!(allocation, AbstractAllocationId::InductiveLoan { .. })
+        {
+            return None;
+        }
+        let mut budget = LogicBudget::default();
+        let mut selected = None;
+        for record in self.predicates.inductive.values() {
+            budget.charge(1).ok()?;
+            let Construction::BorrowedTail(view) = &record.construction else {
+                continue;
+            };
+            if view.allocation == allocation && selected.replace((record, view)).is_some() {
+                return None;
+            }
+        }
+        let (record, view) = selected?;
+        let opening = view.opened.as_ref()?;
+        check_view(self, record, view, opening.binding, &mut budget).ok()?;
+        opaque::tail::check(self, &reservation(record).ok()?, &mut budget).ok()?;
+        let body = &record.definition.body;
+        let shape = body
+            .validate(
+                &crate::vir::inductive_schema::Schema(&record.memory),
+                &mut budget,
+            )
+            .ok()?;
+        let segment = segment_shape(body)?;
+        let (before, _) = segment.predecessor?;
+        let obs = Observations {
+            state: self,
+            memory: &record.memory,
+            shape: &shape,
+            head: Some(allocation),
+        };
+        let (ty, range, cell) = obs.address_cell(segment.back_field?).ok()?;
+        if (ty, range, cell) != (segment.ty, bytes, access) {
+            return None;
+        }
+        // An old SSA copy does not establish anything about an overwritten
+        // cell. Require the original snapshot epoch at the exact typed slot.
+        for storage in [&view.original, self.allocation(allocation)?] {
+            if storage.address_content(bytes, access)?.address_origin != observed.address_origin {
+                return None;
+            }
+        }
+        let argument = instance::snapshot_value(
+            BranchValue::Address {
+                pointee: ty,
+                value: expected,
+            },
+            &mut budget,
+        )
+        .ok()?;
+        (record.arguments.get(before)? == &argument).then_some(true)
+    }
+}
+
 /// Forward one live opening across a single CFG edge. This only renames the
 /// existing loan binding; it does not permit merging open responsibilities.
 pub(in crate::verifier::resource::inductive) fn project(

@@ -1,5 +1,5 @@
 case/module code annotations folds unfolds | type_auto loop_auto pure_req pure_ens pred_in pred_out | final_visits visits journal difference
-spec-arena-local/local 29 0 0 0 | 0 0 0 0 0 0 | 11 11 153 32
+spec-arena-local/local 29 0 0 0 | 0 0 0 0 0 0 | 11 11 152 31
 contract-arena/local 48 7 0 0 | 0 0 1 2 0 0 | 21 21 142 30
 loop-arena-initialize/local 23 5 0 0 | 0 0 2 0 0 0 | 9 9 373 119
 loop-inferred/local 20 2 0 0 | 0 2 2 0 0 0 | 9 16 606 190

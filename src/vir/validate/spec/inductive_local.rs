@@ -13,7 +13,10 @@ pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
     else {
         return false;
     };
-    if !entry.signature.parameters.is_empty()
+    // A provider without an application entry can designate a word-only
+    // computation as the root. Executable entry checks remain separate.
+    let local_root = local_computation(unit, entry);
+    if (!entry.signature.parameters.is_empty() && !local_root)
         || entry.signature.results != [crate::VirType::U64]
         || unit.specs.predicate_actions().is_empty()
         || !rooted_calls(unit)
@@ -34,10 +37,12 @@ pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
             .filter(|i| i.function == function.id)
             .collect();
         if function.id == entry.id {
-            if !interfaces.is_empty() || !block.parameters.is_empty() {
+            if !interfaces.is_empty() || (!block.parameters.is_empty() && !local_root) {
                 return false;
             }
-        } else if !unchanged_interface(unit, function, &interfaces) {
+        } else if !(interfaces.is_empty() && local_computation(unit, function))
+            && !unchanged_interface(unit, function, &interfaces)
+        {
             return false;
         }
         // Active borrowed interfaces still have a straight-line body.
@@ -120,6 +125,26 @@ pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
                 .iter()
                 .any(|a| a.predicate == p.id)
     })
+}
+
+/// A leaf with local inductive actions may receive and return plain words.
+/// No resource, address, loan or package crosses this boundary. Check the
+/// physical signature too: an indirect result has extra pointer inputs.
+fn local_computation(unit: &crate::VirUnit, f: &crate::VirFunction) -> bool {
+    f.signature
+        .parameters
+        .iter()
+        .all(|ty| *ty == crate::VirType::U64)
+        && f.signature.results == [crate::VirType::U64]
+        && unit
+            .specs
+            .predicate_actions()
+            .iter()
+            .any(|a| a.location.function() == f.id)
+        && f.blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .all(|i| !matches!(i.instruction, crate::VirInstruction::Call { .. }))
 }
 
 /// Require one rooted DAG, not just a reachable set: a reachable cycle is

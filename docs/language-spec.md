@@ -844,6 +844,12 @@ different subranges of the same parent loan. The parent range bounds the loan
 site; it does not grant access to the entire range. Joining two possible
 slices cannot turn their enclosing interval into a writable permission.
 
+The [queue example](../spec/cases/modules/intrusive/queue.nera) keeps its
+inductive resources local. A separate import profile accepts a bound call
+with one `u64` literal, a `u64` result, no preconditions or resource protocol,
+and verified empty external effects. Each result is an independent arbitrary
+word in the caller proof; the model does not assume the provider's postconditions.
+
 `VerifiedCaller::check_reuse` compares all direct dependencies. It accepts
 exact matches and restricted changes such as relaxing an unsigned count bound,
 adding pure guarantees, or narrowing visible effects. Unknown implications are
@@ -950,7 +956,7 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v179; HIR is
+execution alone is not a resource proof. Summary schema/profile is v180; HIR is
 V64, VIR is V70, and the erased runtime dump remains v27.
 
 A resource transition publishes its new state only after all required checks
@@ -965,10 +971,17 @@ After inserting X between A and B, fold B, X, then A. After removing X, restore
 A and B's links, set both links of X to null and fold B, then A. The verifier
 checks membership, writes, ownership and the new links together. X is then
 independently owned; its cleanup obligation cannot reopen the old tail.
+A [fresh insertion](../spec/cases/verify/intrusive-transfer.nera) can consume
+that obligation only with the exact live owner and a newly checked window.
 An ordinary refold still requires the original parameters. The
 [segment example](../spec/cases/verify/node-window.nera) rejoins and splits the
 whole after each edit. Concatenation requires a checked constructor path on
 the left; a sealed, opaque prefix alone does not supply one.
+
+An [opened successor](../spec/cases/verify/intrusive-step.nera) can establish
+that its back link equals the predecessor address while the checked loan,
+parent and field snapshot remain valid. Equality does not grant access through
+the raw link. One step does not establish a loop invariant for traversal.
 
 The [three-module example](../spec/cases/modules/relink/app.nera) passes typed
 raw-address equalities through owner and aggregate calls. In each return world,

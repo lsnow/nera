@@ -1,0 +1,6 @@
+module app;
+use queue::remove;
+fn main()->u64 {
+    let value=remove(2);
+    return value;
+}

@@ -1,0 +1,182 @@
+module queue;
+
+// Intrusive links are inside the payload. The two boundary nodes are not
+// members: head.next and tail.prev identify the first and last members.
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+predicate Span(root:ptr<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>) {
+    if (root == end) { before == last; }
+    else {
+        exists step:ptr<Node>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Span(step,end,root,last);
+    }
+}
+
+// Build a three-member queue and remove the selected member. Clamp the
+// one-based position to [1,3]. The number selects an opening path, not a
+// permission: each arm must expose the actual two neighbours of its node.
+pub fn remove(which:u64)->u64
+ensures result==17 || result==42 || result==23;
+ensures 2<=which || result==17;
+ensures which<2 || 3<=which || result==42;
+ensures which<3 || result==23;
+{
+    let end=null<Node>();
+    let head=alloc<Node>(1); let phead=&raw mut *head;
+    head.value=0; head.prev=end; head.next=end;
+    let n1=alloc<Node>(1); let pn1=&raw mut *n1;
+    n1.value=17; n1.prev=end; n1.next=end;
+    let n2=alloc<Node>(1); let pn2=&raw mut *n2;
+    n2.value=42; n2.prev=end; n2.next=end;
+    let n3=alloc<Node>(1); let pn3=&raw mut *n3;
+    n3.value=23; n3.prev=end; n3.next=end;
+    let tail=alloc<Node>(1); let ptail=&raw mut *tail;
+    tail.value=4; tail.prev=end; tail.next=end;
+    let z=ptail;
+    head.next=ptail; tail.prev=phead;
+    assert head.prev == end; assert head.next == ptail;
+    assert tail.prev == phead; assert tail.next == end;
+    fold Span(end,end,tail,z);
+    fold Span(tail,end,head,z);
+    fold Span(head,end,end,z);
+
+    // Append n1.
+    assert n1.prev == end; assert n1.next == end;
+    unfold Span(head,end,end,z);
+    unfold Span(tail,end,head,z);
+    n1.prev=phead; n1.next=ptail; head.next=pn1; tail.prev=pn1;
+    fold Span(tail,end,n1,z);
+    fold Span(n1,end,head,z);
+    fold Span(head,end,end,z);
+
+    // Append n2.
+    assert n2.prev == end; assert n2.next == end;
+    unfold Span(head,end,end,z);
+    unfold Span(n1,end,head,z);
+    unfold Span(tail,end,n1,z);
+    n2.prev=pn1; n2.next=ptail; n1.next=pn2; tail.prev=pn2;
+    fold Span(tail,end,n2,z);
+    fold Span(n2,end,n1,z);
+    fold Span(n1,end,head,z);
+    fold Span(head,end,end,z);
+
+    // Append n3.
+    assert n3.prev == end; assert n3.next == end;
+    unfold Span(head,end,end,z);
+    unfold Span(n1,end,head,z);
+    unfold Span(n2,end,n1,z);
+    unfold Span(tail,end,n2,z);
+    n3.prev=pn2; n3.next=ptail; n2.next=pn3; tail.prev=pn3;
+    fold Span(tail,end,n3,z);
+    fold Span(n3,end,n2,z);
+    fold Span(n2,end,n1,z);
+    fold Span(n1,end,head,z);
+    fold Span(head,end,end,z);
+
+    if which<2 {
+        unfold Span(head,end,end,z);
+        unfold Span(n1,end,head,z);
+        unfold Span(n2,end,n1,z);
+        assert head.next == pn1; assert n1.prev == phead;
+        assert n2.prev == pn1; assert n1.next == pn2;
+        head.next=pn2; n2.prev=phead; n1.prev=end; n1.next=end;
+        fold Span(n2,end,head,z);
+        fold Span(head,end,end,z);
+        assert n1.prev == end; assert n1.next == end;
+        let answer=n1.value;
+        free(n1);
+        finish Span(n1,end,head,z);
+        unfold Span(head,end,end,z);
+        unfold Span(n2,end,head,z);
+        unfold Span(n3,end,n2,z);
+        unfold Span(tail,end,n3,z);
+        assert head.prev == end; assert head.next == pn2;
+        assert n2.prev == phead; assert n2.next == pn3;
+        assert n3.prev == pn2; assert n3.next == ptail;
+        assert tail.prev == pn3; assert tail.next == end;
+        unfold Span(end,end,tail,z);
+        finish Span(end,end,tail,z);
+        free(tail);
+        finish Span(tail,end,n3,z);
+        free(n3);
+        finish Span(n3,end,n2,z);
+        free(n2);
+        finish Span(n2,end,head,z);
+        free(head);
+        finish Span(head,end,end,z);
+        return answer;
+    } else {
+        if which<3 {
+            unfold Span(head,end,end,z);
+            unfold Span(n1,end,head,z);
+            unfold Span(n2,end,n1,z);
+            unfold Span(n3,end,n2,z);
+            assert n1.next == pn2; assert n2.prev == pn1;
+            assert n3.prev == pn2; assert n2.next == pn3;
+            n1.next=pn3; n3.prev=pn1; n2.prev=end; n2.next=end;
+            fold Span(n3,end,n1,z);
+            fold Span(n1,end,head,z);
+            fold Span(head,end,end,z);
+            assert n2.prev == end; assert n2.next == end;
+            let answer=n2.value;
+            free(n2);
+            finish Span(n2,end,n1,z);
+            unfold Span(head,end,end,z);
+            unfold Span(n1,end,head,z);
+            unfold Span(n3,end,n1,z);
+            unfold Span(tail,end,n3,z);
+            assert head.prev == end; assert head.next == pn1;
+            assert n1.prev == phead; assert n1.next == pn3;
+            assert n3.prev == pn1; assert n3.next == ptail;
+            assert tail.prev == pn3; assert tail.next == end;
+            unfold Span(end,end,tail,z);
+            finish Span(end,end,tail,z);
+            free(tail);
+            finish Span(tail,end,n3,z);
+            free(n3);
+            finish Span(n3,end,n1,z);
+            free(n1);
+            finish Span(n1,end,head,z);
+            free(head);
+            finish Span(head,end,end,z);
+            return answer;
+        } else {
+            unfold Span(head,end,end,z);
+            unfold Span(n1,end,head,z);
+            unfold Span(n2,end,n1,z);
+            unfold Span(n3,end,n2,z);
+            unfold Span(tail,end,n3,z);
+            assert n2.next == pn3; assert n3.prev == pn2;
+            assert tail.prev == pn3; assert n3.next == ptail;
+            n2.next=ptail; tail.prev=pn2; n3.prev=end; n3.next=end;
+            fold Span(tail,end,n2,z);
+            fold Span(n2,end,n1,z);
+            fold Span(n1,end,head,z);
+            fold Span(head,end,end,z);
+            assert n3.prev == end; assert n3.next == end;
+            let answer=n3.value;
+            free(n3);
+            finish Span(n3,end,n2,z);
+            unfold Span(head,end,end,z);
+            unfold Span(n1,end,head,z);
+            unfold Span(n2,end,n1,z);
+            unfold Span(tail,end,n2,z);
+            assert head.prev == end; assert head.next == pn1;
+            assert n1.prev == phead; assert n1.next == pn2;
+            assert n2.prev == pn1; assert n2.next == ptail;
+            assert tail.prev == pn2; assert tail.next == end;
+            unfold Span(end,end,tail,z);
+            finish Span(end,end,tail,z);
+            free(tail);
+            finish Span(tail,end,n2,z);
+            free(n2);
+            finish Span(n2,end,n1,z);
+            free(n1);
+            finish Span(n1,end,head,z);
+            free(head);
+            finish Span(head,end,end,z);
+            return answer;
+        }
+    }
+}

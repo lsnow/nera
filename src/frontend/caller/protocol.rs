@@ -20,6 +20,7 @@ pub(super) struct Protocol {
 }
 pub(super) struct Imports {
     pub protocols: Vec<Protocol>,
+    pub words: BTreeMap<String, Key>,
     pub actions: BTreeMap<String, (Key, usize, Action)>,
     pub capacity: u64,
 }
@@ -93,12 +94,17 @@ impl Imports {
                 nominal: nominal.clone(),
             });
         }
-        if !types.is_empty() || protocols.is_empty() {
+        if !types.is_empty() {
             return Err(reject("missing predicate import"));
         }
         let mut actions = BTreeMap::new();
+        let mut words = BTreeMap::new();
         let mut capacity = 1;
         for (local, f, module) in functions {
+            if protocols.is_empty() && word_only(f, module) {
+                words.insert(local.into(), f.identity.clone());
+                continue;
+            }
             let (index, action) = classify(f, module, &protocols).ok_or_else(|| {
                 d.target(&f.identity);
                 Error::Import(local.into())
@@ -108,15 +114,60 @@ impl Imports {
             }
             actions.insert(local.into(), (f.identity.clone(), index, action));
         }
-        if actions.is_empty() {
+        if actions.is_empty() && words.is_empty() {
             return Err(reject("missing authorized operations"));
         }
         Ok(Self {
             protocols,
+            words,
             actions,
             capacity,
         })
     }
+}
+
+// A word-only import can hide local resources, but must have *known*
+// empty external effects. No postcondition is assumed in the caller.
+fn word_only(f: &InterfaceFunction, m: &ImportAssumption) -> bool {
+    let Some(c) = m.summary.contracts().functions.get(&f.identity) else {
+        return false;
+    };
+    let Some(e) = m.effects.get(&f.identity) else {
+        return false;
+    };
+    f.calling_convention == crate::HirCallingConvention::Nera
+        && f.parameters == [Ty::Integer(I::U64)]
+        && f.result == Ty::Integer(I::U64)
+        && f.borrow_result.is_none()
+        && f.borrow_result_alternatives.is_empty()
+        && c.requires.is_empty()
+        && c.entry_trust.is_empty()
+        && c.predicates.is_empty()
+        && c.sealed_slice.is_none()
+        && c.reads.is_none()
+        && c.writes.is_none()
+        && c.ensures.iter().all(|clause| {
+            matches!(clause.root, Root::Pure(_))
+                && clause.binders.is_empty()
+                && clause.assertions.is_empty()
+                && clause.terms.iter().all(|(_, term)| {
+                    matches!(
+                        term,
+                        Term::U64(_)
+                            | Term::Observe(
+                                Observation::Value(Output | Parameter(0)) | Observation::Entry(0)
+                            )
+                            | Term::Equal(_, _)
+                            | Term::LessOrEqual(_, _)
+                            | Term::LessThan(_, _)
+                            | Term::Or(_)
+                    )
+                })
+        })
+        && !m.exits.contains_key(&f.identity)
+        && e.may_read.is_empty()
+        && e.may_write.is_empty()
+        && e.may_free.is_empty()
 }
 
 pub(super) fn upper_bound(clause: &Clause) -> bool {

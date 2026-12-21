@@ -6,6 +6,87 @@ use crate::verifier::{
 };
 
 #[test]
+fn detached_head_changes_lists_only_via_an_atomic_fresh_fold() {
+    let source = crate::SourceFile::from_text(
+        "transfer.nera",
+        include_str!("../../../../../../spec/cases/verify/intrusive-transfer.nera"),
+    );
+    let output = crate::analyze(&source);
+    let unit = output.vir().unwrap().as_unit();
+    let actions = unit.specs.predicate_actions();
+    let pred = &unit.specs.predicates()[0];
+    let request = |i: usize| typed_request(unit, &actions[i], pred, 0).unwrap();
+    let item = request(29);
+    let holder = PredicateHolder(item.holder);
+    let binding = item.head().unwrap();
+    let mut generations = std::collections::BTreeSet::new();
+    let mut owner = None;
+    // Remove from A, insert into B, remove from B, insert into A.
+    for (index, count, other) in [(31, 2, 34), (36, 3, 33), (42, 2, 33), (48, 3, 43)] {
+        let input = before(unit, actions[index].location);
+        let group = actions[index..index + count].iter().collect::<Vec<_>>();
+        let frame = PredicateHolder(request(other).holder);
+        let untouched = input.inductive_predicate_instance(frame).unwrap();
+        assert!(untouched.is_folded());
+        let inserting = count == 3;
+        assert_eq!(input.has_detached_head(holder), inserting);
+        assert_eq!(input.inductive_direct_child(holder).is_none(), inserting);
+        assert!(generations.insert(input.inductive_predicate_instance(holder).unwrap().id()));
+        let Some(AbstractValue::Permission(p)) = input.value(binding.permission) else {
+            panic!()
+        };
+        assert_eq!(p.authority(), PermissionAuthority::Owner);
+        assert_eq!(p.availability(), PermissionAvailability::Available);
+        assert_eq!(owner.get_or_insert(*p), p);
+        assert_eq!(group_len(&input, &group), count);
+        let run =
+            |s: &ResourceState, budget: &mut LogicBudget| relink(unit, &group, pred, 0, s, budget);
+        let mut budget = LogicBudget::default();
+        let checked = run(&input, &mut budget).unwrap();
+        assert_eq!(checked.inductive_predicate_instance(frame), Some(untouched));
+        assert_eq!(checked.allocations(), input.allocations());
+        assert_eq!(checked.value(binding.pointer), input.value(binding.pointer));
+        assert!(run(&checked, &mut LogicBudget::default()).is_err());
+        if inserting {
+            assert_eq!(request(index + 1).head(), Some(binding));
+            assert!(checked.inductive_predicate_instance(holder).is_none());
+            assert_eq!(
+                checked.value(binding.permission),
+                Some(&AbstractValue::Permission(
+                    p.with_availability(PermissionAvailability::Consumed)
+                ))
+            );
+            let mut missing = input.clone();
+            *missing.value_mut(binding.permission).unwrap() =
+                AbstractValue::Permission(p.with_availability(PermissionAvailability::Consumed));
+            assert!(matches!(
+                run(&missing, &mut LogicBudget::default()),
+                Err(ActionFailure::Rejected(PredicateError::MissingAuthority))
+            ));
+            // Even exhausting the last audit step keeps the receipt live.
+            let mut short = LogicBudget::default();
+            short.charge(budget.remaining() + 1).unwrap();
+            let mut copy = input.clone();
+            assert!(matches!(
+                copy.try_replace(|s| run(s, &mut short)),
+                Err(ActionFailure::Rejected(PredicateError::Budget))
+            ));
+            assert_eq!(copy, input);
+        } else {
+            assert!(checked.has_detached_head(holder));
+            assert_ne!(
+                checked.inductive_opening(holder),
+                input.inductive_opening(holder)
+            );
+            assert_eq!(
+                checked.value(binding.permission),
+                input.value(binding.permission)
+            );
+        }
+    }
+}
+
+#[test]
 fn n02_insertion_consumes_and_removal_returns_the_same_owner() {
     let source = crate::SourceFile::from_text(
         "ownership.nera",

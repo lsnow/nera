@@ -120,7 +120,12 @@ impl TransferBuilder<'_> {
                     }),
                 );
             }
-            if let Some(equal) = self.state.observed_address_equality(a, b) {
+            if let Some(equal) = self
+                .state
+                .observed_address_equality(a, b)
+                .or_else(|| self.state.opened_predecessor_matches(a, b))
+                .or_else(|| self.state.opened_predecessor_matches(b, a))
+            {
                 let value = equal == (predicate == VirIntegerPredicate::Equal);
                 return self.define(
                     result,

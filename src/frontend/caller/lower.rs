@@ -321,6 +321,34 @@ impl Context<'_> {
                     if let X::Call { callee, arguments } = &mut value.kind
                         && callee != "len"
                     {
+                        if let Some(key) = self.imports.words.get(callee) {
+                            // Never erase a computation, a move or a potentially
+                            // ill-typed argument. The initial profile admits only
+                            // an atomic word literal and a fresh result binding.
+                            if binding.is_none()
+                                || !matches!(
+                                    arguments.as_slice(),
+                                    [AstExpression {
+                                        kind: X::Integer {
+                                            explicit_usize: false,
+                                            ..
+                                        },
+                                        ..
+                                    }]
+                                )
+                            {
+                                return Err(reject(
+                                    "expected a bound word call with a u64 literal",
+                                ));
+                            }
+                            self.calls.push(ImportedCall {
+                                target: key.clone(),
+                                span: value.span,
+                            });
+                            *value = self.witness(T::U64, value.span)?;
+                            b.statements.push(s);
+                            continue;
+                        }
                         if let Some((key, protocol, op)) = self.imports.actions.get(callee) {
                             self.calls.push(ImportedCall {
                                 target: key.clone(),

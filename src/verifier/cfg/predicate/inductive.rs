@@ -173,13 +173,14 @@ pub(super) fn group_len(state: &ResourceState, actions: &[&crate::VirPredicateAc
     if tail != right || state.inductive_opening(right).is_none() {
         return 1;
     }
-    if state.inductive_opening(next).is_some() {
+    let detached = state.has_detached_head(next);
+    if !detached && state.inductive_opening(next).is_some() {
         if state.inductive_direct_child(next)
             != state.inductive_predicate_instance(right).map(|r| r.id())
         {
             return 2;
         }
-    } else if state.inductive_predicate_instance(next).is_none()
+    } else if (detached || state.inductive_predicate_instance(next).is_none())
         && let Some((left, t)) = step(2)
         && t == next
         && state.inductive_opening(left).is_some()

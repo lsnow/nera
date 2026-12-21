@@ -1,0 +1,61 @@
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+predicate Segment(root:ptr<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>) {
+    if (root == end) { before == last; }
+    else {
+        exists next:ptr<Node>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Segment(next,end,root,last);
+    }
+}
+fn main()->u64 {
+    let end=null<Node>();
+    let mut first=alloc<Node>(1); let second=alloc<Node>(1);
+    let start=&raw mut *first; let last=&raw mut *second;
+    first.value=20; first.prev=end; first.next=last;
+    second.value=22; second.prev=start; second.next=end;
+    fold Segment(end,end,last,last);
+    fold Segment(second,end,start,last);
+    fold Segment(first,end,end,last);
+    first=check_step(first,end,end,last);
+    unfold Segment(first,end,end,last);
+    unfold Segment(second,end,start,last);
+    assert first.next == last;
+    assert first.next != end;
+    assert second.prev == start;
+    assert second.next == end;
+    let answer=first.value+second.value;
+    free(first); free(second);
+    unfold Segment(end,end,last,last);
+    finish Segment(end,end,last,last);
+    finish Segment(second,end,start,last);
+    finish Segment(first,end,end,last);
+    return answer;
+}
+// One cursor step on an opaque segment of unknown length. Nothing
+// is exposed at the endpoint. A successor is borrowed, never owned.
+fn check_step(root:Own<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>)->Own<Node>
+    requires Segment(root,end,before,last); ensures Segment(result,end,before,last);
+{
+    let address=&raw mut *root;
+    if address!=end {
+        unfold Segment(root,end,before,last);
+        let next=root.next;
+        if next!=end {
+            let view=&mut *next;
+            unfold Segment(view,end,root,last);
+            let saved=view.prev;
+            assert view.prev==address;
+            view.prev=end;
+            view.prev=saved;
+            assert address==view.prev;
+            fold Segment(view,end,root,last);
+            fold Segment(root,end,before,last);
+            return root;
+        } else {
+            fold Segment(root,end,before,last);
+            return root;
+        }
+    }
+    return root;
+}

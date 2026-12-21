@@ -148,6 +148,11 @@ resource authority; the address alone grants no permission. General recursive
 resource calls, traversal, dynamic list construction, and whole-chain destruction
 remain unsupported.
 
+The [intrusive queue examples](examples/README.md#intrusive-queue-operations)
+cover removal from a three-member queue, moving a live node between lists,
+and borrowing one successor on a segment of unknown length. They do not yet
+verify a traversal loop over an arbitrary list.
+
 ### What node relinking verifies
 
 The [local example](spec/cases/verify/node-relink.nera) inserts a third node,

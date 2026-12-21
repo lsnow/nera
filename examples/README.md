@@ -204,6 +204,24 @@ generation numbers, or `app::cold` for destruction before payload initialization
 The [free-list checks](../tests/pool/shapes.rs) cover every legal ordering of
 these two slots, not arbitrary pool sizes.
 
+## Intrusive queue operations
+
+The [queue](../spec/cases/modules/intrusive/queue.nera) appends three nodes,
+removes the selected member and cleans up the remaining list. The [client](../spec/cases/modules/intrusive/app.nera)
+selects the middle node and returns `42`.
+
+```sh
+d=spec/cases/modules/intrusive
+cargo run --bin nera -- verify --module queue=$d/queue.nera --module app=$d/app.nera --entry app::main
+cargo run --bin nera -- run --module queue=$d/queue.nera --module app=$d/app.nera --entry app::main
+cargo run --bin nera -- verify spec/cases/verify/intrusive-transfer.nera
+cargo run --bin nera -- verify spec/cases/verify/intrusive-step.nera
+```
+
+The transfer example moves a live node to another list and back. The step
+example borrows a successor and restores its back link before returning the
+segment. Neither example implements arbitrary-length traversal and cleanup.
+
 ## Splitting and merging buddy blocks
 
 The [allocator](../spec/cases/modules/buddy/buddy.nera) rounds requests of one
