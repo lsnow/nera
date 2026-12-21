@@ -258,7 +258,10 @@ impl AbstractLoanAuthority {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AbstractLoan {
     pub(super) provenance: AbstractProvenance,
+    // Immutable site bound. A projected call loan can select a different
+    // subrange in each return world without changing its parent or site.
     pub(super) range: ByteRange,
+    projected_slice: bool,
     pub(super) footprint: Option<MemoryFootprint>,
     pub(super) kind: VirLoanKind,
     pub(super) region: VirBorrowRegionId,
@@ -280,6 +283,7 @@ impl AbstractLoan {
         Self {
             provenance,
             range,
+            projected_slice: false,
             footprint: None,
             kind,
             region,
@@ -296,7 +300,26 @@ impl AbstractLoan {
 
     #[must_use]
     pub const fn range(&self) -> ByteRange {
+        if self.projected_slice
+            && let Some(f) = self.footprint
+        {
+            return f.envelope;
+        }
         self.range
+    }
+
+    /// Only a checked call projection can introduce a varying selection.
+    /// Keep ordinary VIR loans subject to exact metadata equality.
+    pub(in crate::verifier) fn with_slice_selection(mut self, site: ByteRange) -> Option<Self> {
+        if self.parent.is_none()
+            || self.footprint?.envelope != self.range
+            || !site.contains(self.range)
+        {
+            return None;
+        }
+        self.range = site;
+        self.projected_slice = true;
+        Some(self)
     }
 
     pub const fn footprint(&self) -> Option<MemoryFootprint> {
@@ -449,6 +472,7 @@ impl AbstractLoan {
 
     pub(super) fn join(&self, other: &Self, loan: VirLoanId) -> Result<Self, ResourceJoinError> {
         if self.range != other.range
+            || self.projected_slice != other.projected_slice
             || self.kind != other.kind
             || self.region != other.region
             || self.parent != other.parent

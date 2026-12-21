@@ -1,0 +1,237 @@
+module buddy;
+
+// One order-2 root or two order-1 buddies. Units are u64 words.
+// mode: 0 free root, 1 left, 2 right, 3 whole, 4 both children.
+pub opaque struct Heap {
+    anchor:u64, mode:usize, left:u64, right:u64,
+    data:[u64;4],
+}
+// A coordinate for this live heap, never permission to dereference origin.
+// kind: 0 failed request, 1 left, 2 right, 3 whole.
+pub struct Block {origin:ptr<u64>,kind:usize,stamp:u64,}
+
+pub predicate Ready(p:ptr<Heap>) {
+    owns(p);
+    initialized(p.anchor,0..1);
+    initialized(p.mode,0..1);
+    initialized(p.left,0..1);
+    initialized(p.right,0..1);
+    initialized(p.data,0..4);
+}
+
+pub fn create()->Own<Heap>
+ensures Ready(result);
+ensures result.mode==0usize;
+ensures result.left==0;
+ensures result.right==0;
+{
+    let p=alloc<Heap>(1);
+    p.anchor=0;
+    p.mode=0usize;
+    p.left=0;
+    p.right=0;
+    p.data=[0;4];
+    fold Ready(p);
+    return p;
+}
+
+// Round 1..2 up to a child, 3..4 to the root. Reject everything else
+// before doing any size arithmetic. Left and root share a generation.
+pub fn allocate(p:&mut Heap,words:usize)->Block
+requires Ready(p);
+ensures Ready(p);
+ensures old(p.left)<=p.left;
+ensures old(p.right)<=p.right;
+{
+    unfold Ready(p);
+    let origin=&raw mut p.anchor;
+    let mode=p.mode;
+    if words>0usize {
+        if words<=2usize {
+            if mode==1usize {
+                if p.right<18446744073709551615 {
+                    let g=p.right+1;
+                    p.right=g;
+                    p.mode=4usize;
+                    fold Ready(p);
+                    return Block {origin:origin,kind:2usize,stamp:g};
+                }
+            }
+            if mode==0usize {
+                if p.left<18446744073709551615 {
+                    let g=p.left+1;
+                    p.left=g;
+                    p.mode=1usize;
+                    fold Ready(p);
+                    return Block {origin:origin,kind:1usize,stamp:g};
+                }
+            }
+            if mode==2usize {
+                if p.left<18446744073709551615 {
+                    let g=p.left+1;
+                    p.left=g;
+                    p.mode=4usize;
+                    fold Ready(p);
+                    return Block {origin:origin,kind:1usize,stamp:g};
+                }
+            }
+        } else {
+            if words<=4usize {
+                if mode==0usize {
+                    if p.left<18446744073709551615 {
+                        let g=p.left+1;
+                        p.left=g;
+                        p.mode=3usize;
+                        fold Ready(p);
+                        return Block {origin:origin,kind:3usize,stamp:g};
+                    }
+                }
+            }
+        }
+    }
+    fold Ready(p);
+    return Block {origin:origin,kind:0usize,stamp:0};
+}
+
+pub fn deallocate(p:&mut Heap,b:Block)->bool
+requires Ready(p);
+ensures Ready(p);
+ensures p.left==old(p.left);
+ensures p.right==old(p.right);
+ensures result || p.mode==old(p.mode);
+{
+    unfold Ready(p);
+    let same=b.origin==&raw mut p.anchor;
+    let kind=b.kind;
+    let stamp=b.stamp;
+    let mode=p.mode;
+    if same {
+        if kind==1usize {
+            let current=p.left;
+            if current==stamp {
+                if mode==4usize {
+                    assert same;
+                    assert kind==1usize;
+                    assert current==stamp;
+                    p.mode=2usize;
+                    fold Ready(p);
+                    return true;
+                }
+                if mode==1usize {
+                    assert same;
+                    assert kind==1usize;
+                    assert current==stamp;
+                    p.mode=0usize;
+                    fold Ready(p);
+                    return true;
+                }
+            }
+        }
+        if kind==2usize {
+            let current=p.right;
+            if current==stamp {
+                if mode==4usize {
+                    assert same;
+                    assert kind==2usize;
+                    assert current==stamp;
+                    p.mode=1usize;
+                    fold Ready(p);
+                    return true;
+                }
+                if mode==2usize {
+                    assert same;
+                    assert kind==2usize;
+                    assert current==stamp;
+                    p.mode=0usize;
+                    fold Ready(p);
+                    return true;
+                }
+            }
+        }
+        if kind==3usize {
+            let current=p.left;
+            if current==stamp {
+                if mode==3usize {
+                    assert same;
+                    assert kind==3usize;
+                    assert current==stamp;
+                    p.mode=0usize;
+                    fold Ready(p);
+                    return true;
+                }
+            }
+        }
+    }
+    fold Ready(p);
+    return false;
+}
+
+pub fn view(p:&mut Heap,b:Block)->&mut [u64]
+requires Ready(p);
+ensures Ready(p);
+ensures len(result)==0usize || len(result)==2usize || len(result)==4usize;
+writes ();
+{
+    unfold Ready(p);
+    let same=b.origin==&raw mut p.anchor;
+    let kind=b.kind;
+    let stamp=b.stamp;
+    let mode=p.mode;
+    if same {
+        if kind==1usize {
+            let current=p.left;
+            if current==stamp {
+                let mut live=mode==1usize;
+                if mode==4usize {live=true;}
+                if live {
+                    assert same;
+                    assert kind==1usize;
+                    assert current==stamp;
+                    let left=&mut p.data[0usize..2usize];
+                    fold Ready(p);
+                    return left;
+                }
+            }
+        }
+        if kind==2usize {
+            let current=p.right;
+            if current==stamp {
+                let mut live=mode==2usize;
+                if mode==4usize {live=true;}
+                if live {
+                    assert same;
+                    assert kind==2usize;
+                    assert current==stamp;
+                    let right=&mut p.data[2usize..4usize];
+                    fold Ready(p);
+                    return right;
+                }
+            }
+        }
+        if kind==3usize {
+            let current=p.left;
+            if current==stamp {
+                if mode==3usize {
+                    assert same;
+                    assert kind==3usize;
+                    assert current==stamp;
+                    let root=&mut p.data[0usize..4usize];
+                    fold Ready(p);
+                    return root;
+                }
+            }
+        }
+    }
+    let empty=&mut p.data[0usize..0usize];
+    fold Ready(p);
+    return empty;
+}
+
+pub fn destroy(p:Own<Heap>)
+requires Ready(p);
+{
+    unfold Ready(p);
+    free(p);
+    finish Ready(p);
+    return;
+}

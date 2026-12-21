@@ -270,9 +270,9 @@ impl TransferBuilder<'_> {
                             parent.set_activity(LoanActivity::Suspended);
                         }
                     }
-                    // Use the checked summary's actual permission range. A
-                    // whole-parent footprint would hide the exported subview;
-                    // an envelope alone must never become access authority.
+                    // Keep the actual exported subview in the permission and
+                    // footprint. Its offset and length may differ across
+                    // return worlds of the very same call and parent.
                     let (start, end) = permission
                         .range()
                         .bounds()
@@ -295,19 +295,23 @@ impl TransferBuilder<'_> {
                         range: permission.range(),
                         envelope,
                     };
-                    self.state.define_next_loan_instance(
-                        child_id,
-                        AbstractLoan::new(
-                            parent.provenance(),
-                            envelope,
-                            child_kind,
-                            parent.region(),
-                            Some(parent_id),
-                            LoanActivity::Active,
-                        )
-                        .with_footprint(Some(footprint))
-                        .with_authority(result.id),
-                    )?;
+                    let mut child = AbstractLoan::new(
+                        parent.provenance(),
+                        envelope,
+                        child_kind,
+                        parent.region(),
+                        Some(parent_id),
+                        LoanActivity::Active,
+                    )
+                    .with_footprint(Some(footprint))
+                    .with_authority(result.id);
+                    if abi.borrow_result().is_some_and(|relation| {
+                        matches!(relation.projection, crate::BorrowProjection::ArraySlice { .. })
+                    }) {
+                        child = child.with_slice_selection(parent.range())
+                            .ok_or(TransferError::InvalidDerivedRange)?;
+                    }
+                    self.state.define_next_loan_instance(child_id, child)?;
                     *self
                         .state
                         .value_mut(result.id)

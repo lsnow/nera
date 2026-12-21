@@ -123,6 +123,10 @@ storage without reallocating it. It checks pool identity, slot occupancy and
 generation before reading or returning a slot. The example covers partial
 initialization, stale tickets and free-list integrity.
 
+The [two-level buddy allocator](examples/README.md#splitting-and-merging-buddy-blocks)
+splits one 32-byte payload into two 16-byte blocks and merges them on return.
+Clients borrow one mutable slice at a time, without access to the heap header.
+
 ### Inductive resources
 
 The preview supports a bounded inductive predicate profile: an empty base case

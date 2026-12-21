@@ -1,0 +1,112 @@
+module app;
+use buddy::Heap;
+use buddy::Ready;
+use buddy::Block;
+use buddy::create;
+use buddy::allocate;
+use buddy::view;
+use buddy::deallocate;
+use buddy::destroy;
+
+// End the exclusive loan before another allocator operation. No access to
+// headers or physical offsets is needed to use either size class.
+fn store(p:&mut Heap,b:Block,value:u64)->bool
+requires Ready(p);
+ensures Ready(p);
+{
+    let part=view(&mut *p,b);
+    if len(part)==2usize {
+        part[1]=value;
+        return true;
+    }
+    return false;
+}
+fn inspect(p:&mut Heap,b:Block)->u64
+requires Ready(p);
+ensures Ready(p);
+{
+    let part=view(&mut *p,b);
+    if len(part)==2usize {return part[1];}
+    if len(part)==4usize {return part[1]+part[3];}
+    return 0;
+}
+fn main()->u64 {
+    let p=create();
+    let a=allocate(&mut *p,1usize);
+    let b=allocate(&mut *p,2usize);
+    let x=store(&mut *p,a,12);
+    let y=store(&mut *p,b,30);
+    let freed=deallocate(&mut *p,a);
+    let busy=allocate(&mut *p,3usize);
+    let peer=inspect(&mut *p,b);
+    let merged=deallocate(&mut *p,b);
+    let big=allocate(&mut *p,3usize);
+    let total=inspect(&mut *p,big);
+    let done=deallocate(&mut *p,big);
+    destroy(p);
+    if x {if y {if freed {if merged {if done {
+        if busy.kind==0usize {if peer==30 {if big.kind==3usize {return total;}}}
+    }}}}}
+    return 0;
+}
+fn reverse()->u64 {
+    let p=create();
+    let a=allocate(&mut *p,2usize);
+    let b=allocate(&mut *p,2usize);
+    let full=allocate(&mut *p,1usize);
+    let right=deallocate(&mut *p,b);
+    let again=deallocate(&mut *p,b);
+    let left=deallocate(&mut *p,a);
+    let big=allocate(&mut *p,4usize);
+    let conflict=allocate(&mut *p,2usize);
+    let done=deallocate(&mut *p,big);
+    destroy(p);
+    if again {return 0;}
+    if right {if left {if done {
+        if full.kind==0usize {if big.kind==3usize {if conflict.kind==0usize {return 42;}}}
+    }}}
+    return 0;
+}
+fn reuse()->u64 {
+    let p=create();
+    let a=allocate(&mut *p,1usize);
+    let b=allocate(&mut *p,1usize);
+    let dropped=deallocate(&mut *p,a);
+    let c=allocate(&mut *p,1usize);
+    let ok=store(&mut *p,c,42);
+    let stale=deallocate(&mut *p,a);
+    let old=inspect(&mut *p,a);
+    let value=inspect(&mut *p,c);
+    destroy(p);
+    if stale {return 0;}
+    if dropped {if ok {if old==0 {if b.kind==2usize {if a.stamp<c.stamp {return value;}}}}}
+    return 0;
+}
+fn limits()->u64 {
+    let p=create();
+    let zero=allocate(&mut *p,0usize);
+    let huge=allocate(&mut *p,18446744073709551615usize);
+    let invalid=deallocate(&mut *p,huge);
+    let big=allocate(&mut *p,4usize);
+    let ok=deallocate(&mut *p,big);
+    destroy(p);
+    if invalid {return 0;}
+    if zero.kind==0usize {if huge.kind==0usize {if ok {return 42;}}}
+    return 0;
+}
+fn foreign()->u64 {
+    let p=create();
+    let q=create();
+    let a=allocate(&mut *p,1usize);
+    let b=allocate(&mut *q,1usize);
+    let ok=store(&mut *p,a,42);
+    let denied=store(&mut *p,b,1);
+    let wrong=deallocate(&mut *p,b);
+    let value=inspect(&mut *p,a);
+    destroy(q);
+    destroy(p);
+    if denied {return 0;}
+    if wrong {return 0;}
+    if ok {return value;}
+    return 0;
+}

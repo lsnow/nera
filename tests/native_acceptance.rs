@@ -209,6 +209,26 @@ fn n05_native_replacements_check_cleanup_independently_of_return_value() {
     assert_eq!(run_resource_ledger(&assembly, 3, Some(321)), 124);
 }
 
+#[path = "support/buddy.rs"]
+mod buddy;
+
+#[test]
+fn buddy_split_and_coalescing_share_one_backing_per_heap() {
+    let (lib, app) = buddy::saturated();
+    let ordinary = buddy::CASES.map(|(entry, n, order)| (buddy::LIB, buddy::APP, entry, n, order));
+    for (source, client, entry, allocations, order) in
+        ordinary
+            .into_iter()
+            .chain([(lib.as_str(), app.as_str(), "app::main", 1, 1)])
+    {
+        let compiler = buddy::full(source, client, entry);
+        let analysis = compiler.analyze("app").unwrap();
+        let unit = analysis.frontend().vir().unwrap();
+        assert_interpreter_matches_native(entry, unit);
+        assert_program_resource_ledger(unit, allocations, Some(order));
+    }
+}
+
 #[path = "support/pool.rs"]
 mod pool;
 

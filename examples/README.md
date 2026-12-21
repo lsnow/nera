@@ -204,6 +204,24 @@ generation numbers, or `app::cold` for destruction before payload initialization
 The [free-list checks](../tests/pool/shapes.rs) cover every legal ordering of
 these two slots, not arbitrary pool sizes.
 
+## Splitting and merging buddy blocks
+
+The [allocator](../spec/cases/modules/buddy/buddy.nera) rounds requests of one
+or two `u64` words to a half block and three or four to the whole payload.
+The [client](../spec/cases/modules/buddy/app.nera) writes 12 and 30 into the
+two halves, returns both, then reads their sum through a whole-block view.
+
+```sh
+d=spec/cases/modules/buddy
+cargo run --bin nera -- verify --module buddy=$d/buddy.nera --module app=$d/app.nera --entry app::main
+cargo run --bin nera -- run --module buddy=$d/buddy.nera --module app=$d/app.nera --entry app::main
+```
+
+Expected return: `42`. Try `app::reverse`, `app::reuse`, `app::limits` or
+`app::foreign` for the opposite release order, stale blocks, invalid request
+sizes or blocks from another heap. The [transition checks](../tests/buddy/transitions.rs)
+cover all five occupancy states for this two-level layout.
+
 ## Node relinking across modules
 
 This additional conformance case illustrates why execution and verification

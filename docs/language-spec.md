@@ -837,6 +837,13 @@ after destruction and address reuse. The provider can be verified separately,
 but this by-value protocol still requires the complete module sources for
 client verification.
 
+The [buddy allocator](../spec/cases/modules/buddy/buddy.nera) uses a similar
+by-value `Block` protocol. A mutable view requires a borrow of the live heap.
+For a checked `ArraySlice` return, different outcomes of one call may select
+different subranges of the same parent loan. The parent range bounds the loan
+site; it does not grant access to the entire range. Joining two possible
+slices cannot turn their enclosing interval into a writable permission.
+
 `VerifiedCaller::check_reuse` compares all direct dependencies. It accepts
 exact matches and restricted changes such as relaxing an unsigned count bound,
 adding pure guarantees, or narrowing visible effects. Unknown implications are
@@ -943,7 +950,7 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v178; HIR is
+execution alone is not a resource proof. Summary schema/profile is v179; HIR is
 V64, VIR is V70, and the erased runtime dump remains v27.
 
 A resource transition publishes its new state only after all required checks

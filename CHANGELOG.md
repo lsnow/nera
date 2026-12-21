@@ -4,6 +4,12 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Added a two-level buddy allocator with checks for splitting, coalescing,
+  generation exhaustion, alignment and separation from heap metadata.
+- Fixed joins when one call returns different slices of the same array.
+  Summary profile v179 keeps the loan site separate from the permissions
+  for each returned slice.
+
 - Added a two-slot object pool with generation checks, partial initialization
   and free-list verification across all legal shapes for this capacity.
 - Distinguished caller-provided indirect result buffers from input parameters
