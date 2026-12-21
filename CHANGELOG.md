@@ -4,6 +4,11 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Added a two-slot object pool with generation checks, partial initialization
+  and free-list verification across all legal shapes for this capacity.
+- Distinguished caller-provided indirect result buffers from input parameters
+  and fresh allocations in verified module effects.
+
 - Added a bump arena that grows once from four to eight slots. Tests cover
   disjoint reservations, exhaustion, retry, expired views, and native cleanup.
 - Extended independent verification to calls that consume one sealed owner

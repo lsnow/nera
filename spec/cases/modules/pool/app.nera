@@ -1,0 +1,74 @@
+module app;
+use pool::Pool;
+use pool::Ready;
+use pool::Ticket;
+use pool::create;
+use pool::take;
+use pool::get;
+use pool::put;
+use pool::destroy;
+
+fn main()->u64 {
+    let p=create();
+    let a=take(&mut *p,11);
+    let b=take(&mut *p,30);
+    let returned=put(&mut *p,a);
+    let duplicate=put(&mut *p,a);
+    let c=take(&mut *p,12);
+    let stale=put(&mut *p,a);
+    let expired=get(&mut *p,a);
+    let total=get(&mut *p,b)+get(&mut *p,c);
+    destroy(p);
+    if duplicate {return 0;}
+    if stale {return 0;}
+    if returned {
+        if a.slot==c.slot {
+            if a.generation<c.generation {
+                if expired==0 {return total;}
+            }
+        }
+    }
+    return 0;
+}
+
+fn lifo()->u64 {
+    let p=create();
+    let a=take(&mut *p,1);
+    let b=take(&mut *p,2);
+    let full=take(&mut *p,3);
+    let rejected=put(&mut *p,full);
+    let x=put(&mut *p,a);
+    let y=put(&mut *p,b);
+    let first=take(&mut *p,20);
+    let second=take(&mut *p,22);
+    let total=get(&mut *p,first)+get(&mut *p,second);
+    destroy(p);
+    if rejected {return 0;}
+    if full.slot==2usize {
+        if x {if y {
+            if first.slot==1usize {if second.slot==0usize {return total;}}
+        }}
+    }
+    return 0;
+}
+
+fn foreign()->u64 {
+    let p=create();
+    let q=create();
+    let a=take(&mut *p,17);
+    let b=take(&mut *q,25);
+    let wrong=get(&mut *q,a);
+    let rejected=put(&mut *q,a);
+    let total=get(&mut *p,a)+get(&mut *q,b);
+    destroy(q);
+    destroy(p);
+    if rejected {return 0;}
+    if wrong==0 {return total;}
+    return 0;
+}
+
+fn cold()->u64 {
+    let p=create();
+    destroy(p);
+    return 42;
+}

@@ -824,6 +824,19 @@ an empty slice does not advance the cursor. This is distinct from allocation
 failure, which aborts. The independent client cannot assume that a request
 succeeds or that migration preserves individual element values.
 
+For indirect aggregate returns, `EffectTarget::ResultBuffer(i)` identifies
+caller-provided storage for logical result `i`. The validated ABI binds this
+effect to the buffer's pointer slot, not its permission slot. The buffer is
+neither a fresh allocation nor a source parameter. An effect that releases
+this storage is rejected.
+
+The [object pool](../spec/cases/modules/pool/pool.nera) returns a `Ticket`
+by value. Its raw address is used only for comparison, never as access
+authority. A ticket is scoped to a live pool; it does not establish identity
+after destruction and address reuse. The provider can be verified separately,
+but this by-value protocol still requires the complete module sources for
+client verification.
+
 `VerifiedCaller::check_reuse` compares all direct dependencies. It accepts
 exact matches and restricted changes such as relaxing an unsigned count bound,
 adding pure guarantees, or narrowing visible effects. Unknown implications are

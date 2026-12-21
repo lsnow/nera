@@ -9,6 +9,9 @@ use crate::verifier::summary::{
 pub enum EffectTarget {
     /// Conservatively covers the entire logical input, not a private offset.
     Parameter(u32),
+    /// Caller-provided storage for an indirect aggregate result, indexed by
+    /// logical result. Not a source argument or a fresh allocation.
+    ResultBuffer(u32),
     /// Some fresh storage. Not an allocation identity or a freshness proof.
     Fresh,
 }
@@ -157,7 +160,10 @@ pub(crate) fn module_effects(
         if let Some(fact) = sealed_exit(body) {
             exits.insert(key.clone(), fact);
         }
-        result.insert(key, project(&body.effects, abi.parameters())?);
+        result.insert(
+            key,
+            project(&body.effects, abi.parameters(), abi.results())?,
+        );
     }
     if result.keys().ne(summary.contracts().functions.keys()) {
         return Err(invalid("incomplete effect projection"));
@@ -168,6 +174,7 @@ pub(crate) fn module_effects(
 fn project(
     effects: &SummaryEffects,
     parameters: &[crate::VirAbiBinding],
+    results: &[crate::VirAbiBinding],
 ) -> Result<ObservedEffects> {
     let target = |resource: &ResourceName| match resource {
         ResourceName::Fresh(_) => Ok(EffectTarget::Fresh),
@@ -177,11 +184,22 @@ fn project(
         } if payload_offsets.is_empty() => {
             let slot =
                 u32::try_from(*parameter).map_err(|_| invalid("invalid effect parameter"))?;
-            let i = parameters
+            if let Some(i) = parameters
                 .iter()
                 .position(|p| p.parameter_slots().contains(&slot))
+            {
+                return Ok(EffectTarget::Parameter(i as u32));
+            }
+            // The validated ABI appends (pointer, permission) input pairs
+            // for indirect returns. Only the pointer names the buffer.
+            let i = results
+                .iter()
+                .position(|r| {
+                    matches!(r.value(), crate::VirAbiValue::IndirectAggregate { .. })
+                        && matches!(r.parameter_slots(), [ptr, _] if *ptr == slot)
+                })
                 .ok_or(invalid("unbound effect parameter"))?;
-            Ok(EffectTarget::Parameter(i as u32))
+            Ok(EffectTarget::ResultBuffer(i as u32))
         }
         _ => Err(invalid("unsupported nested effect")),
     };
@@ -205,7 +223,15 @@ fn project(
     Ok(ObservedEffects {
         may_read: footprints(&effects.may_read)?,
         may_write: footprints(&effects.may_write)?,
-        may_free: frees.iter().map(target).collect::<Result<_>>()?,
+        may_free: frees
+            .iter()
+            .map(|r| match target(r)? {
+                EffectTarget::ResultBuffer(_) => {
+                    Err(invalid("cannot release an indirect result buffer"))
+                }
+                t => Ok(t),
+            })
+            .collect::<Result<_>>()?,
     })
 }
 
@@ -282,13 +308,54 @@ mod tests {
         });
     }
     #[test]
+    fn indirect_result_effects_require_the_exact_abi_pointer_slot() {
+        let source = crate::SourceFile::from_text(
+            "out.nera",
+            "fn main()->u64 {let t=triple(1);return t.x;} struct Triple {x:u64,y:u64,z:u64,} fn triple(n:u64)->Triple {return Triple{x:n,y:n,z:n};}",
+        );
+        let v = crate::verification::verify_source(&source, Default::default());
+        assert!(v.is_checked());
+        let runtime = &v.validated_unit().unwrap().as_unit().runtime;
+        let f = &runtime.functions[1];
+        let abi = &runtime.abis.function(f.id).unwrap().signature;
+        let [pointer, permission] = abi.results()[0].parameter_slots() else {
+            panic!()
+        };
+        let effects = &v.verification().unwrap().functions()[&f.id]
+            .summary()
+            .effects;
+        let observed = project(effects, abi.parameters(), abi.results()).unwrap();
+        assert_eq!(observed.may_write, [EffectTarget::ResultBuffer(0)].into());
+        assert!(project(effects, abi.parameters(), &[]).is_err());
+        let input = |slot: u32| ResourceName::Input {
+            parameter: slot as usize,
+            payload_offsets: vec![],
+        };
+        let mut bad = effects.clone();
+        bad.may_free = Knowledge::Known(vec![input(*pointer)]);
+        assert_eq!(
+            project(&bad, abi.parameters(), abi.results()),
+            Err(invalid("cannot release an indirect result buffer"))
+        );
+        let mut bad = effects.clone();
+        let Knowledge::Known(writes) = &mut bad.may_write else {
+            panic!()
+        };
+        writes[0].resource = input(*permission);
+        assert_eq!(
+            project(&bad, abi.parameters(), abi.results()),
+            Err(invalid("unbound effect parameter"))
+        );
+    }
+
+    #[test]
     fn absent_or_unbound_effects_are_not_empty() {
         let empty = SummaryEffects {
             may_read: Knowledge::Known(vec![]),
             may_write: Knowledge::Known(vec![]),
             may_free: Knowledge::Known(vec![]),
         };
-        assert!(project(&empty, &[]).unwrap().may_free.is_empty());
+        assert!(project(&empty, &[], &[]).unwrap().may_free.is_empty());
         for effects in [
             SummaryEffects {
                 may_free: Knowledge::Unknown,
@@ -317,7 +384,7 @@ mod tests {
                 ..empty
             },
         ] {
-            assert!(project(&effects, &[]).is_err());
+            assert!(project(&effects, &[], &[]).is_err());
         }
     }
 }

@@ -1,0 +1,195 @@
+module pool;
+
+// Two reusable u64 slots. The head and links use 2 for the end of the
+// free list. A link equal to 3 marks a checked-out slot, never a successor.
+pub opaque struct Pool {
+    // A dedicated address for identity comparisons, not a link or payload.
+    anchor:u64, head:usize, next0:usize, next1:usize,
+    gen0:u64, gen1:u64,
+    initialized_count:usize, slots:[u64;2],
+}
+// Coordinates only, scoped to the live pool. Never dereference origin.
+pub struct Ticket { origin:ptr<u64>, slot:usize, generation:u64, }
+
+pub predicate Ready(p:ptr<Pool>) {
+    owns(p);
+    initialized(p.anchor,0..1);
+    initialized(p.head,0..1);
+    initialized(p.next0,0..1);
+    initialized(p.next1,0..1);
+    initialized(p.gen0,0..1);
+    initialized(p.gen1,0..1);
+    initialized(p.initialized_count,0..1);
+    initialized(p.slots,0usize..p.initialized_count);
+    p.initialized_count<=2usize;
+}
+
+pub fn create()->Own<Pool>
+ensures Ready(result);
+ensures result.head==0usize;
+ensures result.next0==1usize;
+ensures result.next1==2usize;
+ensures result.gen0==0;
+ensures result.gen1==0;
+ensures result.initialized_count==0usize;
+{
+    let p=alloc<Pool>(1);
+    p.anchor=0;
+    p.head=0usize;
+    p.next0=1usize;
+    p.next1=2usize;
+    p.gen0=0;
+    p.gen1=0;
+    p.initialized_count=0usize;
+    fold Ready(p);
+    return p;
+}
+
+// Pop only from the head. Refuse a saturated head rather than wrap a
+// generation or skip a node. Slot 2 denotes a failed request.
+pub fn take(p:&mut Pool,value:u64)->Ticket
+requires Ready(p);
+ensures Ready(p);
+ensures old(p.gen0)<=p.gen0;
+ensures old(p.gen1)<=p.gen1;
+{
+    unfold Ready(p);
+    let id=&raw mut p.anchor;
+    let i=p.head;
+    if i==0usize {
+        if p.gen0<18446744073709551615 {
+            let g=p.gen0+1;
+            p.gen0=g;
+            p.head=p.next0;
+            p.next0=3usize;
+            p.slots[0]=value;
+            // Commit the whole page on first use, never clobber a live peer.
+            if p.initialized_count<2usize {p.slots[1]=0;}
+            p.initialized_count=2usize;
+            fold Ready(p);
+            return Ticket {origin:id,slot:0usize,generation:g};
+        }
+    }
+    if i==1usize {
+        if p.gen1<18446744073709551615 {
+            if p.initialized_count>0usize {
+                let g=p.gen1+1;
+                p.gen1=g;
+                p.head=p.next1;
+                p.next1=3usize;
+                p.slots[1]=value;
+                p.initialized_count=2usize;
+                fold Ready(p);
+                return Ticket {origin:id,slot:1usize,generation:g};
+            }
+        }
+    }
+    fold Ready(p);
+    return Ticket {origin:id,slot:2usize,generation:0};
+}
+
+pub fn put(p:&mut Pool,t:Ticket)->bool
+requires Ready(p);
+ensures Ready(p);
+ensures p.gen0==old(p.gen0);
+ensures p.gen1==old(p.gen1);
+ensures p.initialized_count==old(p.initialized_count);
+ensures result || p.head==old(p.head);
+ensures !result || ((p.head==0usize && p.next0==old(p.head)) || (p.head==1usize && p.next1==old(p.head)));
+{
+    unfold Ready(p);
+    let same=t.origin==&raw mut p.anchor;
+    let index=t.slot;
+    let generation=t.generation;
+    if same {
+        if index==0usize {
+            if p.next0==3usize {
+                let current=p.gen0;
+                if current==generation {
+                    assert same;
+                    assert index==0usize;
+                    assert p.next0==3usize;
+                    assert current==generation;
+                    p.next0=p.head;
+                    p.head=0usize;
+                    fold Ready(p);
+                    return true;
+                }
+            }
+        }
+        if index==1usize {
+            if p.next1==3usize {
+                let current=p.gen1;
+                if current==generation {
+                    assert same;
+                    assert index==1usize;
+                    assert p.next1==3usize;
+                    assert current==generation;
+                    p.next1=p.head;
+                    p.head=1usize;
+                    fold Ready(p);
+                    return true;
+                }
+            }
+        }
+    }
+    fold Ready(p);
+    return false;
+}
+
+// Invalid tickets read as zero. Only the exclusive loan supplies access.
+pub fn get(p:&mut Pool,t:Ticket)->u64
+requires Ready(p);
+ensures Ready(p);
+writes ();
+{
+    unfold Ready(p);
+    let same=t.origin==&raw mut p.anchor;
+    let index=t.slot;
+    let generation=t.generation;
+    if same {
+        if index==0usize {
+            if p.next0==3usize {
+                let current=p.gen0;
+                if current==generation {
+                    if p.initialized_count>0usize {
+                        assert same;
+                        assert index==0usize;
+                        assert p.next0==3usize;
+                        assert current==generation;
+                        let v=p.slots[0];
+                        fold Ready(p);
+                        return v;
+                    }
+                }
+            }
+        }
+        if index==1usize {
+            if p.next1==3usize {
+                let current=p.gen1;
+                if current==generation {
+                    if p.initialized_count>1usize {
+                        assert same;
+                        assert index==1usize;
+                        assert p.next1==3usize;
+                        assert current==generation;
+                        let v=p.slots[1];
+                        fold Ready(p);
+                        return v;
+                    }
+                }
+            }
+        }
+    }
+    fold Ready(p);
+    return 0;
+}
+
+pub fn destroy(p:Own<Pool>)
+requires Ready(p);
+{
+    unfold Ready(p);
+    free(p);
+    finish Ready(p);
+    return;
+}

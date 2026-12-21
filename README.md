@@ -118,6 +118,11 @@ cannot be used to access the new storage. The verifier checks alignment,
 disjoint reservations, and cursor preservation. It does not prove that every
 copied element equals its original value.
 
+The [two-slot object pool](examples/README.md#reusing-object-pool-slots) reuses
+storage without reallocating it. It checks pool identity, slot occupancy and
+generation before reading or returning a slot. The example covers partial
+initialization, stale tickets and free-list integrity.
+
 ### Inductive resources
 
 The preview supports a bounded inductive predicate profile: an empty base case

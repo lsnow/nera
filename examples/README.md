@@ -186,6 +186,24 @@ five. `app::cancel` fills the original region and releases it without growing.
 Both also return 49, but the ledger observes two releases for growth and only
 one for cancellation.
 
+## Reusing object pool slots
+
+The [client](../spec/cases/modules/pool/app.nera) returns a slot, tries to
+return it twice, then reuses it. The [pool](../spec/cases/modules/pool/pool.nera)
+rejects the old ticket because the slot's generation has changed.
+
+```sh
+d=spec/cases/modules/pool
+cargo run --bin nera -- verify --module pool=$d/pool.nera --module app=$d/app.nera --entry app::main
+cargo run --bin nera -- run --module pool=$d/pool.nera --module app=$d/app.nera --entry app::main
+```
+
+Expect `Checked` and a return value of 42. Try `app::lifo` for exhaustion and
+reverse-order reuse, `app::foreign` for two live pools with matching slot and
+generation numbers, or `app::cold` for destruction before payload initialization.
+The [free-list checks](../tests/pool/shapes.rs) cover every legal ordering of
+these two slots, not arbitrary pool sizes.
+
 ## Node relinking across modules
 
 This additional conformance case illustrates why execution and verification
