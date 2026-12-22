@@ -214,6 +214,7 @@ fn check_record<'state>(
             &parameters,
             &witnesses,
             &Observations {
+                retired_back_link: None,
                 state,
                 memory: &record.memory,
                 shape,

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 mod abi;
+mod attachment;
 mod contract;
 #[cfg(test)]
 mod tests;
@@ -101,6 +102,20 @@ fn lower_sources(
     modules: bool,
 ) -> Result<ValidatedVirUnit, FrontendFailure> {
     let unit = lower_raw_sources(hir, sources, modules)?;
+    for function in &unit.runtime.functions {
+        if function
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .any(|i| matches!(i.instruction, VirInstruction::PermissionDetach { .. }))
+            && !crate::vir::inductive_interface::consumes_segment(&unit, function.id)
+        {
+            return Err(FrontendFailure::unsupported(
+                function.source_span,
+                "owner detach requires a consuming segment tail jump",
+            ));
+        }
+    }
     let invariant_sources: Vec<_> = unit
         .specs
         .loop_invariants()
@@ -129,7 +144,7 @@ fn lower_sources(
             let declaration = hir.predicate(crate::HirPredicateId::new(id.get()));
             let mut failure = FrontendFailure::unsupported(
                 declaration.map_or(hir.entry_function().span, |p| p.span),
-                "inductive predicate definitions require recursive resource validation; program is outside the bounded acyclic action profile, unchanged-owner relay profile or borrowed leaf-call profile",
+                "inductive predicate definitions require recursive resource validation; program is outside the bounded acyclic action profile, unchanged-owner relay profile, borrowed leaf-call profile or head-consuming leaf profile",
             );
             if modules {
                 failure.source = declaration.map(|p| VirSourceId::new(p.module.get()));
@@ -964,7 +979,10 @@ impl<'hir> Lowerer<'hir> {
             .into_iter()
             .collect::<Vec<_>>();
         let live_outs = statement_live_outs(block, &retained, &self.active_loop_liveness())?;
-        for (statement, live_after) in block.statements.iter().zip(live_outs) {
+        for (index, (statement, live_after)) in block.statements.iter().zip(live_outs).enumerate() {
+            if matches!(statement.kind, HirStatementKind::DetachOwner { .. }) {
+                return self.lower_owner_tail(&block.statements[index..], block.span);
+            }
             if !self.cfg.has_open_block() {
                 return Err(invalid_hir(statement.span));
             }
@@ -1105,6 +1123,22 @@ impl<'hir> Lowerer<'hir> {
             HirStatementKind::Assign { destination, value } => {
                 self.lower_assign(destination, value, statement.span)
             }
+            HirStatementKind::AttachOwner { parent, child } => {
+                let owner = |id| {
+                    self.lookup_local(id, statement.span)?
+                        .permission
+                        .ok_or_else(|| invalid_hir(statement.span))
+                };
+                self.emit(
+                    VirInstruction::PermissionAttach {
+                        parent: owner(*parent)?,
+                        child: owner(*child)?,
+                    },
+                    statement.span,
+                )?;
+                self.set_local_drop_flag(*child, false, statement.span)
+            }
+            HirStatementKind::DetachOwner { .. } => Err(invalid_hir(statement.span)),
             HirStatementKind::Free { pointer } => {
                 let pointer_type = self.local(*pointer, statement.span)?.ty;
                 let Some(HirTypeKind::Own { pointee }) = self.hir.type_kind(pointer_type) else {
@@ -5958,6 +5992,8 @@ fn statement_falls_through(statement: &HirStatement) -> bool {
         | HirStatementKind::Declare { .. }
         | HirStatementKind::Let { .. }
         | HirStatementKind::Assign { .. }
+        | HirStatementKind::AttachOwner { .. }
+        | HirStatementKind::DetachOwner { .. }
         | HirStatementKind::Free { .. }
         | HirStatementKind::Evaluate { .. }
         | HirStatementKind::If {

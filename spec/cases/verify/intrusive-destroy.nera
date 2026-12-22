@@ -1,0 +1,53 @@
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+
+predicate Segment(root:ptr<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>) {
+    if (root == end) { before == last; }
+    else {
+        exists next:ptr<Node>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Segment(next,end,root,last);
+    }
+}
+
+fn main()->u64 {
+    let end=null<Node>();
+    let first=alloc<Node>(1);
+    let middle=alloc<Node>(1);
+    let last=alloc<Node>(1);
+    let a=&raw mut *first;
+    let b=&raw mut *middle;
+    let c=&raw mut *last;
+    first.value=10; first.prev=end; first.next=b;
+    middle.value=12; middle.prev=a; middle.next=c;
+    last.value=20; last.prev=b; last.next=end;
+    fold Segment(end,end,c,c);
+    fold Segment(last,end,b,c);
+    fold Segment(middle,end,a,c);
+    fold Segment(first,end,end,c);
+    attach_owner(middle,last);
+    attach_owner(first,middle);
+    return destroy(first,end,end,c);
+}
+
+fn destroy(root:Own<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>)->u64
+    requires Segment(root,end,before,last);
+{
+    let address=&raw mut *root;
+    if address!=end {
+        unfold Segment(root,end,before,last);
+        let saved=root.next;
+        if saved!=end {
+            let rest=detach_owner(root,saved);
+            free(root);
+            return destroy(rest,end,address,last);
+        } else {
+            free(root);
+            return 42;
+        }
+    } else {
+        unfold Segment(root,end,before,last);
+        free(root);
+        return 42;
+    }
+}

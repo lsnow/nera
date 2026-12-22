@@ -1449,6 +1449,27 @@ fn dump_instruction(output: &mut String, spanned: &SpannedVirInstruction) -> fmt
                 value_name(*right)
             )?;
         }
+        VirInstruction::PermissionAttach { parent, child } => {
+            write!(
+                output,
+                "permission.attach {}, {}",
+                value_name(*parent),
+                value_name(*child)
+            )?;
+        }
+        VirInstruction::PermissionDetach {
+            result,
+            parent,
+            pointer,
+        } => {
+            write_value_declaration(output, *result)?;
+            write!(
+                output,
+                " = permission.detach {} for {}",
+                value_name(*parent),
+                value_name(*pointer)
+            )?;
+        }
         VirInstruction::PermissionMove { result, source } => {
             write_value_declaration(output, *result)?;
             write!(output, " = permission.move {}", value_name(*source))?;

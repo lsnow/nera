@@ -107,7 +107,9 @@ fn visit_statement_mut<E>(
             }
             Ok(())
         }
-        HirStatementKind::Predicate { .. }
+        HirStatementKind::AttachOwner { .. }
+        | HirStatementKind::DetachOwner { .. }
+        | HirStatementKind::Predicate { .. }
         | HirStatementKind::Prove { .. }
         | HirStatementKind::Declare { .. }
         | HirStatementKind::Free { .. }
@@ -283,7 +285,9 @@ fn visit_statement<E>(
             }
             Ok(())
         }
-        HirStatementKind::Predicate { .. }
+        HirStatementKind::AttachOwner { .. }
+        | HirStatementKind::DetachOwner { .. }
+        | HirStatementKind::Predicate { .. }
         | HirStatementKind::Prove { .. }
         | HirStatementKind::Declare { .. }
         | HirStatementKind::Free { .. }

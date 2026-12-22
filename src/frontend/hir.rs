@@ -113,6 +113,17 @@ pub enum HirStatementKind {
         destination: HirPlace,
         value: HirExpression,
     },
+    /// Move a distinct whole owner into the parent's permission slot.
+    AttachOwner {
+        parent: HirLocalId,
+        child: HirLocalId,
+    },
+    /// Recover the slot token; the address is only a checked coordinate.
+    DetachOwner {
+        parent: HirLocalId,
+        pointer: HirLocalId,
+        local: HirLocalId,
+    },
     Free {
         pointer: HirLocalId,
     },
@@ -2029,11 +2040,96 @@ impl Elaborator {
         self.elaborate_non_block_statement(statement)
     }
 
+    fn transport_operands(
+        &self,
+        call: &AstExpression,
+        detach: bool,
+    ) -> Result<(Binding, Binding), FrontendFailure> {
+        let AstExpressionKind::Call { arguments, .. } = &call.kind else {
+            unreachable!()
+        };
+        let invalid = || {
+            FrontendFailure::elaboration(
+                call.span,
+                "owner transport requires local operands: Own<T> and a distinct Own<T> for attach or ptr<T> for detach",
+            )
+        };
+        let [parent, child] = arguments.as_slice() else {
+            return Err(invalid());
+        };
+        let (AstExpressionKind::Name(p), AstExpressionKind::Name(c)) = (&parent.kind, &child.kind)
+        else {
+            return Err(invalid());
+        };
+        let p = self.lookup(p, parent.span)?;
+        let c = self.lookup(c, child.span)?;
+        let HirTypeKind::Own { pointee } = self.types[p.value.ty.index()].kind else {
+            return Err(invalid());
+        };
+        if p.local == c.local
+            || !match self.types[c.value.ty.index()].kind {
+                HirTypeKind::RawPointer { pointee: ty, .. } => detach && ty == pointee,
+                HirTypeKind::Own { pointee: ty } => !detach && ty == pointee,
+                _ => false,
+            }
+        {
+            return Err(invalid());
+        }
+        Ok((p, c))
+    }
+
+    fn is_builtin_call(&self, expr: &AstExpression, name: &str) -> bool {
+        matches!(&expr.kind,AstExpressionKind::Call{callee,..} if callee==name)
+            && !self.function_names.contains_key(&self.key(name))
+            && !self.scopes.iter().any(|s| s.bindings.contains_key(name))
+    }
+
     fn elaborate_non_block_statement(
         &mut self,
         statement: &AstStatement,
     ) -> Result<HirStatement, FrontendFailure> {
         let kind = match &statement.kind {
+            AstStatementKind::Evaluate { expression }
+                if self.is_builtin_call(expression, "attach_owner") =>
+            {
+                let (parent, child) = self.transport_operands(expression, false)?;
+                HirStatementKind::AttachOwner {
+                    parent: parent.local,
+                    child: child.local,
+                }
+            }
+            AstStatementKind::Let {
+                name,
+                mutable: false,
+                annotation: None,
+                value,
+            } if self.is_builtin_call(value, "detach_owner") => {
+                let (parent, pointer) = self.transport_operands(value, true)?;
+                if self
+                    .scopes
+                    .last()
+                    .is_some_and(|s| s.bindings.contains_key(name))
+                {
+                    return Err(FrontendFailure::elaboration(
+                        statement.span,
+                        "a binding cannot be defined twice in the same lexical scope",
+                    ));
+                }
+                let local = self.declare_local(
+                    name,
+                    false,
+                    SemanticValue {
+                        ty: parent.value.ty,
+                        allocation: None,
+                    },
+                    statement.span,
+                )?;
+                HirStatementKind::DetachOwner {
+                    parent: parent.local,
+                    pointer: pointer.local,
+                    local,
+                }
+            }
             AstStatementKind::Predicate {
                 operation,
                 predicate,

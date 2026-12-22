@@ -134,6 +134,7 @@ impl ResourceState {
         let segment = segment_shape(body)?;
         let (before, _) = segment.predecessor?;
         let obs = Observations {
+            retired_back_link: None,
             state: self,
             memory: &record.memory,
             shape: &shape,

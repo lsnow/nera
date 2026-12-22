@@ -152,11 +152,16 @@ pub(crate) fn project(
     let input_names = projector.names.clone();
     // World-relative effects are a bounded projection of the shared journal,
     // not an unbounded return-count × event-count expansion.
+    let drain = inductive
+        .as_ref()
+        .filter(|p| p.consumes_segment)
+        .map(|p| p.inputs[0].pointer);
     let effects_fit = cfg
         .summary_events
         .events
         .len()
         .saturating_mul(cfg.returns().len())
+        .saturating_mul(if drain.is_some() { 2 } else { 1 })
         <= binding.config.max_relation_evidence;
     if !effects_fit {
         projector.losses.insert(SummaryLoss::ResourceProjection);
@@ -356,7 +361,7 @@ pub(crate) fn project(
         let world = ReturnWorld {
             links,
             effects: if effects_fit {
-                projector.effects(&cfg.summary_events).0
+                projector.effects(&cfg.summary_events, drain).0
             } else {
                 SummaryEffects {
                     may_read: Knowledge::Unknown,
@@ -456,7 +461,7 @@ pub(crate) fn project(
     {
         projector.losses.insert(SummaryLoss::AnalysisPrecision);
     }
-    let (mut effects, local_effect_events) = projector.effects(&cfg.summary_events);
+    let (mut effects, local_effect_events) = projector.effects(&cfg.summary_events, drain);
     // The global diagnostic footprint cannot merge world-relative Fresh(0)
     // names. Conditional call transfer uses each world's own complete effects,
     // never this lossy global view or only the last world's resource namespace.
@@ -806,7 +811,11 @@ impl Projector<'_> {
         })
     }
 
-    fn effects(&mut self, journal: &EffectJournal) -> (SummaryEffects, usize) {
+    fn effects(
+        &mut self,
+        journal: &EffectJournal,
+        drain: Option<usize>,
+    ) -> (SummaryEffects, usize) {
         use super::effects::EffectKind;
         let (mut reads, mut writes, mut frees) = (Vec::new(), Vec::new(), Vec::new());
         let mut unknown = journal.incomplete;
@@ -880,6 +889,29 @@ impl Projector<'_> {
                     }
                 }
                 EffectKind::Allocate => unreachable!(),
+            }
+        }
+        // The entry represents every nonempty suffix. Lift its observed
+        // per-node footprint to descendants only for this recursive cut.
+        if let Some(parameter) = drain {
+            let root = ResourceName::Input {
+                parameter,
+                payload_offsets: vec![],
+            };
+            let child = ResourceName::InductiveChild { parameter };
+            for ranges in [&mut reads, &mut writes] {
+                let descendants = ranges
+                    .iter()
+                    .filter(|r| r.resource == root)
+                    .map(|r| SummaryFootprint {
+                        resource: child.clone(),
+                        range: r.range.clone(),
+                    })
+                    .collect::<Vec<_>>();
+                ranges.extend(descendants);
+            }
+            if frees.contains(&root) {
+                frees.push(child);
             }
         }
         if unknown {

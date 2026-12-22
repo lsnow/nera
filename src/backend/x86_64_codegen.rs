@@ -718,6 +718,8 @@ impl FunctionSelector<'_> {
             (
                 VirInstruction::PermissionSplit { .. }
                 | VirInstruction::PermissionJoin { .. }
+                | VirInstruction::PermissionAttach { .. }
+                | VirInstruction::PermissionDetach { .. }
                 | VirInstruction::PermissionMove { .. },
                 X86_64InstructionPlan::ErasedPermission,
             ) => Ok(()),

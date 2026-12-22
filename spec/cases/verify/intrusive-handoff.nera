@@ -1,0 +1,64 @@
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+predicate Segment(root:ptr<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>) {
+    if (root == end) { before == last; }
+    else {
+        exists next:ptr<Node>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Segment(next,end,root,last);
+    }
+}
+fn main()->u64 {
+    let end=null<Node>();
+    let mut first=alloc<Node>(1);
+    let mut middle=alloc<Node>(1);
+    let mut last=alloc<Node>(1);
+    let a=&raw mut *first; let b=&raw mut *middle; let c=&raw mut *last;
+    first.value=10; first.prev=end; first.next=b;
+    middle.value=12; middle.prev=a; middle.next=c;
+    last.value=20; last.prev=b; last.next=end;
+    fold Segment(end,end,c,c);
+    fold Segment(last,end,b,c);
+    fold Segment(middle,end,a,c);
+    fold Segment(first,end,end,c);
+    let needle=12; let limit=8;
+    first=walk(first,end,end,c,needle,limit);
+    unfold Segment(first,end,end,c);
+    let saved=first.next;
+    free(first);
+    finish Segment(first,end,end,c);
+    let rest=middle;
+    assert saved==b;
+    unfold Segment(rest,end,a,c);
+    let again=rest.next;
+    free(rest);
+    finish Segment(rest,end,a,c);
+    let final_node=last;
+    assert again==c;
+    unfold Segment(final_node,end,b,c);
+    let stop=final_node.next;
+    free(final_node);
+    finish Segment(final_node,end,b,c);
+    unfold Segment(end,end,c,c);
+    finish Segment(end,end,c,c);
+    assert stop==end;
+    return 42;
+}
+// The cut is inferred from the sealed segment and the checked borrow.
+// The scalar invariant is independent of the changing cursor.
+fn walk(root:Own<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>,needle:u64,limit:u64)->Own<Node>
+    requires Segment(root,end,before,last); ensures Segment(result,end,before,last);
+{
+    let mut cursor=&raw mut *root;
+    let mut seen=0;
+    while cursor!=end {
+        invariant seen<=limit;
+        if seen>=limit { return root; }
+        let view=&*cursor;
+        let item=view.value;
+        cursor=view.next;
+        if item==needle { return root; }
+        seen=seen+1;
+    }
+    return root;
+}

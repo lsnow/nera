@@ -44,6 +44,8 @@ pub(crate) fn walk_statement<'hir, V: HirVisitor<'hir> + ?Sized>(
         HirStatementKind::Predicate { .. }
         | HirStatementKind::Prove { .. }
         | HirStatementKind::Declare { .. }
+        | HirStatementKind::AttachOwner { .. }
+        | HirStatementKind::DetachOwner { .. }
         | HirStatementKind::Free { .. }
         | HirStatementKind::Break { .. }
         | HirStatementKind::Continue { .. } => {}

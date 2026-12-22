@@ -157,10 +157,13 @@ fn inductive_summary_rejects_relabeling_entry_or_return_arguments() {
         for mutation in 0..4 {
             let mut changed = interface.clone();
             match mutation {
-                0 => changed.ensures.arguments.inputs[1].1 = WitnessInput::Scalar(1),
+                0 => {
+                    changed.ensures.as_mut().unwrap().arguments.inputs[1].1 =
+                        WitnessInput::Scalar(1)
+                }
                 1 => changed.requires.arguments.inputs[1].1 = WitnessInput::Scalar(1),
                 2 => changed.requires.holder += 1,
-                _ => changed.ensures.bindings[0].1 = 0,
+                _ => changed.ensures.as_mut().unwrap().bindings[0].1 = 0,
             }
             assert!(
                 crate::verifier::summary::inductive::project_interface(
@@ -550,7 +553,7 @@ fn opaque_exit_rejects_a_recreated_obligation_and_shared_budget_exhaustion() {
             &interface.definition,
             PredicateHolder(1),
             &params,
-            binding(&interface.ensures, &results).unwrap(),
+            binding(interface.ensures.as_ref().unwrap(), &results).unwrap(),
             &mut budget
         )
         .is_err()
@@ -616,6 +619,8 @@ fn cfg_consumes_conditional_entry_and_checks_the_actual_owner_return() {
         .as_mut()
         .unwrap()
         .ensures
+        .as_mut()
+        .unwrap()
         .arguments
         .inputs[1]
         .1 = WitnessInput::Scalar(1);

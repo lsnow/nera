@@ -56,6 +56,14 @@ impl ResourceState {
         let Some(AbstractValue::Pointer(pointer)) = self.value(effect.source_pointer) else {
             return Err(invalid());
         };
+        if matches!(
+            pointer.address_origin,
+            Some(AddressOrigin::SegmentCut { .. })
+        ) {
+            return self
+                .prepare_cursor_view(memory, effect, access, *pointer, budget)
+                .ok_or_else(invalid);
+        }
         let mut selected = None;
         for (holder, child) in &self.predicates.inductive {
             budget
@@ -93,6 +101,7 @@ impl ResourceState {
                     &crate::vir::inductive_schema::Schema(memory),
                     &actuals,
                     &Observations {
+                        retired_back_link: None,
                         state: self,
                         memory,
                         shape: &shape,
@@ -210,7 +219,7 @@ impl ResourceState {
                 }
             });
         let Some((holder, view)) = matches.next() else {
-            return Ok(());
+            return self.finish_cursor_view(loan);
         };
         if view.opened.is_some()
             || matches.next().is_some()

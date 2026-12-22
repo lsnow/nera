@@ -1,6 +1,10 @@
 use super::*;
 use crate::predicate_logic::{LogicBinder, LogicExpression, LogicNode, LogicNodeKind};
 mod acceptance;
+mod consume;
+mod drain;
+mod handoff;
+mod segment_drain;
 
 pub(super) struct Fixture {
     pub(super) memory: VirMemorySchema,

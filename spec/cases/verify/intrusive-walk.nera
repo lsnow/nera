@@ -1,0 +1,53 @@
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+predicate Segment(root:ptr<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>) {
+    if (root == end) { before == last; }
+    else {
+        exists next:ptr<Node>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Segment(next,end,root,last);
+    }
+}
+fn main()->u64 {
+    let end=null<Node>();
+    let mut first=alloc<Node>(1); let second=alloc<Node>(1);
+    let start=&raw mut *first; let last=&raw mut *second;
+    first.value=20; first.prev=end; first.next=last;
+    second.value=22; second.prev=start; second.next=end;
+    fold Segment(end,end,last,last);
+    fold Segment(second,end,start,last);
+    fold Segment(first,end,end,last);
+    let needle=22; let limit=8;
+    first=walk(first,end,end,last,needle,limit);
+    unfold Segment(first,end,end,last);
+    unfold Segment(second,end,start,last);
+    assert first.next == last;
+    assert first.next != end;
+    assert second.prev == start;
+    assert second.next == end;
+    let answer=first.value+second.value;
+    free(first); free(second);
+    unfold Segment(end,end,last,last);
+    finish Segment(end,end,last,last);
+    finish Segment(second,end,start,last);
+    finish Segment(first,end,end,last);
+    return answer;
+}
+// The cut is inferred from the sealed segment and the checked borrow.
+// The scalar invariant is independent of the changing cursor.
+fn walk(root:Own<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>,needle:u64,limit:u64)->Own<Node>
+    requires Segment(root,end,before,last); ensures Segment(result,end,before,last);
+{
+    let mut cursor=&raw mut *root;
+    let mut seen=0;
+    while cursor!=end {
+        invariant seen<=limit;
+        if seen>=limit { return root; }
+        let view=&*cursor;
+        let item=view.value;
+        cursor=view.next;
+        if item==needle { return root; }
+        seen=seen+1;
+    }
+    return root;
+}

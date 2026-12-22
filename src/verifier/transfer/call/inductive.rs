@@ -1,4 +1,4 @@
-//! Unchanged sealed-package calls use their own resource adapter. The generic
+//! Sealed-package calls use their own resource adapter. The generic
 //! owner summary mapper must never rebuild hidden children from a root owner.
 use super::*;
 use crate::predicate_logic::LogicBudget;
@@ -119,26 +119,51 @@ impl TransferBuilder<'_> {
             if authorized && self.obligations.iter().all(|o| o.is_proven()) {
                 let summary = closed.unwrap();
                 let root = prepared.root();
-                // authorizes_call limits outputs to one owner pair and all
-                // worlds to the original package with bounded restored effects.
                 let forwarded = prepared.forwarded_owner();
-                let result = crate::verifier::PredicateBinding {
-                    pointer: results[0].id,
-                    permission: results[1].id,
-                };
                 let witness = prepared.concatenation().cloned();
-                let returned = if interface.is_borrowed() {
-                    prepared.return_borrowed(result.permission)
+                let descendants = if interface.consumes_segment {
+                    prepared.attached_descendants()
                 } else {
-                    prepared.return_unchanged(result, &mut budget)
+                    Vec::new()
+                };
+                let returned = if interface.consumes_segment {
+                    prepared.consume_segment(&mut budget)
+                } else if interface.consumes_head() {
+                    interface
+                        .entry_parameters(arguments)
+                        .map_err(crate::verifier::inductive::InductiveCheckError::Resource)
+                        .and_then(|parameters| {
+                            if interface.returns_successor {
+                                prepared.consume_returning_successor(
+                                    parameters,
+                                    results[0].id,
+                                    &mut budget,
+                                )
+                            } else {
+                                prepared.consume_head(parameters, &mut budget)
+                            }
+                        })
+                } else if interface.is_borrowed() {
+                    prepared.return_borrowed(results[1].id)
+                } else {
+                    prepared.return_unchanged(
+                        crate::verifier::PredicateBinding {
+                            pointer: results[0].id,
+                            permission: results[1].id,
+                        },
+                        &mut budget,
+                    )
                 };
                 match returned {
                     Ok(mut returned) => {
-                        if interface.is_borrowed() {
+                        if interface.is_borrowed()
+                            || interface.consumes_segment
+                            || (interface.consumes_head() && !interface.returns_successor)
+                        {
                             returned.define_value(
                                 results[0].id,
                                 AbstractValue::U64(
-                                    summary::inductive::borrowed_result(summary)
+                                    summary::inductive::scalar_result(summary)
                                         .expect("authorized scalar return"),
                                 ),
                             )?;
@@ -147,14 +172,18 @@ impl TransferBuilder<'_> {
                             ensure_fact_type(&returned, result.id, result.ty)?;
                         }
                         let input = &summary.inductive.as_ref().unwrap().inputs[0];
-                        let values = vec![
-                            if interface.is_borrowed() {
-                                *returned.value(results[0].id).unwrap()
-                            } else {
-                                *before.value(arguments[input.pointer]).unwrap()
-                            },
-                            *before.value(arguments[input.permission]).unwrap(),
-                        ];
+                        let values = if interface.consumes_segment || interface.consumes_head() {
+                            vec![*returned.value(results[0].id).unwrap()]
+                        } else {
+                            vec![
+                                if interface.is_borrowed() {
+                                    *returned.value(results[0].id).unwrap()
+                                } else {
+                                    *before.value(arguments[input.pointer]).unwrap()
+                                },
+                                *before.value(arguments[input.permission]).unwrap(),
+                            ]
+                        };
                         if let Knowledge::Known(alternatives) = &summary.normal_returns {
                             for (alternative, body) in alternatives.iter().enumerate() {
                                 for world in &body.worlds {
@@ -164,7 +193,7 @@ impl TransferBuilder<'_> {
                                         alternative,
                                         return_evidence: world.return_evidence,
                                         guard: body.guard.clone(),
-                                        resources: vec![ResourceSubstitution {
+                                        resources: std::iter::once(ResourceSubstitution {
                                             formal: summary::ResourceName::Input {
                                                 parameter: input.pointer,
                                                 payload_offsets: vec![],
@@ -172,7 +201,21 @@ impl TransferBuilder<'_> {
                                             allocation: root,
                                             base: 0,
                                             size: before.allocation(root).unwrap().size_bytes(),
-                                        }],
+                                        })
+                                        .chain(descendants.iter().map(|&allocation| {
+                                            ResourceSubstitution {
+                                                formal: summary::ResourceName::InductiveChild {
+                                                    parameter: input.pointer,
+                                                },
+                                                allocation,
+                                                base: 0,
+                                                size: before
+                                                    .allocation(allocation)
+                                                    .unwrap()
+                                                    .size_bytes(),
+                                            }
+                                        }))
+                                        .collect(),
                                         effects: world.effects.clone(),
                                         results: values.clone(),
                                     });

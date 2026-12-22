@@ -42,6 +42,8 @@ pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
             }
         } else if !(interfaces.is_empty() && local_computation(unit, function))
             && !unchanged_interface(unit, function, &interfaces)
+            && !crate::vir::inductive_interface::consumes_head(unit, function.id)
+            && !crate::vir::inductive_interface::consumes_segment(unit, function.id)
         {
             return false;
         }
@@ -73,6 +75,14 @@ pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
                         );
                     }
                     I::Call { .. } => return true, // checked by rooted_calls
+                    I::PermissionAttach { .. } => return function.id == entry.id,
+                    I::PermissionDetach { .. } => {
+                        return function.id == entry.id
+                            || crate::vir::inductive_interface::consumes_segment(
+                                unit,
+                                function.id,
+                            );
+                    }
                     I::ObjectDrop { access, .. }
                     | I::ObjectTransfer { access, .. }
                     | I::ResourceStorageReset { access, .. } => {
@@ -236,7 +246,7 @@ fn owner_relay(unit: &crate::VirUnit, f: &crate::VirFunction, callee: &crate::Vi
     })
 }
 
-/// Only explicit, independently validated invariant cuts may break cycles.
+/// Explicit invariant cuts or a checked destructive tail jump may break cycles.
 fn acyclic_between_invariants(unit: &crate::VirUnit, function: &crate::VirFunction) -> bool {
     use crate::VirTerminator;
     use std::collections::BTreeMap;
@@ -258,11 +268,13 @@ fn acyclic_between_invariants(unit: &crate::VirUnit, function: &crate::VirFuncti
                 .filter_map(|e| e.target.map(|t| (e.source, t)))
         })
         .collect();
+    let drain = crate::vir::inductive_interface::consumes_segment(unit, function.id);
     let mut incoming: BTreeMap<_, usize> = function.blocks.iter().map(|b| (b.id, 0)).collect();
     let mut edges = BTreeMap::new();
     for block in &function.blocks {
         let targets = match &block.terminator.terminator {
             VirTerminator::Return { .. } => vec![],
+            VirTerminator::Jump { target } if drain && target.block == function.entry => vec![],
             VirTerminator::Jump { target } => vec![target.block],
             VirTerminator::Branch {
                 then_target,

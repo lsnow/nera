@@ -212,6 +212,40 @@ fn n05_native_replacements_check_cleanup_independently_of_return_value() {
 #[path = "support/intrusive.rs"]
 mod intrusive;
 
+#[path = "support/segment_drain.rs"]
+mod segment_drain;
+
+#[test]
+fn checked_consuming_cut_releases_each_attached_owner_in_order() {
+    assert_resource_ledger(segment_drain::SOURCE, 3, Some(123));
+    for (len, order) in [(0, 1), (1, 1), (2, 12), (5, 12345), (8, 12345678)] {
+        assert_resource_ledger(&segment_drain::source(len), len.max(1), Some(order));
+    }
+}
+
+// Runtime-only: the loop has no inductive contract and is not certified.
+#[test]
+fn runtime_permission_chain_destroys_nodes_in_forward_order() {
+    for (len, order) in [(0, 1), (1, 1), (2, 12), (5, 12345), (8, 12345678)] {
+        let vir = attachment::runtime_loop(len);
+        let n = len.max(1);
+        let unit = vir.resolve().unwrap();
+        assert_eq!(
+            exact_process_status(interpret(unit.runtime()).unwrap().values()),
+            42
+        );
+        let machine = X86_64_UNKNOWN_LINUX_GNU
+            .codegen_program(unit.runtime())
+            .unwrap();
+        let assembly = X86_64_UNKNOWN_LINUX_GNU.emit_assembly(&machine).unwrap();
+        assert_eq!(run_resource_ledger(&assembly, n, Some(order)), 42);
+        assert_eq!(
+            run_resource_ledger(&assembly.replace("call free@PLT", "nop"), n, Some(order)),
+            122
+        );
+    }
+}
+
 #[test]
 fn intrusive_removal_and_live_transfer_preserve_owner_release_order() {
     for (which, expected, order) in intrusive::CASES {
@@ -230,6 +264,46 @@ fn intrusive_removal_and_live_transfer_preserve_owner_release_order() {
     }
     assert_resource_ledger(intrusive::TRANSFER, 7, Some(5342176));
     assert_resource_ledger(intrusive::STEP, 2, Some(12));
+    assert_resource_ledger(intrusive::WALK, 2, Some(12));
+    assert_resource_ledger(intrusive::DRAIN, 3, Some(123));
+    assert_resource_ledger(intrusive::CONSUME, 3, Some(123));
+    for empty in [true, false] {
+        assert_resource_ledger(&intrusive::consume_case(empty), 1, Some(1));
+    }
+    assert_resource_ledger(successor::SOURCE, 3, Some(123));
+    assert_resource_ledger(&successor::endpoint(), 1, Some(1));
+    let attached = attachment::attached();
+    assert_interpreter_matches_native("nested permission transport", &attached);
+    assert_program_resource_ledger(&attached, 3, Some(123));
+    let threaded = successor::threaded();
+    assert_interpreter_matches_native("consuming successor calls", &threaded);
+    assert_program_resource_ledger(&threaded, 3, Some(123));
+    let handoff = handoff_fixture::handoff_unit();
+    assert_interpreter_matches_native("saved segment successor", &handoff);
+    assert_program_resource_ledger(&handoff, 3, Some(123));
+    for (n, needle, limit, order) in [
+        (0, 0, 8, 1),
+        (1, 0, 8, 1),
+        (4, 43, 8, 1234),
+        (4, 0, 2, 1234),
+        (4, 0, 8, 1234),
+    ] {
+        assert_resource_ledger(
+            &intrusive::walk_case(n, needle, limit),
+            n.max(1),
+            Some(order),
+        );
+    }
+}
+
+#[path = "support/attachment.rs"]
+mod attachment;
+#[path = "support/successor.rs"]
+mod successor;
+
+mod handoff_fixture {
+    use nera::*;
+    include!("support/handoff.rs");
 }
 
 #[path = "support/regions.rs"]
@@ -2862,6 +2936,8 @@ fn assert_complete_runtime_coverage(program: &VirUnit) {
             VirInstruction::Free { .. } => "free",
             VirInstruction::PermissionSplit { .. } => "permission-split",
             VirInstruction::PermissionJoin { .. } => "permission-join",
+            VirInstruction::PermissionAttach { .. } => "permission-attach",
+            VirInstruction::PermissionDetach { .. } => "permission-detach",
             VirInstruction::PermissionMove { .. } => "permission-move",
             VirInstruction::LoanBegin { .. } => "loan-begin",
             VirInstruction::LoanBeginChecked { .. } => "loan-begin-checked",

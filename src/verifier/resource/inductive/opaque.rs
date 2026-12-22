@@ -7,6 +7,9 @@
 //! representation, including its exact identity and pre-opening heap facts.
 use super::instance::Construction;
 use super::*;
+mod consumption;
+mod drain;
+pub mod retirement;
 pub(super) mod tail;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,6 +21,7 @@ pub(super) struct Opening {
     exposed: AbstractAllocation,
     tail_holder: Option<PredicateHolder>,
     tail: Option<tail::Snapshot>,
+    drain: Option<drain::Progress>,
 }
 
 #[cfg(test)]
@@ -38,6 +42,9 @@ impl Opening {
     }
 
     pub(super) fn permission(&self) -> AbstractPermission {
+        if self.drain.is_some() {
+            return self.carrier.permission;
+        }
         match self.branch {
             BranchId::Base => self
                 .carrier
@@ -109,6 +116,7 @@ pub(super) fn transfer(
                 &crate::vir::inductive_schema::Schema(&parent.memory),
                 &actuals,
                 &Observations {
+                    retired_back_link: None,
                     state: input,
                     memory: &parent.memory,
                     shape: &shape,
@@ -147,6 +155,7 @@ pub(super) fn transfer(
             exposed,
             tail_holder,
             tail: None,
+            drain: None,
         };
         let mut output = input.clone();
         let id = cleanup::InductiveOpeningId(output.next_predicate_scope);
@@ -200,6 +209,7 @@ pub(super) fn transfer(
         };
         let carrier = &opening.carrier;
         if parent.folded
+            || opening.drain.is_some()
             || tail_holder != opening.tail_holder
             || parent
                 .opening

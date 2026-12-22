@@ -141,11 +141,13 @@ pub enum HirVersion {
     V63,
     /// Loop helper applications and separated call preconditions.
     V64,
+    /// Whole-owner transport through an independently checked permission slot.
+    V65,
 }
 
 impl HirVersion {
     /// The only supported in-memory schema. Older tags are not compatibility modes.
-    pub const CURRENT: Self = Self::V64;
+    pub const CURRENT: Self = Self::V65;
 
     /// Manifest numbering starts at 1. Tags are contiguous and append-only;
     /// keep their historical zero-based Rust discriminants unchanged.
@@ -2678,6 +2680,7 @@ mod version_tests {
             HirVersion::V61,
             HirVersion::V62,
             HirVersion::V63,
+            HirVersion::V64,
         ] {
             assert_eq!(format!("{old:?}"), format!("V{}", old.schema_number()));
             program.version = old;

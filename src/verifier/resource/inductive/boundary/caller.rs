@@ -1,8 +1,9 @@
-//! One atomic caller-side move across a checked unchanged-package summary.
+//! Atomic caller-side moves across a checked package summary.
 //! The suspended state, including hidden children, never comes from an ensures
 //! clause. This frame is not a callee certificate; the call adapter supplies it.
 use super::*;
 
+mod drain;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +16,62 @@ pub(in crate::verifier) struct PreparedCall {
     head: HeadCarrier,
     hidden: Vec<InductiveInstanceId>,
     borrowed: Option<super::super::borrow::ClosedBorrow>,
+}
+
+/// Accept the returned SSA coordinate instead of the original allocating
+/// pointer only while the very same folded step owns the supplied permission.
+/// Do not try other carriers or repair a lost binding using pointer equality.
+pub(in crate::verifier) fn prepare_successor_call(
+    caller: &ResourceState,
+    memory: &VirMemorySchema,
+    definition: &InductiveResourceDefinition,
+    parameters: &[VirValue],
+    head: PredicateBinding,
+    budget: &mut LogicBudget,
+) -> Result<PreparedCall, InductiveCheckError> {
+    let mut rebound = None;
+    for (&holder, instance) in &caller.predicates.inductive {
+        budget
+            .charge(1)
+            .map_err(|_| InductiveCheckError::Resource(PredicateError::Budget))?;
+        let Some(step) = instance.construction.step() else {
+            continue;
+        };
+        if step.returned_root != Some(head.pointer)
+            || !step
+                .binding
+                .is_some_and(|b| b.permission == head.permission && b.pointer != head.pointer)
+        {
+            continue;
+        }
+        if rebound.is_some() {
+            return Err(InductiveCheckError::Resource(
+                PredicateError::AliasedAuthority,
+            ));
+        }
+        rebound = Some(step::transfer_step_with_budget(
+            caller,
+            memory,
+            definition,
+            definition.module,
+            &StepEffect::Move {
+                source: holder,
+                destination: holder,
+                instance: instance.id,
+                head,
+            },
+            None,
+            budget,
+        )?);
+    }
+    prepare_call(
+        rebound.as_ref().unwrap_or(caller),
+        memory,
+        definition,
+        parameters,
+        head,
+        budget,
+    )
 }
 
 pub(in crate::verifier) fn prepare_call(
@@ -185,6 +242,52 @@ pub(in crate::verifier) fn prepare_concatenation(
     Ok(frame)
 }
 
+// Apply the definite post-state to exactly the argument previously checked
+// by prepare_call, after opening its concrete constructor (if any).
+fn retire_argument(
+    state: &mut ResourceState,
+    head: &HeadCarrier,
+) -> Result<(), InductiveCheckError> {
+    let invalid = || InductiveCheckError::Resource(PredicateError::InvalidBinding);
+    let binding = head.binding.ok_or_else(invalid)?;
+    if state.value(binding.permission) != Some(&AbstractValue::Permission(head.permission))
+        || state.value(binding.pointer) != Some(&AbstractValue::Pointer(head.pointer))
+    {
+        return Err(invalid());
+    }
+    state
+        .allocation_mut(head.allocation)
+        .ok_or_else(invalid)?
+        .mark_dead();
+    *state.value_mut(binding.permission).ok_or_else(invalid)? = AbstractValue::Permission(
+        head.permission
+            .with_availability(PermissionAvailability::Consumed),
+    );
+    Ok(())
+}
+
+fn finish_base(
+    input: &ResourceState,
+    holder: PredicateHolder,
+    budget: &mut LogicBudget,
+) -> Result<ResourceState, InductiveCheckError> {
+    let base = &input.predicates.inductive[&holder];
+    let instance = base.id;
+    let apply = |state: &ResourceState, effect, budget: &mut LogicBudget| {
+        empty::transfer_empty_with_budget(
+            state,
+            &base.memory,
+            &base.definition,
+            base.definition.module,
+            &effect,
+            None,
+            budget,
+        )
+    };
+    let opened = apply(input, EmptyEffect::Unfold { holder, instance }, budget)?;
+    apply(&opened, EmptyEffect::Finish { holder, instance }, budget)
+}
+
 impl PreparedCall {
     pub(in crate::verifier) fn concatenation(&self) -> Option<&ConcatenationWitness> {
         self.resume.as_ref().map(|(_, witness)| witness)
@@ -222,8 +325,187 @@ impl PreparedCall {
         .then_some(self.head.pointer)
     }
 
+    pub(in crate::verifier) fn has_attached_child(&self) -> bool {
+        self.hidden
+            .first()
+            .and_then(|id| self.caller.predicates.sealed_inductive.get(id))
+            .and_then(|child| child.construction.step())
+            .is_some_and(|s| s.attached_to.is_some())
+    }
+
     pub(in crate::verifier) fn root(&self) -> AbstractAllocationId {
         self.head.allocation
+    }
+
+    /// Instantiate the already replayed successor relation on the original
+    /// concrete package. Read before retirement and commit only after the
+    /// ordinary consumption checks. The result is never a permission.
+    pub(in crate::verifier) fn consume_returning_successor(
+        self,
+        parameters: Vec<VirValue>,
+        result: VirValueId,
+        budget: &mut LogicBudget,
+    ) -> Result<ResourceState, InductiveCheckError> {
+        let invalid = || InductiveCheckError::Resource(PredicateError::InvalidBinding);
+        let parent = &self.caller.predicates.inductive[&self.holder];
+        let body = &parent.definition.body;
+        let profile = crate::predicate_logic::auxiliary::induction::segment_shape(body)
+            .ok_or_else(invalid)?;
+        let (value, expected) = match &parent.construction {
+            Construction::Base => {
+                let end = parameters.get(profile.end).ok_or_else(invalid)?;
+                (
+                    actual(&self.caller, *end, LogicType::Address(profile.ty))?,
+                    parent.arguments.get(profile.end),
+                )
+            }
+            Construction::Step(step) => {
+                let shape = body
+                    .validate(
+                        &crate::vir::inductive_schema::Schema(&parent.memory),
+                        budget,
+                    )
+                    .map_err(InductiveCheckError::Definition)?;
+                let observed = Observations {
+                    state: &self.caller,
+                    memory: &parent.memory,
+                    shape: &shape,
+                    head: Some(step.allocation),
+                    retired_back_link: None,
+                }
+                .address_field(shape.root, profile.field)
+                .map_err(|_| invalid())?;
+                let child = self
+                    .caller
+                    .predicates
+                    .sealed_inductive
+                    .get(&step.tail)
+                    .ok_or_else(invalid)?;
+                (observed, child.arguments.get(profile.root))
+            }
+            _ => return Err(invalid()),
+        };
+        let BranchValue::Address { value: pointer, .. } = value else {
+            return Err(invalid());
+        };
+        if expected != Some(&instance::snapshot_value(value, budget)?) {
+            return Err(invalid());
+        }
+        let holder = self.holder;
+        let mut state = self.consume_head(parameters, budget)?;
+        state
+            .define_value(result, AbstractValue::Pointer(pointer))
+            .map_err(|_| invalid())?;
+        if let Some(remaining) = state.predicates.inductive.get_mut(&holder) {
+            let step = remaining.construction.step_mut().ok_or_else(invalid)?;
+            if step.pointer != pointer || step.binding.is_none() || step.returned_root.is_some() {
+                return Err(invalid());
+            }
+            step.returned_root = Some(result);
+        }
+        Ok(state)
+    }
+
+    /// Called only for a closed head-consuming leaf, after checking definite
+    /// death in every world. Unpack the original concrete chain, never an ABI
+    /// view or a clause-produced substitute. The remaining package takes the
+    /// old visible holder but keeps its own instance and original SSA pair.
+    pub(in crate::verifier) fn consume_head(
+        self,
+        parameters: Vec<VirValue>,
+        budget: &mut LogicBudget,
+    ) -> Result<ResourceState, InductiveCheckError> {
+        let invalid = || InductiveCheckError::Resource(PredicateError::InvalidBinding);
+        if self.borrowed.is_some()
+            || self.resume.is_some()
+            || !matches!(
+                self.head.allocation,
+                AbstractAllocationId::VirAllocationSite(_)
+            )
+        {
+            return Err(invalid());
+        }
+        let holder = self.holder;
+        let parent = &self.caller.predicates.inductive[&holder];
+        if matches!(parent.construction, Construction::Base) {
+            // prepare_call checked an independent, available endpoint Own.
+            // Only this explicitly moved ABI owner is consumed, never a raw end.
+            if !self.hidden.is_empty() {
+                return Err(invalid());
+            }
+            let mut state = finish_base(&self.caller, holder, budget)?;
+            retire_argument(&mut state, &self.head)?;
+            cleanup::check_retired(&state, &self.head).map_err(InductiveCheckError::Resource)?;
+            return Ok(state);
+        }
+        let head = parent.construction.step().ok_or_else(invalid)?;
+        if self.hidden.first() != Some(&head.tail) || head.carrier != self.head {
+            return Err(invalid());
+        }
+        let memory = &parent.memory;
+        let definition = &parent.definition;
+        let module = definition.module;
+        let tail = (0..=MAX_PREDICATE_INSTANCES as u32)
+            .map(PredicateHolder)
+            .find(|h| !self.caller.predicates.contains(h))
+            .ok_or_else(invalid)?;
+        let mut state = step::transfer_step_with_budget(
+            &self.caller,
+            memory,
+            definition,
+            module,
+            &StepEffect::Unfold {
+                holder,
+                instance: parent.id,
+                parameters,
+                witnesses: vec![None; definition.body.step.witnesses.len()],
+                tail,
+            },
+            None,
+            budget,
+        )?;
+        let opening = state.inductive_opening(holder).ok_or_else(invalid)?;
+        retire_argument(&mut state, head)?;
+        state = step::transfer_step_with_budget(
+            &state,
+            memory,
+            definition,
+            module,
+            &StepEffect::Finish {
+                holder,
+                instance: parent.id,
+                opening,
+                tail: TailDisposition::Retain { holder: tail },
+            },
+            None,
+            budget,
+        )?;
+        let child = state
+            .inductive_predicate_instance(tail)
+            .ok_or_else(invalid)?;
+        if child.id != head.tail {
+            return Err(invalid());
+        }
+        closed::check(&state, child, budget)?;
+        let instance = child.id;
+        match &child.construction {
+            Construction::Step(next) => step::transfer_step_with_budget(
+                &state,
+                memory,
+                definition,
+                module,
+                &StepEffect::Move {
+                    source: tail,
+                    destination: holder,
+                    instance,
+                    head: next.binding.ok_or_else(invalid)?,
+                },
+                None,
+                budget,
+            ),
+            Construction::Base => finish_base(&state, tail, budget),
+            _ => Err(invalid()),
+        }
     }
 
     /// Consume this frame once. Only the two new SSA values and the actual

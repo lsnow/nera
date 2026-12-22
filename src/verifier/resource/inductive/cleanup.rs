@@ -50,11 +50,9 @@ pub(super) fn check_opening(
     Ok(head)
 }
 
-pub(super) fn check_finish(
+pub(super) fn check_retired(
     state: &ResourceState,
-    head: &HeadTail,
-    opening: &Opening,
-    tail: TailDisposition,
+    head: &step::HeadCarrier,
 ) -> Result<(), PredicateError> {
     let binding = head.binding.ok_or(PredicateError::MissingAuthority)?;
     // A consumed location alone can mean move or sealing. It proves retirement
@@ -68,6 +66,20 @@ pub(super) fn check_finish(
             a.liveness() != LivenessState::Dead || a.ownership() != OwnershipState::Unowned
         })
     {
+        return Err(PredicateError::OutstandingCleanup);
+    }
+    check_dead_exclusive(state, head)
+}
+
+/// Shared post-release checks. For an attached owner, the caller must also
+/// consume its exact sealed slot; there is no independent child SSA carrier.
+pub(super) fn check_dead_exclusive(
+    state: &ResourceState,
+    head: &step::HeadCarrier,
+) -> Result<(), PredicateError> {
+    if state.allocation(head.allocation).is_none_or(|a| {
+        a.liveness() != LivenessState::Dead || a.ownership() != OwnershipState::Unowned
+    }) {
         return Err(PredicateError::OutstandingCleanup);
     }
     let provenance = head.pointer.provenance();
@@ -103,6 +115,16 @@ pub(super) fn check_finish(
     }) {
         return Err(PredicateError::UnsupportedStorage);
     }
+    Ok(())
+}
+
+pub(super) fn check_finish(
+    state: &ResourceState,
+    head: &HeadTail,
+    opening: &Opening,
+    tail: TailDisposition,
+) -> Result<(), PredicateError> {
+    check_retired(state, head)?;
     match tail {
         TailDisposition::Finished if opening.tail != TailReceipt::Pending => Ok(()),
         TailDisposition::Retain { holder }
@@ -119,7 +141,161 @@ pub(super) fn check_finish(
     }
 }
 
+/// Finishing a concrete step can leave its *closed*, independently carried
+/// successor with a historical back link. The link is not a new owner. Open
+/// children and empty tails need no such observation to finish their cleanup.
+pub(super) fn retain_predecessor(
+    input: &ResourceState,
+    output: &mut ResourceState,
+    parent: &InductiveInstance,
+    holder: PredicateHolder,
+    budget: &mut LogicBudget,
+) -> Result<(), InductiveCheckError> {
+    use crate::predicate_logic::auxiliary::induction::segment_shape;
+    let invalid = || InductiveCheckError::Resource(PredicateError::InvalidBinding);
+    let child = input
+        .inductive_predicate_instance(holder)
+        .ok_or_else(invalid)?;
+    let Some(profile) = segment_shape(&parent.definition.body) else {
+        return Ok(());
+    };
+    if profile.predecessor.is_none() || !child.folded || child.construction.step().is_none() {
+        return Ok(());
+    }
+    if parent.stale || parent.opaque_origin.is_some() || child.opaque_origin.is_some() {
+        return Err(invalid());
+    }
+    closed::check(input, child, budget)?;
+    relink::old_edge(parent, child, &profile, budget)?;
+    let predecessor = parent.construction.step().ok_or_else(invalid)?.allocation;
+    let retained = output
+        .predicates
+        .inductive
+        .get_mut(&holder)
+        .and_then(|c| c.construction.step_mut())
+        .ok_or_else(invalid)?;
+    if retained.retired_predecessor.is_some()
+        || retained.binding.is_none()
+        || retained.storage.is_some()
+        || retained.borrowing.is_some()
+    {
+        return Err(invalid());
+    }
+    retained.retired_predecessor = Some(predecessor);
+    Ok(())
+}
+
 impl ResourceState {
+    /// Recheck the live source cell, its exact opening and the old address.
+    /// This is not an authorization to read from the retired allocation.
+    fn retired_link(
+        &self,
+        head: AbstractAllocationId,
+        predecessor: AbstractAllocationId,
+    ) -> Option<(AddressOrigin, ByteRange, VirMemoryAccess)> {
+        use crate::predicate_logic::{address::AddressValue, auxiliary::induction::segment_shape};
+        let old = self.allocation(predecessor)?;
+        if old.liveness() != LivenessState::Dead || old.ownership() != OwnershipState::Unowned {
+            return None;
+        }
+        let mut budget = LogicBudget::default();
+        let mut selected = None;
+        for (&holder, record) in &self.predicates.inductive {
+            budget.charge(1).ok()?;
+            let Some(step) = record.construction.step() else {
+                continue;
+            };
+            if step.allocation != head {
+                continue;
+            }
+            if record.stale || selected.is_some() || step.retired_predecessor != Some(predecessor) {
+                return None;
+            }
+            let opening = record.opening.as_ref()?;
+            if opening.tail != TailReceipt::Pending {
+                return None;
+            }
+            carrier::check_open_carrier(self, holder, record, step.binding?).ok()?;
+            let body = &record.definition.body;
+            let profile = segment_shape(body)?;
+            let (before, _) = profile.predecessor?;
+            if record.arguments.get(before)?
+                != &instance::Argument::Address(
+                    profile.ty,
+                    AddressValue::Location {
+                        allocation: predecessor,
+                        offset: 0,
+                    },
+                )
+            {
+                return None;
+            }
+            let shape = body
+                .validate(
+                    &crate::vir::inductive_schema::Schema(&record.memory),
+                    &mut budget,
+                )
+                .ok()?;
+            let (ty, range, access) = Observations {
+                state: self,
+                memory: &record.memory,
+                shape: &shape,
+                head: Some(head),
+                retired_back_link: None,
+            }
+            .address_cell(profile.back_field?)
+            .ok()?;
+            let actual = self.allocation(head)?.address_content(range, access)?;
+            if ty != profile.ty
+                || actual.provenance() != AbstractProvenance::Known(predecessor)
+                || actual.offset_bytes() != U64Interval::exact(0)
+            {
+                return None;
+            }
+            selected = Some((
+                AddressOrigin::RetiredLink {
+                    head,
+                    predecessor,
+                    instance: record.id.0,
+                    opening: opening.id.0,
+                },
+                range,
+                access,
+            ));
+        }
+        selected
+    }
+
+    pub(in crate::verifier) fn retired_link_value(
+        &self,
+        head: AbstractAllocationId,
+        range: ByteRange,
+        access: VirMemoryAccess,
+        predecessor: AbstractAllocationId,
+    ) -> Option<AbstractPointer> {
+        let (origin, bytes, cell) = self.retired_link(head, predecessor)?;
+        (bytes == range && cell == access)
+            .then(|| super::super::address_contents::StoredAddress::Symbolic(origin).pointer())
+    }
+
+    pub(in crate::verifier) fn retired_link_matches(
+        &self,
+        observed: AbstractPointer,
+        expected: AbstractPointer,
+    ) -> Option<bool> {
+        let origin @ AddressOrigin::RetiredLink {
+            head, predecessor, ..
+        } = observed.address_origin?
+        else {
+            return None;
+        };
+        (observed.has_address_identity()
+            && expected.provenance() == AbstractProvenance::Known(predecessor)
+            && expected.offset_bytes() == U64Interval::exact(0)
+            && self.retired_link(head, predecessor)?.0 == origin)
+            .then_some(true)
+    }
+
     /// This opening's identity expires on refold/finish. No induction theorem
     /// or portable descent evidence is exposed by the internal resource API.
     pub fn inductive_opening(&self, holder: PredicateHolder) -> Option<InductiveOpeningId> {

@@ -88,6 +88,17 @@ fn statement_live_in(
             collect_place(destination, &mut live);
             collect_expression(value, &mut live);
         }
+        HirStatementKind::AttachOwner { parent, child } => {
+            live.extend([*parent, *child]);
+        }
+        HirStatementKind::DetachOwner {
+            parent,
+            pointer,
+            local,
+        } => {
+            live.remove(local);
+            live.extend([*parent, *pointer]);
+        }
         HirStatementKind::Free { pointer } => {
             live.insert(*pointer);
         }

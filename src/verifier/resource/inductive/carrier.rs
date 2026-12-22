@@ -247,6 +247,16 @@ impl ResourceState {
             .chain(ledger.sealed_inductive.values_mut())
         {
             super::checked_borrow::open::project(self, parent, unique);
+            // Project only the authenticated result SSA, never search for
+            // an address-equal replacement. The original binding must still
+            // pass all carrier checks below, including unique permission flow.
+            let returned = parent.construction.step_mut().and_then(|step| {
+                step.returned_root = step
+                    .returned_root
+                    .filter(|id| self.value(*id) == Some(&AbstractValue::Pointer(step.pointer)))
+                    .and_then(unique);
+                step.returned_root
+            });
             let opened_permission = match &parent.construction {
                 instance::Construction::OpaqueOpen(view) => Some(view.permission()),
                 _ => None,
@@ -280,7 +290,11 @@ impl ResourceState {
                     return None;
                 }
                 Some(PredicateBinding {
-                    pointer: unique(binding.pointer)?,
+                    pointer: if sources.contains_key(&binding.pointer) {
+                        unique(binding.pointer)?
+                    } else {
+                        returned?
+                    },
                     permission: unique(binding.permission)?,
                 })
             });

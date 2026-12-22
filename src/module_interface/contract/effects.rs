@@ -157,6 +157,13 @@ pub(crate) fn module_effects(
         {
             return Err(invalid("effects require a complete unspecialized summary"));
         }
+        // The physical ABI names only the head. Publishing that footprint
+        // alone would silently omit the recursive release obligation.
+        if body.inductive.as_ref().is_some_and(|p| p.consumes_segment) {
+            return Err(invalid(
+                "recursive segment effects require a package interface",
+            ));
+        }
         if let Some(fact) = sealed_exit(body) {
             exits.insert(key.clone(), fact);
         }

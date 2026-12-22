@@ -8,6 +8,7 @@ use crate::predicate_logic::{
 };
 use crate::{VirMemorySchema, VirMemoryTypeKind, VirType, VirValue};
 mod action;
+mod attachment;
 mod borrow;
 pub mod boundary;
 mod carrier;
@@ -15,12 +16,16 @@ mod checked_borrow;
 mod cleanup;
 mod closed;
 mod contents;
+mod cursor;
 pub mod decomposition;
 mod empty;
+mod handoff;
+pub use handoff::{SegmentHandoff, transfer_segment_head};
 mod instance;
 mod join;
 mod loops;
 mod opaque;
+pub use opaque::retirement::{HeadRetirement, ResidualSegment, replay_head_retirement};
 mod package;
 pub(in crate::verifier) mod relink;
 mod scalar;
@@ -88,7 +93,7 @@ fn check_branch_with_witnesses(
     state: &ResourceState,
     memory: &VirMemorySchema,
     request: &BranchRequest<'_>,
-    frozen: Option<&[instance::Argument]>,
+    frozen: Option<&InductiveInstance>,
     budget: &mut LogicBudget,
 ) -> Result<ActualBranchEvaluation, InductiveCheckError> {
     check_branch_inputs(state, memory, request, frozen, None, budget)
@@ -98,7 +103,7 @@ fn check_branch_inputs(
     state: &ResourceState,
     memory: &VirMemorySchema,
     request: &BranchRequest<'_>,
-    frozen: Option<&[instance::Argument]>,
+    frozen: Option<&InductiveInstance>,
     opened: Option<&[Option<instance::Argument>]>,
     budget: &mut LogicBudget,
 ) -> Result<ActualBranchEvaluation, InductiveCheckError> {
@@ -149,7 +154,7 @@ fn check_branch_inputs(
         }
     }
     if let Some(frozen) = frozen {
-        witnesses = witness::restore(frozen, witnesses, budget)?;
+        witnesses = witness::restore(&frozen.witnesses, witnesses, budget)?;
     }
     let head = match (request.branch, request.head) {
         (BranchId::Base, None) => None,
@@ -168,6 +173,12 @@ fn check_branch_inputs(
         memory,
         shape: &shape,
         head,
+        retired_back_link: frozen.and_then(|record| {
+            let retired = record.construction.step()?.retired_predecessor?;
+            let segment =
+                crate::predicate_logic::auxiliary::induction::segment_shape(request.definition)?;
+            Some((segment.back_field?, retired))
+        }),
     };
     request
         .definition
@@ -348,6 +359,7 @@ struct Observations<'a> {
     memory: &'a VirMemorySchema,
     shape: &'a ConstructorShape<VirMemoryAccess>,
     head: Option<AbstractAllocationId>,
+    retired_back_link: Option<(u32, AbstractAllocationId)>,
 }
 
 fn current_address_equality(
@@ -389,13 +401,19 @@ impl BranchObservations<VirMemoryAccess, BranchAtom, AbstractPointer> for Observ
             .allocation(id)
             .and_then(|a| a.address_content(cell, access))
             .ok_or(LogicError::Unproved)?;
-        if let AbstractProvenance::Known(target) = address.provenance()
-            && self
-                .state
-                .allocation(target)
-                .is_none_or(|a| a.liveness() != LivenessState::Live)
-        {
-            return Err(LogicError::Unproved);
+        if let AbstractProvenance::Known(target) = address.provenance() {
+            let allocation = self.state.allocation(target).ok_or(LogicError::Unproved)?;
+            // Only replay the exact back-link equality of a retained step.
+            // Never follow this pointer, infer separation, or authorize a load
+            // from the dead predecessor. The live head supplied the field.
+            if allocation.liveness() != LivenessState::Live
+                && !(self.retired_back_link == Some((field, target))
+                    && allocation.liveness() == LivenessState::Dead
+                    && allocation.ownership() == OwnershipState::Unowned
+                    && address.offset_bytes() == U64Interval::exact(0))
+            {
+                return Err(LogicError::Unproved);
+            }
         }
         Ok(BranchValue::Address {
             pointee,

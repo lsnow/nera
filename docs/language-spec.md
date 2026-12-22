@@ -917,7 +917,7 @@ or be used by runtime expressions; refold and finish invalidate them. See the
 
 The executable profile accepts a no-argument `u64` entry with local actions and
 calls to verified functions. Inductive declarations used only in
-checked spatial lemmas need no local actions. Finite and inductive actions cannot currently be mixed. Leaf
+checked spatial lemmas need no local actions. Finite and inductive actions cannot currently be mixed. Restoring leaf
 interfaces support either one owner returned as the same package or one mutable
 reference whose permission is returned implicitly with a `u64` result. Extra
 raw/scalar arguments are direct parameters, and predicate arguments remain
@@ -954,13 +954,13 @@ Closed packages can cross branches if both paths retain the same identity,
 parameters, and responsibility. Owner leaf functions also support `while` loops
 with explicit invariants that preserve the same closed opaque package at entry
 and on backedges. Borrowed leaf functions remain straight-line. Open-package
-joins, active-loan joins, arbitrary constructor merges, traversal, dynamic
-construction, and whole-chain cleanup are outside this profile. See
+joins, active-loan joins, arbitrary constructor merges and dynamic construction
+are outside this stable-package profile. See
 [branch closure](../spec/cases/verify/inductive-branch-close.nera) and
 [stable-package loops](../spec/cases/verify/inductive-loop.nera).
 
-An opaque owner cannot be directly finished or freed, or use `as`/`with`; it must
-return the original responsibility. A sealed whole-package borrow permits root
+In a restoring interface an opaque owner cannot be directly finished or freed,
+or use `as`/`with`; the function must return the original responsibility. A sealed whole-package borrow permits root
 address observation only, and must end before the owner moves or unfolds.
 General shared package borrows, reborrows, reference storage/returns, and arbitrary
 resource interfaces remain unsupported. Complete list, tree, or graph algorithms
@@ -969,8 +969,8 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v182 and the relation
-kernel is v173. HIR is V64, VIR is V70, and the erased runtime dump remains v27.
+execution alone is not a resource proof. Summary schema/profile is v188 and the relation
+kernel is v173. HIR is V65, VIR is V71, and the runtime dump is `runtime-vir-v28`.
 
 A resource transition publishes its new state only after all required checks
 succeed. A failed transition does not undo earlier program writes, refund proof
@@ -1007,6 +1007,37 @@ An [opened successor](../spec/cases/verify/intrusive-step.nera) can establish
 that its back link equals the predecessor address while the checked loan,
 parent and field snapshot remain valid. Equality does not grant access through
 the raw link. One step does not establish a loop invariant for traversal.
+
+[Read-only traversal](../spec/cases/verify/intrusive-walk.nera) advances a
+cursor through the actual recursive field of the same sealed segment. Every
+iteration ends the temporary borrow. Early returns preserve the original owner.
+
+A [consuming leaf](../spec/cases/verify/intrusive-consume.nera) can instead
+free the moved head. It must open the input and prove deallocation in every
+normal return world. A missing postcondition or a possible free is insufficient.
+The caller retains the original suffix. A [returned successor](../spec/cases/verify/intrusive-successor.nera)
+is only the address loaded before release; it conveys no permission.
+
+[Whole-segment consumption](../spec/cases/verify/intrusive-destroy.nera)
+requires each nonempty child to have its own complete permission attached to
+its exact parent. `attach_owner(parent,child);` moves that token into the
+parent's single slot. It does not update the raw link. The restricted source
+form for recovering the token is a block ending like this:
+
+```nera
+let rest=detach_owner(root,saved);
+free(root);
+return destroy(rest,end,address,last);
+```
+
+The tail call must target the same function. Lowering emits a jump to its
+entry. The verifier checks the loaded successor, the detached token, the old
+head's death and the complete recursive argument tuple. The next segment is
+the original direct child, strictly shorter by one node. Normal returns require
+an exhausted segment. A directly supplied empty segment consumes a separately
+moved endpoint owner; reaching an empty suffix does not free a raw endpoint.
+The caller checks each attached permission and retires the corresponding
+allocations. This protocol is not available for independent summary imports.
 
 The [three-module example](../spec/cases/modules/relink/app.nera) passes typed
 raw-address equalities through owner and aggregate calls. In each return world,

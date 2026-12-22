@@ -133,6 +133,8 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         "pool_reuses_slots_without_extra_allocations_or_releases",
         "buddy_split_and_coalescing_share_one_backing_per_heap",
         "intrusive_removal_and_live_transfer_preserve_owner_release_order",
+        "runtime_permission_chain_destroys_nodes_in_forward_order",
+        "checked_consuming_cut_releases_each_attached_owner_in_order",
         "cyclic_graph_laps_and_pool_coordinates_preserve_real_cleanup",
         "dynamic_regions_and_slot_swaps_preserve_native_results_and_cleanup",
         "local_inductive_packages_preserve_native_result_and_real_cleanup",

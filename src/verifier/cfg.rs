@@ -1796,6 +1796,44 @@ fn evaluate_block_step(
     let mut successors = Vec::new();
     let mut returned = None;
     match &block.terminator.terminator {
+        VirTerminator::Jump { target }
+            if target.block == function.entry
+                && contracts
+                    .and_then(|cs| cs.get(function.contract))
+                    .and_then(|c| c.inductive.as_ref())
+                    .is_some_and(|i| i.consumes_segment) =>
+        {
+            // Do not merge a retired allocation back into the live entry.
+            // The checked tail jump discharges the recursive premise instead;
+            // closure replay runs this same obligation on every frozen case.
+            let interface = contracts
+                .and_then(|cs| cs.get(function.contract))
+                .and_then(|c| c.inductive.as_ref())
+                .ok_or(CfgAnalysisError::ContractInstantiation)?;
+            obligations.push(cfg_obligation(
+                program,
+                block.id,
+                CfgObligationOrigin::Jump {
+                    target: target.block,
+                },
+                VirLocation::Terminator {
+                    function: function.id,
+                    block: block.id,
+                },
+                ResourceObligation::predicate(
+                    ResourceObligationKind::PredicateInterfaceValid {
+                        predicate: interface.predicate(),
+                        ensures: false,
+                    },
+                    interface.check_segment_backedge(
+                        &state,
+                        context.function_entry,
+                        &target.arguments,
+                    ),
+                    span,
+                ),
+            )?);
+        }
         VirTerminator::Jump { target } => {
             let target_block = target_block(target, blocks)?;
             let edge = transfer_edge(block.id, &state, target, target_block, span, context)?;
@@ -2256,8 +2294,8 @@ impl ReturnPredicateExports {
         state: &ResourceState,
         values: &[VirValueId],
     ) {
-        if interface.is_borrowed() {
-            for (_, slot) in &interface.metadata().1.bindings {
+        if let Some(post) = interface.metadata().1.filter(|post| post.in_place) {
+            for (_, slot) in &post.bindings {
                 if let Some(AbstractValue::Permission(p)) =
                     values.get(*slot as usize).and_then(|id| state.value(*id))
                     && let super::resource::PermissionAuthority::Loan(loan) = p.authority()

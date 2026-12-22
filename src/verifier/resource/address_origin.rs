@@ -8,6 +8,22 @@ pub(crate) enum AddressOrigin {
         function: crate::VirFunctionId,
         parameter: VirValueId,
     },
+    // A bound address variable in one read-only induction step. Neither
+    // variant confers authority; the closed segment is checked separately.
+    SegmentCut {
+        header: crate::VirBlockId,
+        instance: u64,
+        loan: crate::VirLoanId,
+        successor: bool,
+    },
+    // A comparison-only observation of an old predecessor. Never return
+    // Known provenance from a load of this retired address.
+    RetiredLink {
+        head: AbstractAllocationId,
+        predecessor: AbstractAllocationId,
+        instance: u64,
+        opening: u64,
+    },
     Snapshot {
         epoch: u64,
         allocation: AbstractAllocationId,

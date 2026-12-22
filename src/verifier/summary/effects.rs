@@ -288,6 +288,8 @@ impl SummaryTransferContext<'_> {
             | I::PointerOffset { .. }
             | I::PermissionSplit { .. }
             | I::PermissionJoin { .. }
+            | I::PermissionAttach { .. }
+            | I::PermissionDetach { .. }
             | I::PermissionMove { .. }
             | I::LoanBegin { .. }
             | I::LoanBeginChecked { .. }

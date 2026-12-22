@@ -11,6 +11,15 @@ use super::*;
 pub(super) struct HeadTail {
     pub(super) carrier: HeadCarrier,
     pub(super) tail: InductiveInstanceId,
+    /// Exclusive alternative to an SSA or typed storage binding. Only the
+    /// direct parent's permission slot can deliver this exact sealed child.
+    pub(super) attached_to: Option<InductiveInstanceId>,
+    /// Historical address only. Issued by the old parent's checked Finish
+    /// for this exact retained step; never inherited by a fresh constructor.
+    pub(super) retired_predecessor: Option<AbstractAllocationId>,
+    /// Additional pointer coordinate issued only by a checked consuming
+    /// return. Never substitutes for a missing permission or binding.
+    pub(super) returned_root: Option<VirValueId>,
 }
 
 impl std::ops::Deref for HeadTail {
@@ -28,8 +37,8 @@ impl std::ops::DerefMut for HeadTail {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct HeadCarrier {
     pub allocation: AbstractAllocationId,
-    // SSA and typed storage are exclusive carrier locations. If both are None,
-    // projection lost the binding; equal values cannot reconstruct authority.
+    // SSA and typed storage are exclusive. Absence of both is a lost
+    // binding unless the enclosing step has a checked direct attachment.
     pub(super) binding: Option<PredicateBinding>,
     pub(super) storage: Option<(AbstractAllocationId, ResourcePayloadKey)>,
     pub(super) borrowing: Option<super::borrow::ClosedBorrow>,
@@ -202,6 +211,9 @@ pub(super) fn transfer_step_with_budget(
                             permission,
                         },
                         tail: *tail_instance,
+                        attached_to: None,
+                        retired_predecessor: None,
+                        returned_root: None,
                     }),
                 },
             );
@@ -266,7 +278,7 @@ pub(super) fn transfer_step_with_budget(
                     witnesses,
                     head: Some(binding),
                 },
-                Some(&parent.witnesses),
+                Some(parent),
                 budget,
             )?;
             if snapshot(&output, definition, parameters, budget)? != parent.arguments {
@@ -282,6 +294,7 @@ pub(super) fn transfer_step_with_budget(
             )?;
             child.expose(&mut output, *tail).map_err(resource)?;
             let mut opened = parent.clone();
+            opened.construction.step_mut().unwrap().returned_root = None;
             opened.folded = false;
             let opening = InductiveOpeningId(output.next_predicate_scope);
             output.next_predicate_scope = output
@@ -392,6 +405,9 @@ pub(super) fn transfer_step_with_budget(
             let parent = checked_parent(input, memory, definition, *holder, *instance)?;
             let head = check_opening(parent, *opening).map_err(resource)?;
             check_finish(input, head, parent.opening.as_ref().unwrap(), *tail).map_err(resource)?;
+            if let TailDisposition::Retain { holder: child } = *tail {
+                cleanup::retain_predecessor(input, &mut output, parent, child, budget)?;
+            }
             output.predicates.inductive.remove(holder);
             output.record_inductive_finish(*instance);
         }

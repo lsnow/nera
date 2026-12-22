@@ -23,6 +23,7 @@ pub(super) fn check(
     let mut allocations = BTreeSet::new();
     let mut permissions = BTreeSet::new();
     let mut slots = BTreeSet::new();
+    let mut direct_parent = None;
     let mut current = root;
     loop {
         charge(budget)?;
@@ -64,8 +65,13 @@ pub(super) fn check(
         let consumed = head
             .permission
             .with_availability(PermissionAvailability::Consumed);
-        match (head.binding, head.storage) {
-            (Some(binding), None) => {
+        let attached = current.construction.step().and_then(|s| s.attached_to);
+        match (head.binding, head.storage, attached) {
+            (None, None, Some(parent)) if direct_parent == Some(parent) => {
+                // Reached only via this parent's checked sealed edge. An
+                // attached root cannot be exposed, moved or audited alone.
+            }
+            (Some(binding), None, None) => {
                 if !permissions.insert(binding.permission) {
                     return Err(resource(PredicateError::AliasedAuthority));
                 }
@@ -78,7 +84,7 @@ pub(super) fn check(
                     return Err(resource(PredicateError::AliasedAuthority));
                 }
             }
-            (None, Some((container, key))) => {
+            (None, Some((container, key)), None) => {
                 if !slots.insert((container, key))
                     || state.finite_storage_claims(container, key) != 0
                 {
@@ -121,6 +127,7 @@ pub(super) fn check(
         let Some(step) = current.construction.step() else {
             break;
         };
+        direct_parent = Some(current.id);
         current = state
             .predicates
             .sealed_inductive

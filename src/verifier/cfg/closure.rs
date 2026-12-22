@@ -33,7 +33,7 @@ fn covered(
         let mut found = false;
         for candidate in target.cases() {
             budget.charge(1)?;
-            if candidate.covers_cfg_case(case) {
+            if candidate.covers_cfg_case(case) || candidate.covers_drain_guard(case) {
                 found = true;
                 break;
             }

@@ -4,6 +4,15 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Added checked read-only traversal, single-node consumption and successor
+  returns for linked segments. A separate consuming loop verifies destruction
+  of an arbitrary finite segment from one owner and attached child permissions.
+- Added restricted `attach_owner` and `detach_owner` forms. The interpreter
+  tracks the original permission tokens; native code erases permission operations
+  but retains field loads, control flow and deallocation.
+- Updated HIR to V65, VIR to V71, the runtime dump to v28 and resource
+  summaries to v188. The relation kernel remains v173.
+
 - Added dynamic window, block, matrix and scatter/gather examples, plus
   `pool::swap` for exchanging two distinct live payloads.
 - Summary profile v182 and relation kernel v173 preserve pairwise index

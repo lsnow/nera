@@ -1,4 +1,4 @@
-//! Opaque input identity and unchanged return disposition. This adapter records
+//! Opaque input identity and checked return disposition. This adapter records
 //! interface coordinates; resource checks retain allocation and package IDs.
 //! These diagnostic records cannot authorize an ordinary call on their own.
 use super::*;
@@ -32,8 +32,17 @@ pub struct InductiveReturn {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InductiveSummary {
     pub in_place: bool,
+    /// Every normal world retires the ABI owner. The caller keeps its own
+    /// sealed direct child, not a newly produced result package.
+    pub consumes_head: bool,
+    /// Full footprint is the separated attached segment. The ordinary ABI
+    /// resource records describe its root only, never a list of descendants.
+    pub consumes_segment: bool,
+    /// Raw address only: the pre-state recursive field, or end on Base.
+    /// All normal exits replay this relation against their own opening.
+    pub returns_successor: bool,
     pub inputs: Vec<InductiveInput>,
-    /// Exactly one unchanged disposition for each reachable return world.
+    /// One disposition per unchanged world; empty for consuming leaves.
     pub returns: Vec<InductiveReturn>,
 }
 
@@ -75,12 +84,25 @@ fn layout(
         permission: *permission as usize,
         arguments: arguments(requires)?,
     };
+    let Some(ensures) = ensures else {
+        return Ok(InductiveSummary {
+            in_place: false,
+            consumes_head: interface.consumes_head(),
+            consumes_segment: interface.consumes_segment,
+            returns_successor: interface.returns_successor,
+            inputs: vec![input],
+            returns: Vec::new(),
+        });
+    };
     let [(pointer, permission)] = ensures.bindings.as_slice() else {
         return Err(SummaryValidationError::Resource);
     };
     let arguments = arguments(ensures)?;
     Ok(InductiveSummary {
         in_place: interface.is_borrowed(),
+        consumes_head: false,
+        consumes_segment: false,
+        returns_successor: false,
         inputs: vec![input],
         returns: (0..return_count)
             .map(|return_evidence| InductiveReturn {
@@ -110,6 +132,13 @@ pub(super) fn callable_profile(summary: &FunctionSummary) -> bool {
     let [input] = package.inputs.as_slice() else {
         return false;
     };
+    if package.consumes_head || package.consumes_segment {
+        return !(package.consumes_segment && (package.consumes_head || package.returns_successor))
+            && consuming_callable(summary, package, input);
+    }
+    if package.returns_successor {
+        return false;
+    }
     if package.in_place {
         return borrowed_callable(summary, package);
     }
@@ -278,7 +307,10 @@ pub(in crate::verifier) fn authorizes_call(
     interface: &Interface,
 ) -> bool {
     summary.binding.function == interface.metadata().0.function
-        && summary.binding.function == interface.metadata().1.function
+        && interface
+            .metadata()
+            .1
+            .is_none_or(|post| summary.binding.function == post.function)
         && summary.state == SummaryState::Closed
         && summary.closed
         && summary.audit_complete
@@ -316,6 +348,38 @@ pub(in crate::verifier) fn project_interface(
         })
     {
         return Err(SummaryValidationError::Resource);
+    }
+    if interface.consumes_segment && cfg.all_obligations_proven() {
+        // An exit-only summary cannot certify a recursive disposition.
+        // Replay the actual tuple at each frozen cut case as well.
+        let mut cuts = 0;
+        for b in &function.blocks {
+            if let crate::VirTerminator::Jump { target } = &b.terminator.terminator
+                && target.block == function.entry
+            {
+                for state in cfg.blocks()[&b.id].exit_conditional_state().cases() {
+                    interface
+                        .check_segment_backedge(
+                            state,
+                            cfg.function_entry_state(),
+                            &target.arguments,
+                        )
+                        .map_err(|_| SummaryValidationError::Resource)?;
+                    cuts += 1;
+                }
+            }
+        }
+        let holder = crate::verifier::PredicateHolder(interface.metadata().0.holder);
+        if !cfg.closure_audited()
+            || cuts == 0
+            || ![false, true].into_iter().all(|step| {
+                cfg.returns()
+                    .iter()
+                    .any(|r| r.observation_state().drain_exit_is_step(holder) == Some(step))
+            })
+        {
+            return Err(SummaryValidationError::Resource);
+        }
     }
     let inputs = function
         .blocks
@@ -411,6 +475,102 @@ mod tests {
     }
 }
 
+fn consuming_callable(
+    summary: &FunctionSummary,
+    package: &InductiveSummary,
+    input: &InductiveInput,
+) -> bool {
+    let Knowledge::Known(alternatives) = &summary.normal_returns else {
+        return false;
+    };
+    let root = ResourceName::Input {
+        parameter: input.pointer,
+        payload_offsets: vec![],
+    };
+    let Some(storage) = summary.input_resources.iter().find(|r| r.name == root) else {
+        return false;
+    };
+    let Some(ValueMapping {
+        value: SummaryValue::Permission(owner),
+        ..
+    }) = summary.inputs.get(input.permission)
+    else {
+        return false;
+    };
+    let child = ResourceName::InductiveChild {
+        parameter: input.pointer,
+    };
+    let mut frees = vec![root.clone()];
+    if package.consumes_segment {
+        frees.push(child.clone());
+    }
+    let effects = |e: &SummaryEffects| {
+        matches!(&e.may_free, Knowledge::Known(v) if v==&frees)
+            && [&e.may_read, &e.may_write].iter().all(|ranges| {
+                matches!(ranges, Knowledge::Known(v) if v.iter().all(|x|
+                    frees.contains(&x.resource) && matches!(x.range, SummaryRange::Exact(r) if r.end() <= storage.size)
+                    && (!package.consumes_segment || v.iter().any(|y|y.resource!=x.resource && y.range==x.range))))
+            })
+    };
+    let result_shape = if package.returns_successor {
+        matches!(summary.results.as_slice(), [ty @ VirType::Pointer { .. }] if summary.parameters.get(input.pointer) == Some(ty))
+    } else {
+        summary.results == [VirType::U64]
+    };
+    if package.in_place
+        || !package.returns.is_empty()
+        || summary.return_count == 0
+        || (package.consumes_segment
+            && (summary.return_count < 2 || summary.effects != summary.effects_shape))
+        || !result_shape
+        || !summary.call_uses.is_empty()
+        || summary.parameters.get(input.permission) != Some(&VirType::Permission)
+        || summary
+            .parameters
+            .iter()
+            .filter(|t| **t == VirType::Permission)
+            .count()
+            != 1
+        || owner.authority != SummaryAuthority::Owner
+        || owner.free != FreeCapability::Yes
+        || owner.access != AccessPermission::Write
+        || owner.availability != PermissionAvailability::Available
+        || owner.resource != Knowledge::Known(root.clone())
+        || !effects(&summary.effects)
+    {
+        return false;
+    }
+    // A may-free footprint alone cannot discharge a linear obligation.
+    let mut seen = std::collections::BTreeSet::new();
+    for alternative in alternatives {
+        if alternative.worlds.is_empty() {
+            return false;
+        }
+        for world in &alternative.worlds {
+            let [result] = world.values.as_slice() else {
+                return false;
+            };
+            let result_matches = match &result.value {
+                SummaryValue::Word { .. } => !package.returns_successor,
+                SummaryValue::Pointer(p) => {
+                    package.returns_successor && p.resource == Knowledge::Unknown
+                }
+                _ => false,
+            };
+            if world.return_evidence >= summary.return_count
+                || !seen.insert(world.return_evidence)
+                || !effects(&world.effects)
+                || (package.consumes_segment && world.effects != summary.effects)
+                || !result_matches
+                || !matches!(world.resources.as_slice(), [r] if r.name == root && r.liveness == LivenessState::Dead && r.ownership == OwnershipState::Unowned)
+            {
+                return false;
+            }
+        }
+    }
+    seen.len() == summary.return_count
+}
+
 fn borrowed_callable(summary: &FunctionSummary, package: &InductiveSummary) -> bool {
     let [input] = package.inputs.as_slice() else {
         return false;
@@ -469,8 +629,12 @@ fn borrowed_callable(summary: &FunctionSummary, package: &InductiveSummary) -> b
 
 /// Conservative union of the verified scalar returns. Symbolic expressions
 /// are deliberately not substituted by this bounded package-call adapter.
-pub(in crate::verifier) fn borrowed_result(summary: &FunctionSummary) -> Option<U64Interval> {
-    if !summary.inductive.as_ref()?.in_place || !callable_profile(summary) {
+pub(in crate::verifier) fn scalar_result(summary: &FunctionSummary) -> Option<U64Interval> {
+    let profile = summary.inductive.as_ref()?;
+    if profile.returns_successor
+        || !(profile.in_place || profile.consumes_head || profile.consumes_segment)
+        || !callable_profile(summary)
+    {
         return None;
     }
     let Knowledge::Known(alternatives) = &summary.normal_returns else {

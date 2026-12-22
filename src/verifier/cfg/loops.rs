@@ -403,9 +403,16 @@ impl<'a, 'u> LoopInduction<'a, 'u> {
                     merge_case_obligation(&mut evaluated.obligations, record);
                     if back_edge && invariant.id == first_id && self.conditional_guards.is_empty() {
                         let preserved = self.resource_entry.as_ref().is_some_and(|entry| {
+                            let mut values = resource_values.clone();
+                            if let Some((id, cut)) = self.read_only_cut(entry) {
+                                if !state.segment_advanced(id, cut) {
+                                    return false;
+                                }
+                                values.retain(|v| *v != id);
+                            }
                             state.loop_resources_match_with_parameters(
                                 entry,
-                                &resource_values,
+                                &values,
                                 &self.repacked_predicates,
                                 &self.predicate_parameters,
                             )
@@ -530,6 +537,76 @@ impl<'a, 'u> LoopInduction<'a, 'u> {
             .collect()
     }
 
+    // Infer only the read-only elimination rule. In particular, nothing may
+    // mutate or open the sealed frame, compare the temporary view's synthetic
+    // provenance, or pass it to a call. The transfer rechecks the guard using
+    // actual path facts; mere occurrence of a comparison is not sufficient.
+    fn read_only_cut(&self, entry: &ResourceState) -> Option<(VirValueId, crate::AbstractPointer)> {
+        use VirInstruction as I;
+        let boundary = self.clauses[0].0.boundary.as_ref()?;
+        if entry.inductive_predicate_holders().next().is_none()
+            || boundary.preheader != self.function.entry
+            || boundary.header != boundary.condition
+            || self
+                .unit
+                .as_unit()
+                .specs
+                .predicate_actions()
+                .iter()
+                .any(|a| a.location.function() == self.function.id)
+        {
+            return None;
+        }
+        let mut guard = None;
+        let mut site = None;
+        for block in &self.function.blocks {
+            for instr in &block.instructions {
+                match instr.instruction {
+                    I::PointerCompare {
+                        predicate: VirIntegerPredicate::NotEqual,
+                        left,
+                        right,
+                        ..
+                    } if block.id == boundary.header && guard.is_none() => {
+                        guard = Some((left, right))
+                    }
+                    I::LoanBeginChecked { effect, .. }
+                        if site.is_none() && boundary.blocks.contains(&block.id) =>
+                    {
+                        site = Some(effect.loan)
+                    }
+                    I::Constant { .. }
+                    | I::WordAdd { .. }
+                    | I::Compare { .. }
+                    | I::Load { .. }
+                    | I::FieldAddress { .. }
+                    | I::LoanEnd { .. }
+                    | I::PermissionMove { .. } => (),
+                    I::RawAddress { .. } if block.id == boundary.preheader => (),
+                    _ => return None,
+                }
+            }
+        }
+        let (a, b) = guard?;
+        let header = self
+            .function
+            .blocks
+            .iter()
+            .find(|block| block.id == boundary.header)?;
+        if ![a, b]
+            .iter()
+            .all(|id| header.parameters.iter().any(|p| p.id == *id))
+        {
+            return None;
+        }
+        [(a, b), (b, a)].into_iter().find_map(|(cursor, end)| {
+            Some((
+                cursor,
+                entry.segment_cut(boundary.header, site?, cursor, end)?,
+            ))
+        })
+    }
+
     fn arbitrary_head(&self, entry: &ResourceState) -> Result<ResourceState, CfgAnalysisError> {
         let boundary = self.clauses[0].0.boundary.as_ref().unwrap();
         if scalars::reachable_blocks(self.function, boundary).is_some_and(|blocks| {
@@ -588,6 +665,7 @@ impl<'a, 'u> LoopInduction<'a, 'u> {
             .copied()
             .chain(anchors.iter().copied())
             .collect();
+        let cut = self.read_only_cut(entry);
         state.inherit_loop_scalar_frame(entry, &retained);
         state.inherit_loop_initialization_frame(entry, &retained);
         for &id in &anchors {
@@ -613,7 +691,9 @@ impl<'a, 'u> LoopInduction<'a, 'u> {
             state
                 .define_value(
                     parameter.id,
-                    if matches!(parameter.ty, VirType::U64 | VirType::Bool)
+                    if let Some((_, pointer)) = cut.filter(|(id, _)| *id == parameter.id) {
+                        AbstractValue::Pointer(pointer)
+                    } else if matches!(parameter.ty, VirType::U64 | VirType::Bool)
                         && !stable.contains(&parameter.id)
                     {
                         unknown_value(parameter.ty)

@@ -1,5 +1,5 @@
-//! One opaque owner or borrowed parameter returned unchanged. ABI mapping lives here;
-//! package identity, separation and frozen arguments remain resource checks.
+//! Unchanged packages, head-only retirement and complete segment consumption.
+//! Package identity, separation and frozen arguments remain resource checks.
 use super::*;
 use crate::predicate_logic::{LogicBudget, LogicType, WitnessInput};
 use crate::verifier::resource::inductive::{
@@ -19,7 +19,9 @@ pub(in crate::verifier) struct Interface {
     definition: InductiveResourceDefinition,
     memory: VirMemorySchema,
     requires: VirPredicateInterface,
-    ensures: VirPredicateInterface,
+    ensures: Option<VirPredicateInterface>,
+    pub(in crate::verifier) returns_successor: bool,
+    pub(in crate::verifier) consumes_segment: bool,
     concatenation: Option<Concatenation>,
 }
 
@@ -32,7 +34,31 @@ struct Concatenation {
 
 impl Interface {
     pub(in crate::verifier) fn is_borrowed(&self) -> bool {
-        self.ensures.in_place
+        self.ensures.as_ref().is_some_and(|post| post.in_place)
+    }
+
+    pub(in crate::verifier) fn consumes_head(&self) -> bool {
+        self.ensures.is_none() && !self.consumes_segment
+    }
+
+    pub(in crate::verifier) fn check_segment_backedge(
+        &self,
+        state: &ResourceState,
+        entry: &ResourceState,
+        args: &[VirValueId],
+    ) -> Result<(), PredicateError> {
+        if !self.consumes_segment {
+            return Err(PredicateError::InvalidBinding);
+        }
+        let parameters = self.entry_parameters(args)?;
+        state
+            .finish_segment_iteration(
+                entry,
+                PredicateHolder(self.requires.holder),
+                Some((binding(&self.requires, args)?, &parameters)),
+                &mut LogicBudget::default(),
+            )
+            .map(|_| ())
     }
 
     pub(in crate::verifier) fn prepare_call(
@@ -70,7 +96,12 @@ impl Interface {
             )
             .map_err(resource_error);
         }
-        boundary::prepare_call(
+        let prepare = if self.returns_successor {
+            boundary::caller::prepare_successor_call
+        } else {
+            boundary::prepare_call
+        };
+        let prepared = prepare(
             caller,
             &self.memory,
             &self.definition,
@@ -78,11 +109,24 @@ impl Interface {
             binding(&self.requires, arguments)?,
             budget,
         )
-        .map_err(resource_error)
+        .map_err(resource_error)?;
+        // A head-only leaf has no operation that extracts an attached
+        // permission before Free. It may not strand that responsibility.
+        if self.consumes_head() && prepared.has_attached_child() {
+            return Err(PredicateError::OutstandingCleanup);
+        }
+        if self.consumes_segment {
+            prepared
+                .check_attached_segment(budget)
+                .map_err(resource_error)?;
+        }
+        Ok(prepared)
     }
 
-    pub(in crate::verifier) fn metadata(&self) -> (&VirPredicateInterface, &VirPredicateInterface) {
-        (&self.requires, &self.ensures)
+    pub(in crate::verifier) fn metadata(
+        &self,
+    ) -> (&VirPredicateInterface, Option<&VirPredicateInterface>) {
+        (&self.requires, self.ensures.as_ref())
     }
 
     /// Diagnostic ABI projection only. The opaque responsibility must also be
@@ -152,15 +196,18 @@ impl Interface {
         if !interfaces.iter().any(recursive) {
             return Ok(None);
         }
-        // This adapter checks exactly one unchanged opaque responsibility. No
-        // finite/inductive mix or unmatched postcondition is silently ignored.
         let invalid = || ContractDefinitionError::InvalidRange;
-        if interfaces.len() != 2 {
+        let consumes_segment = crate::vir::inductive_interface::consumes_segment(unit, function);
+        let consume =
+            consumes_segment || crate::vir::inductive_interface::consumes_head(unit, function);
+        if interfaces.len() != 2 && !consume {
             return Err(invalid());
         }
         let requires = interfaces.iter().find(|i| !i.ensures).ok_or_else(invalid)?;
-        let ensures = interfaces.iter().find(|i| i.ensures).ok_or_else(invalid)?;
-        if requires.predicate != ensures.predicate {
+        let ensures = interfaces.iter().copied().find(|i| i.ensures);
+        if ensures.is_none() != consume
+            || ensures.is_some_and(|post| requires.predicate != post.predicate)
+        {
             return Err(invalid());
         }
         let declaration = unit
@@ -207,7 +254,7 @@ impl Interface {
             let crate::predicate_logic::auxiliary::Target::Interface(i) = app.target else {
                 return Err(invalid());
             };
-            if ensures.in_place
+            if ensures.is_none_or(|post| post.in_place)
                 || concatenation.is_some()
                 || unit.specs.predicate_interfaces().get(i as usize) != Some(*requires)
             {
@@ -239,7 +286,13 @@ impl Interface {
             },
             memory: unit.memory.clone(),
             requires: (*requires).clone(),
-            ensures: (*ensures).clone(),
+            ensures: ensures.cloned(),
+            consumes_segment,
+            returns_successor: consume
+                && matches!(
+                    abi.physical().results.as_slice(),
+                    [crate::VirType::Pointer { .. }]
+                ),
         }))
     }
 
@@ -293,7 +346,10 @@ impl Interface {
         )
     }
 
-    fn entry_parameters(&self, inputs: &[VirValueId]) -> Result<Vec<VirValue>, PredicateError> {
+    pub(in crate::verifier) fn entry_parameters(
+        &self,
+        inputs: &[VirValueId],
+    ) -> Result<Vec<VirValue>, PredicateError> {
         self.requires
             .arguments
             .inputs
@@ -314,19 +370,44 @@ impl Interface {
         inputs: &[VirValueId],
         results: &[VirValueId],
     ) -> Result<(), PredicateError> {
+        let Some(post) = &self.ensures else {
+            self.entry_abi_view(entry, inputs)?;
+            return state.try_replace(|current| {
+                let holder = PredicateHolder(self.requires.holder);
+                if self.consumes_segment {
+                    return current.finish_segment_iteration(
+                        entry,
+                        holder,
+                        None,
+                        &mut LogicBudget::default(),
+                    );
+                }
+                if self.returns_successor {
+                    let [result] = results else {
+                        return Err(PredicateError::InvalidBinding);
+                    };
+                    current.check_consumed_successor(
+                        holder,
+                        *result,
+                        &mut LogicBudget::default(),
+                    )?;
+                }
+                current.export_consumed_head(entry, holder)
+            });
+        };
         if self.is_borrowed() {
             self.check_borrowed_entry(entry, inputs)?;
-            if self.requires.arguments != self.ensures.arguments
-                || self.requires.bindings[0].0 != self.ensures.bindings[0].0
+            if self.requires.arguments != post.arguments
+                || self.requires.bindings[0].0 != post.bindings[0].0
             {
                 return Err(PredicateError::InvalidBinding);
             }
             let head = PredicateBinding {
                 pointer: *inputs
-                    .get(self.ensures.bindings[0].0 as usize)
+                    .get(post.bindings[0].0 as usize)
                     .ok_or(PredicateError::InvalidBinding)?,
                 permission: *results
-                    .get(self.ensures.bindings[0].1 as usize)
+                    .get(post.bindings[0].1 as usize)
                     .ok_or(PredicateError::InvalidBinding)?,
             };
             return state.try_replace(|input| {
@@ -351,8 +432,7 @@ impl Interface {
             &mut budget,
         )
         .map_err(resource_error)?;
-        let parameters = self
-            .ensures
+        let parameters = post
             .arguments
             .inputs
             .iter()
@@ -370,7 +450,7 @@ impl Interface {
                 &self.definition,
                 PredicateHolder(self.requires.holder),
                 &parameters,
-                binding(&self.ensures, results)?,
+                binding(post, results)?,
                 &mut budget,
             )
             .map_err(resource_error)

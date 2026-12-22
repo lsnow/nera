@@ -220,7 +220,27 @@ cargo run --bin nera -- verify spec/cases/verify/intrusive-step.nera
 
 The transfer example moves a live node to another list and back. The step
 example borrows a successor and restores its back link before returning the
-segment. Neither example implements arbitrary-length traversal and cleanup.
+segment. Separate examples verify traversal and cleanup of finite segments:
+
+```sh
+for case in walk drain handoff consume successor destroy; do
+  cargo run --bin nera -- verify "spec/cases/verify/intrusive-$case.nera"
+done
+cargo run --bin nera -- run spec/cases/verify/intrusive-destroy.nera
+```
+
+- [Walk](../spec/cases/verify/intrusive-walk.nera) can stop early and returns
+  the original owner. A cursor never acquires permission to free a node.
+- [Drain](../spec/cases/verify/intrusive-drain.nera) and
+  [handoff](../spec/cases/verify/intrusive-handoff.nera) use concrete owners.
+  [Consume](../spec/cases/verify/intrusive-consume.nera) frees one head per call;
+  [successor](../spec/cases/verify/intrusive-successor.nera) returns the saved
+  address, not an owner.
+- [Destroy](../spec/cases/verify/intrusive-destroy.nera) attaches the child
+  permissions from tail to head and passes just one owner to `destroy`.
+  The compiler lowers the tail call to a loop. Each backedge transfers the
+  original, strictly shorter suffix after freeing its predecessor. The example
+  returns `42`.
 
 ## Dynamic regions
 

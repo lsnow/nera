@@ -914,6 +914,8 @@ impl FunctionPlanner<'_> {
                 }
                 VirInstruction::PermissionSplit { .. }
                 | VirInstruction::PermissionJoin { .. }
+                | VirInstruction::PermissionAttach { .. }
+                | VirInstruction::PermissionDetach { .. }
                 | VirInstruction::PermissionMove { .. } => {
                     Ok(X86_64InstructionPlan::ErasedPermission)
                 }
@@ -1864,6 +1866,7 @@ fn instruction_results(instruction: &VirInstruction) -> Vec<VirValue> {
         | VirInstruction::PointerOffset { result, .. }
         | VirInstruction::RawAddress { result, .. }
         | VirInstruction::PermissionJoin { result, .. }
+        | VirInstruction::PermissionDetach { result, .. }
         | VirInstruction::PermissionMove { result, .. } => vec![*result],
         VirInstruction::ResourceTake {
             pointer_result,
@@ -1939,6 +1942,7 @@ fn instruction_results(instruction: &VirInstruction) -> Vec<VirValue> {
         | VirInstruction::ObjectDrop { .. }
         | VirInstruction::EnumSetDiscriminant { .. }
         | VirInstruction::Free { .. }
+        | VirInstruction::PermissionAttach { .. }
         | VirInstruction::LoanEnd { .. }
         | VirInstruction::LoanEndAuthority { .. }
         | VirInstruction::Check { .. } => Vec::new(),

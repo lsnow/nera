@@ -89,10 +89,14 @@ impl TransferBuilder<'_> {
             };
             // A dangling or opaque-transferred referent cannot establish a
             // current node binding. Slot reuse also forgets stored addresses.
-            self.state
-                .allocation(target)
-                .filter(|a| a.liveness() == LivenessState::Live)
-                .map(|_| AbstractValue::Pointer(address))
+            match self.state.allocation(target)?.liveness() {
+                LivenessState::Live => Some(AbstractValue::Pointer(address)),
+                LivenessState::Dead => self
+                    .state
+                    .retired_link_value(id, range, access, target)
+                    .map(AbstractValue::Pointer),
+                _ => None,
+            }
         })
     }
     pub(super) fn bind_scalar_read_prefixes(

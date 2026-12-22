@@ -9,6 +9,107 @@ use crate::verifier::{AbstractValue, PredicateHolder};
 use crate::{SpannedVirInstruction, VirCallTarget, VirInstruction, VirValue, VirValueId};
 
 #[test]
+fn segment_authorization_requires_both_exits_and_the_recursive_footprint() {
+    let source = include_str!("../../../../spec/cases/verify/intrusive-destroy.nera");
+    let output = crate::analyze(&crate::SourceFile::from_text("cut.nera", source));
+    let unit = output.vir().unwrap().resolve().unwrap();
+    let report = crate::verify_program(&unit, Default::default()).unwrap();
+    let f = &unit.runtime().functions[1];
+    let interface = Interface::instantiate(unit.as_unit(), f.id)
+        .unwrap()
+        .unwrap();
+    let original = report.functions()[&f.id].summary();
+    assert!(interface.consumes_segment && authorizes_call(original, &interface));
+    for mutation in 0..8 {
+        let mut candidate = original.clone();
+        let Knowledge::Known(alts) = &mut candidate.normal_returns else {
+            panic!()
+        };
+        let world = &mut alts[0].worlds[0];
+        match mutation {
+            0 => candidate.inductive.as_mut().unwrap().consumes_segment = false,
+            1 => candidate.inductive.as_mut().unwrap().consumes_head = true,
+            2 => candidate.inductive.as_mut().unwrap().returns_successor = true,
+            3 => world.resources[0].liveness = LivenessState::Live,
+            4 => world.effects.may_free = Knowledge::Known(vec![world.resources[0].name.clone()]),
+            5 => candidate.effects.may_free = Knowledge::Unknown,
+            6 => world.return_evidence = 1 - world.return_evidence,
+            _ => world.effects.may_read = Knowledge::Known(vec![]),
+        }
+        assert!(!authorizes_call(&candidate, &interface), "{mutation}");
+    }
+}
+
+#[test]
+fn a_successor_summary_cannot_relabel_the_result_or_claim_an_owner() {
+    let output = crate::analyze(&crate::SourceFile::from_text(
+        "successor.nera",
+        include_str!("../../../../spec/cases/verify/intrusive-successor.nera"),
+    ));
+    let unit = output.vir().unwrap().resolve().unwrap();
+    let report = crate::verify_program(&unit, Default::default()).unwrap();
+    let id = unit.runtime().functions[1].id;
+    let interface = Interface::instantiate(unit.as_unit(), id).unwrap().unwrap();
+    let original = report.functions()[&id].summary();
+    assert!(interface.returns_successor && authorizes_call(original, &interface));
+    assert!(scalar_result(original).is_none());
+    for mutation in 0..4 {
+        let mut changed = original.clone();
+        let Knowledge::Known(worlds) = &mut changed.normal_returns else {
+            panic!()
+        };
+        let world = &mut worlds[0].worlds[0];
+        match mutation {
+            0 => changed.inductive.as_mut().unwrap().returns_successor = false,
+            1 => changed.results[0] = VirType::U64,
+            2 => world.values[0].value = changed.inputs[1].value.clone(),
+            _ => {
+                let SummaryValue::Pointer(pointer) = &mut world.values[0].value else {
+                    panic!()
+                };
+                pointer.resource = Knowledge::Known(world.resources[0].name.clone());
+            }
+        }
+        assert!(!authorizes_call(&changed, &interface));
+    }
+}
+
+#[test]
+fn consuming_authorization_needs_definite_death_in_every_original_world() {
+    let output = crate::analyze(&crate::SourceFile::from_text(
+        "consume.nera",
+        include_str!("../../../../spec/cases/verify/intrusive-consume.nera"),
+    ));
+    let unit = output.vir().unwrap().resolve().unwrap();
+    let report = crate::verify_program(&unit, Default::default()).unwrap();
+    let id = unit.runtime().functions[1].id;
+    let interface = Interface::instantiate(unit.as_unit(), id).unwrap().unwrap();
+    let summary = report.functions()[&id].summary();
+    assert!(interface.consumes_head() && authorizes_call(summary, &interface));
+    for mutation in 0..8 {
+        let mut candidate = summary.clone();
+        let Knowledge::Known(alts) = &mut candidate.normal_returns else {
+            panic!()
+        };
+        let world = &mut alts[0].worlds[0];
+        match mutation {
+            0 => world.resources[0].liveness = LivenessState::Live,
+            1 => world.resources[0].ownership = OwnershipState::Owned,
+            2 => world.effects.may_free = Knowledge::Unknown,
+            3 => world.return_evidence = 1 - world.return_evidence,
+            4 => candidate.inductive.as_mut().unwrap().consumes_head = false,
+            5 => candidate.effects.may_free = Knowledge::Known(vec![]),
+            6 => world.resources.clear(),
+            _ => candidate.audit_complete = false,
+        }
+        assert!(
+            !authorizes_call(&candidate, &interface),
+            "mutation {mutation}"
+        );
+    }
+}
+
+#[test]
 fn relay_publication_requires_complete_world_mappings_and_rebased_effects() {
     let output = crate::analyze(&crate::SourceFile::from_text(
         "relay.nera",

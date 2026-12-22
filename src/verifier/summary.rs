@@ -41,8 +41,8 @@ use std::{fmt, sync::Arc};
 pub(crate) use projection::project;
 pub use validate::SummaryValidationError;
 
-pub const SUMMARY_SCHEMA_VERSION: u32 = 182;
-pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v182";
+pub const SUMMARY_SCHEMA_VERSION: u32 = 188;
+pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v188";
 
 /// One typed implementation snapshot per report. Formatting is lazy and
 /// diagnostic only: neither a Debug string nor its checksum defines identity.
@@ -132,7 +132,7 @@ pub enum ResourceName {
     /// Read/write footprint of nodes reached through authenticated child
     /// reservations of this predicate input. Ranges are per node, not offsets
     /// into the owner. This is never an ordinary allocation/owner mapping;
-    /// callable bodies must restore all accessed nodes and cannot free them.
+    /// only the checked whole-segment disposition may release descendants.
     InductiveChild { parameter: usize },
     Input {
         parameter: usize,

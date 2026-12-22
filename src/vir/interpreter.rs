@@ -5,6 +5,7 @@ use std::fmt;
 #[cfg(test)]
 mod address_model_tests;
 mod allocation_instance;
+mod attachment;
 mod interface;
 mod loan_shadow;
 mod resource_payload;
@@ -349,6 +350,9 @@ pub enum VirExecutionErrorKind {
         allocation: u64,
         offset_bytes: u64,
     },
+    PermissionAttachmentMissing(VirValueId),
+    PermissionAttachmentOccupied(VirValueId),
+    PermissionTransportRequiresOwner(VirValueId),
     PermissionAlreadyConsumed(VirValueId),
     PermissionDuplicated(VirValueId),
     PermissionMismatch {
@@ -658,6 +662,21 @@ impl fmt::Display for VirExecutionErrorKind {
             } => write!(
                 formatter,
                 "invalid free at byte {offset_bytes} of allocation {allocation}"
+            ),
+            Self::PermissionAttachmentMissing(value) => write!(
+                formatter,
+                "permission %{} has no attached owner",
+                value.get()
+            ),
+            Self::PermissionAttachmentOccupied(value) => write!(
+                formatter,
+                "permission %{} already holds an attached owner",
+                value.get()
+            ),
+            Self::PermissionTransportRequiresOwner(value) => write!(
+                formatter,
+                "permission %{} must own a whole nonempty heap allocation for transport",
+                value.get()
             ),
             Self::PermissionAlreadyConsumed(value) => {
                 write!(
@@ -983,6 +1002,8 @@ struct Interpreter {
     allocation_instances: allocation_instance::RuntimeInstanceSequence,
     loan_frame_instances: allocation_instance::RuntimeInstanceSequence,
     allocations: BTreeMap<u64, Allocation>,
+    // Keyed by a whole owner's allocation instance, never an address operand.
+    attachments: BTreeMap<u64, VirRuntimePermission>,
     trace: Vec<VirTraceEvent>,
 }
 
@@ -994,6 +1015,7 @@ impl Interpreter {
             allocation_instances: allocation_instance::RuntimeInstanceSequence::default(),
             loan_frame_instances: allocation_instance::RuntimeInstanceSequence::default(),
             allocations: BTreeMap::new(),
+            attachments: BTreeMap::new(),
             trace: Vec::new(),
         }
     }
@@ -2363,6 +2385,14 @@ impl Interpreter {
                     .ok_or_else(|| error(VirExecutionErrorKind::InvalidPermissionJoin, span))?;
                 frame.insert(*result, VirRuntimeValue::Permission(joined), span)
             }
+            VirInstruction::PermissionAttach { parent, child } => {
+                self.attach(frame, *parent, *child, span)
+            }
+            VirInstruction::PermissionDetach {
+                parent,
+                pointer,
+                result,
+            } => self.detach(frame, *parent, *pointer, *result, span),
             VirInstruction::PermissionMove { result, source } => {
                 let loan_authority = frame.loan_authority(*source);
                 let permission = frame.consume_permission(*source, span)?;
@@ -4240,7 +4270,9 @@ impl Interpreter {
                 source_span,
             ));
         }
-        if !allocation.resource_payloads.is_empty() {
+        if !allocation.resource_payloads.is_empty()
+            || self.attachments.contains_key(&permission.allocation)
+        {
             return Err(error(
                 VirExecutionErrorKind::AllocationContainsResourcePayload {
                     allocation: pointer.allocation,
@@ -4577,6 +4609,13 @@ fn check_loan_instruction_access(
                 },
                 source_span,
             )
+        }
+        VirInstruction::PermissionAttach { parent, child } => {
+            shadow.check_owner_transport(frame, *parent, source_span)?;
+            shadow.check_owner_transport(frame, *child, source_span)
+        }
+        VirInstruction::PermissionDetach { parent, .. } => {
+            shadow.check_owner_transport(frame, *parent, source_span)
         }
         VirInstruction::PermissionSplit { source, .. } => {
             shadow.reject_permission_transform(frame, *source, source_span)

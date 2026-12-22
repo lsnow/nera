@@ -240,11 +240,13 @@ pub enum VirUnitVersion {
     V69,
     /// Loop-bound auxiliary applications and separated call witnesses.
     V70,
+    /// Linear attachment and detachment of an independent owner permission.
+    V71,
 }
 
 impl VirUnitVersion {
     /// Only this unit schema is admitted, even for identical runtime semantics.
-    pub const CURRENT: Self = Self::V70;
+    pub const CURRENT: Self = Self::V71;
 
     /// Persisted tags start at 1. Keep the zero-based enum append-only.
     pub const fn schema_number(self) -> u32 {
@@ -253,7 +255,7 @@ impl VirUnitVersion {
 }
 
 /// Erased dump format, independent of the unit schema and runtime semantics.
-pub const RUNTIME_DUMP_VERSION: u32 = 27;
+pub const RUNTIME_DUMP_VERSION: u32 = 28;
 
 /// Stable identifier of a function within one VIR unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -962,6 +964,19 @@ pub enum VirInstruction {
         left: VirValueId,
         right: VirValueId,
     },
+    /// Move a whole independent owner under a whole parent owner. Neither
+    /// operation writes an address or changes the parent's byte footprint.
+    PermissionAttach {
+        parent: VirValueId,
+        child: VirValueId,
+    },
+    /// Recover only the permission previously attached to this owner. The
+    /// pointer checks the destination allocation; it cannot select authority.
+    PermissionDetach {
+        result: VirValue,
+        parent: VirValueId,
+        pointer: VirValueId,
+    },
     PermissionMove {
         result: VirValue,
         source: VirValueId,
@@ -1042,6 +1057,7 @@ impl VirInstruction {
             | Self::PointerOffset { result, .. }
             | Self::RawAddress { result, .. }
             | Self::PermissionJoin { result, .. }
+            | Self::PermissionDetach { result, .. }
             | Self::PermissionMove { result, .. } => visit(*result),
             Self::Allocate {
                 pointer_result,
@@ -1124,7 +1140,8 @@ impl VirInstruction {
                 visit(*permission_result);
             }
             Self::Call { results, .. } => results.iter().copied().for_each(visit),
-            Self::Initialize { .. }
+            Self::PermissionAttach { .. }
+            | Self::Initialize { .. }
             | Self::Write { .. }
             | Self::Store { .. }
             | Self::ResourceInitialize { .. }
@@ -1336,6 +1353,16 @@ impl VirInstruction {
             Self::PermissionJoin { left, right, .. } => {
                 visit(*left);
                 visit(*right);
+            }
+            Self::PermissionAttach { parent, child } => {
+                visit(*parent);
+                visit(*child);
+            }
+            Self::PermissionDetach {
+                parent, pointer, ..
+            } => {
+                visit(*parent);
+                visit(*pointer);
             }
             Self::PermissionMove { source, .. } => visit(*source),
             Self::LoanBegin { effect, .. }

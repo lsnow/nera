@@ -6,10 +6,19 @@ fn input() -> (
     crate::VirLoanEffect,
     VirMemoryAccess,
 ) {
-    let source = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/spec/cases/verify/inductive-tail-read.nera"
-    ));
+    checked_site(include_str!(
+        "../../../../../spec/cases/verify/inductive-tail-read.nera"
+    ))
+}
+
+fn checked_site(
+    source: &str,
+) -> (
+    ResourceState,
+    VirMemorySchema,
+    crate::VirLoanEffect,
+    VirMemoryAccess,
+) {
     let output = crate::analyze(&crate::SourceFile::from_text("checked-child.nera", source));
     let program = output.vir().unwrap().resolve().unwrap();
     let function = &output.vir().unwrap().as_unit().runtime.functions[1];
@@ -32,6 +41,88 @@ fn input() -> (
     };
     let access = VirMemoryAccess::new(*pointee, memory.types[pointee.index()].layout);
     (state, memory, effect, access)
+}
+
+#[test]
+fn cursor_view_requires_a_live_anchor_and_atomic_exact_restoration() {
+    let (input, memory, effect, access) = checked_site(include_str!(
+        "../../../../../spec/cases/verify/intrusive-walk.nera"
+    ));
+    let prepare = |s: &ResourceState, e, budget: &mut LogicBudget| {
+        s.prepare_checked_child_borrow(&memory, e, access, budget)
+    };
+    let original = input.clone();
+    let mut exhausted = LogicBudget::default();
+    exhausted
+        .charge(crate::predicate_logic::MAX_SUBSTITUTION_NODES)
+        .unwrap();
+    assert!(prepare(&input, effect, &mut exhausted).is_err());
+    let mut bad = effect;
+    bad.source_permission = effect.source_pointer;
+    assert!(prepare(&input, bad, &mut LogicBudget::default()).is_err());
+    let mut stale = input.clone();
+    stale
+        .predicates
+        .inductive
+        .values_mut()
+        .next()
+        .unwrap()
+        .stale = true;
+    assert!(prepare(&stale, effect, &mut LogicBudget::default()).is_err());
+    let (mut reserved, pointer) = prepare(&input, effect, &mut LogicBudget::default()).unwrap();
+    assert_eq!(input, original);
+    assert_eq!(reserved.predicates, input.predicates);
+    assert_eq!(reserved.values, input.values);
+    assert!(prepare(&reserved, effect, &mut LogicBudget::default()).is_err());
+    let AbstractProvenance::Known(id) = pointer.provenance() else {
+        panic!()
+    };
+    let reject = |mut bad: ResourceState| {
+        let before = bad.clone();
+        assert!(bad.finish_checked_child_borrow(effect.loan).is_err());
+        assert_eq!(bad, before);
+    };
+    reject(reserved.clone());
+    let range = ByteRange::new(0, reserved.allocation(id).unwrap().size_bytes()).unwrap();
+    reserved.loans.insert(
+        effect.loan,
+        AbstractLoan::new(
+            pointer.provenance(),
+            range,
+            effect.kind,
+            effect.region,
+            None,
+            LoanActivity::Ended,
+        ),
+    );
+    let mut active = reserved.clone();
+    active
+        .loan_mut(effect.loan)
+        .unwrap()
+        .set_activity(LoanActivity::Active);
+    reject(active);
+    let mut changed = reserved.clone();
+    changed.allocation_mut(id).unwrap().clear_address_contents();
+    reject(changed);
+    let mut changed = reserved.clone();
+    changed
+        .allocation_mut(id)
+        .unwrap()
+        .set_liveness(LivenessState::Dead);
+    reject(changed);
+    let mut stale = reserved.clone();
+    stale
+        .predicates
+        .inductive
+        .values_mut()
+        .next()
+        .unwrap()
+        .stale = true;
+    reject(stale);
+    reserved.finish_checked_child_borrow(effect.loan).unwrap();
+    assert_eq!(reserved.allocations, input.allocations);
+    assert_eq!(reserved.predicates, input.predicates);
+    reject(reserved);
 }
 
 #[test]

@@ -125,6 +125,8 @@ impl TransferBuilder<'_> {
                 .observed_address_equality(a, b)
                 .or_else(|| self.state.opened_predecessor_matches(a, b))
                 .or_else(|| self.state.opened_predecessor_matches(b, a))
+                .or_else(|| self.state.retired_link_matches(a, b))
+                .or_else(|| self.state.retired_link_matches(b, a))
             {
                 let value = equal == (predicate == VirIntegerPredicate::Equal);
                 return self.define(

@@ -52,6 +52,7 @@ pub(in crate::verifier::resource::inductive) fn expose(
             &crate::vir::inductive_schema::Schema(&parent.memory),
             &actuals,
             &Observations {
+                retired_back_link: None,
                 state: output,
                 memory: &parent.memory,
                 shape,

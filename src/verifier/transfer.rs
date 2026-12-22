@@ -1015,6 +1015,57 @@ impl<'environment> TransferBuilder<'environment> {
                 left,
                 right,
             } => self.permission_join(*result, *left, *right),
+            VirInstruction::PermissionAttach { parent, child } => {
+                let moved = self
+                    .state
+                    .attach_permission(*parent, *child, &mut Default::default());
+                self.require(
+                    ResourceObligationKind::PredicateCarrierMovable { permission: *child },
+                    if moved.is_ok() {
+                        ObligationStatus::Proven
+                    } else {
+                        ObligationStatus::Unknown
+                    },
+                );
+                if let Ok(next) = moved {
+                    self.state = next;
+                }
+                Ok(())
+            }
+            VirInstruction::PermissionDetach {
+                parent,
+                pointer,
+                result,
+            } => {
+                let moved = self.state.detach_permission(
+                    *parent,
+                    *pointer,
+                    *result,
+                    &mut Default::default(),
+                );
+                self.require(
+                    ResourceObligationKind::PredicateCarrierMovable {
+                        permission: *parent,
+                    },
+                    if moved.is_ok() {
+                        ObligationStatus::Proven
+                    } else {
+                        ObligationStatus::Unknown
+                    },
+                );
+                if let Ok(next) = moved {
+                    self.state = next;
+                    Ok(())
+                } else {
+                    self.define(
+                        *result,
+                        AbstractValue::Permission(
+                            fresh_unknown_permission()
+                                .with_availability(PermissionAvailability::Consumed),
+                        ),
+                    )
+                }
+            }
             VirInstruction::PermissionMove { result, source } => {
                 self.permission_move(*result, *source)
             }

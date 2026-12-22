@@ -493,6 +493,8 @@ fn collect_statement(
             collect_expression(hir, value, reachable, source_span)
         }
         HirStatementKind::Declare { .. }
+        | HirStatementKind::AttachOwner { .. }
+        | HirStatementKind::DetachOwner { .. }
         | HirStatementKind::Free { .. }
         | HirStatementKind::Break { .. }
         | HirStatementKind::Continue { .. } => Ok(()),

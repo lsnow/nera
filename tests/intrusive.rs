@@ -185,8 +185,26 @@ fn preview(src: &str) -> verification::VerificationPreview {
         Default::default(),
     )
 }
+#[path = "support/attachment.rs"]
+mod attachment;
+#[path = "intrusive/consume.rs"]
+mod consume;
+#[path = "intrusive/drain.rs"]
+mod drain;
+#[path = "intrusive/induction.rs"]
+mod induction;
+#[path = "support/segment_drain.rs"]
+mod segment_drain;
 #[path = "intrusive/step.rs"]
 mod step;
+#[path = "support/successor.rs"]
+mod successor;
+#[path = "intrusive/successor.rs"]
+mod successor_calls;
+#[path = "intrusive/attachment.rs"]
+mod transport;
+#[path = "intrusive/walk.rs"]
+mod walk;
 
 #[test]
 fn same_live_allocation_can_change_lists_twice() {

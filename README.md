@@ -145,13 +145,15 @@ cargo run --bin nera -- run spec/cases/verify/inductive-raw-borrow.nera
 
 The interpreter returns 42. Borrowing from a raw address requires existing
 resource authority; the address alone grants no permission. General recursive
-resource calls, traversal, dynamic list construction, and whole-chain destruction
-remain unsupported.
+resource calls and dynamic list construction remain unsupported.
 
 The [intrusive queue examples](examples/README.md#intrusive-queue-operations)
 cover removal from a three-member queue, moving a live node between lists,
-and borrowing one successor on a segment of unknown length. They do not yet
-verify a traversal loop over an arbitrary list.
+and borrowing one successor on a segment of unknown length. The verifier also
+checks [read-only traversal](spec/cases/verify/intrusive-walk.nera) with early
+returns and [destruction of a finite segment](spec/cases/verify/intrusive-destroy.nera)
+from one owner. Destruction requires the caller to attach each child permission
+before the call. These examples do not implement a persistent list API.
 
 The [cyclic graph examples](examples/README.md#cyclic-graphs) separate raw
 edges from ownership. The verifier checks any number of laps around a fixed
@@ -180,7 +182,8 @@ closed program, not an independently imported contract. See the
 
 The [segment example](spec/cases/verify/node-window.nera) isolates the two
 neighbors, inserts and removes a node, and rejoins the segments after each
-edit. This does not provide arbitrary list traversal or destruction.
+edit. The traversal and destruction examples use separate rules; a read-only
+cursor cannot relink or free nodes.
 
 ### Auxiliary lemmas
 

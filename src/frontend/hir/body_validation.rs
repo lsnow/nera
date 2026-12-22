@@ -502,6 +502,52 @@ impl Validator<'_> {
                     "assignment value type does not match destination",
                 )
             }
+            HirStatementKind::AttachOwner { parent, child } => {
+                let owner = self.body.locals.get(parent.index());
+                let other = self.body.locals.get(child.index());
+                require(
+                    parent != child
+                        && visible.contains(parent)
+                        && visible.contains(child)
+                        && owner.zip(other).is_some_and(|(p, c)| {
+                            p.ty == c.ty
+                                && matches!(
+                                    self.program.type_kind(p.ty),
+                                    Some(HirTypeKind::Own { .. })
+                                )
+                        }),
+                    "statement",
+                    statement_index,
+                    "attach requires distinct visible owners of the same type",
+                )
+            }
+            HirStatementKind::DetachOwner {
+                parent,
+                pointer,
+                local,
+            } => {
+                let owner = self.body.locals.get(parent.index());
+                let address = self.body.locals.get(pointer.index());
+                let target = self.body.locals.get(local.index());
+                let matching = owner.zip(address).zip(target).is_some_and(|((p, a), c)| {
+                    let Some(HirTypeKind::Own { pointee }) = self.program.type_kind(p.ty) else { return false };
+                    c.ty == p.ty && !c.mutable && c.scope == scope
+                        && matches!(self.program.type_kind(a.ty), Some(HirTypeKind::RawPointer { pointee: ty, .. }) if ty == pointee)
+                });
+                require(
+                    matching
+                        && parent != local
+                        && [parent, pointer, local]
+                            .into_iter()
+                            .all(|id| visible.contains(id))
+                        && !state.parameters.contains(local)
+                        && !state.pattern_bindings.contains(local)
+                        && state.declared_locals.insert(*local),
+                    "statement",
+                    statement_index,
+                    "detach requires a visible owner, matching raw pointer and fresh owner local",
+                )
+            }
             HirStatementKind::Free { pointer } => require(
                 visible.contains(pointer)
                     && self.body.locals.get(pointer.index()).is_some_and(|local| {

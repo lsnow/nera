@@ -23,7 +23,15 @@ pub(super) fn transfer(
     }
     let definition = definition(predicate, module)?;
     let opened = request.opened.clone();
-    transfer_located_action(
+    let holder = PredicateHolder(request.holder);
+    let opens_input = matches!(
+        request.kind,
+        Kind::Unfold {
+            carrier: Carrier::Opaque { .. },
+            ..
+        }
+    );
+    let mut next = transfer_located_action(
         state,
         &unit.memory,
         &definition,
@@ -32,7 +40,20 @@ pub(super) fn transfer(
         &local(request)?,
         &opened,
     )
-    .map_err(|error| ActionFailure::Rejected(error.into()))
+    .map_err(|error| ActionFailure::Rejected(error.into()))?;
+    if opens_input {
+        let function = action.location.function();
+        let drain = crate::vir::inductive_interface::consumes_segment(unit, function);
+        if drain || crate::vir::inductive_interface::consumes_head(unit, function) {
+            next.release_open_head(holder)
+                .map_err(ActionFailure::Rejected)?;
+            if drain {
+                next.begin_segment_drain(holder)
+                    .map_err(ActionFailure::Rejected)?;
+            }
+        }
+    }
+    Ok(next)
 }
 
 type Request = crate::InductivePredicateAction<crate::VirValue, PredicateBinding>;

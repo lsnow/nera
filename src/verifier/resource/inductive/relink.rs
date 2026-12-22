@@ -114,7 +114,7 @@ pub(super) fn replace_singleton(
 
 /// Replay the frozen relation, not the overwritten fields. Each parent was
 /// authenticated at unfold; the child must still be its exact live receipt.
-fn old_edge(
+pub(super) fn old_edge(
     parent: &InductiveInstance,
     child: &InductiveInstance,
     profile: &SegmentShape<VirMemoryAccess>,
@@ -283,6 +283,7 @@ pub(in crate::verifier) fn replace(
         return Err(invalid());
     }
     let obs = Observations {
+        retired_back_link: None,
         state: &out,
         memory,
         shape: &shape,
