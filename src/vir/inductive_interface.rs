@@ -5,6 +5,126 @@ use crate::{
     VirMemorySchema, VirMemoryTypeKind, VirPointerKind, VirPredicateInterface,
 };
 
+/// Synthetic coordinate shared by source requests and the result boundary.
+/// The slot must be vacant; its number is never a membership credential.
+pub(crate) fn result_receipt_holder(root: u32) -> u32 {
+    if root == u32::MAX {
+        u32::MAX - 1
+    } else {
+        u32::MAX
+    }
+}
+
+/// Runtime admission only. A self edge with this ABI does not establish a
+/// segment premise, strict descent, result relation or callable summary.
+pub(crate) fn extraction_candidate(unit: &crate::VirUnit, f: &crate::VirFunction) -> bool {
+    use crate::{VirInstruction as I, VirType};
+    let [
+        ptr @ VirType::Pointer { access },
+        VirType::Permission,
+        target,
+    ] = f.signature.parameters.as_slice()
+    else {
+        return false;
+    };
+    let matching_segment = |p: &crate::VirPredicate| {
+        let Some(crate::PredicateBody::Inductive(d)) = &p.representation else {
+            return false;
+        };
+        crate::predicate_logic::auxiliary::induction::segment_shape(d)
+            .is_some_and(|s| s.ty == *access && s.predecessor.is_some())
+    };
+    if ptr != target
+        || f.signature.results != [*ptr, VirType::Permission]
+        || f.id == unit.runtime.entry
+        || unit
+            .specs
+            .predicate_interfaces()
+            .iter()
+            .any(|i| i.function == f.id)
+        || unit
+            .specs
+            .predicate_actions()
+            .iter()
+            .any(|a| a.location.function() == f.id)
+        || unit
+            .specs
+            .loop_invariants()
+            .iter()
+            .any(|i| i.function == f.id)
+        || !unit.specs.predicates().iter().any(matching_segment)
+        || !extraction_abi(unit, f, *access)
+    {
+        return false;
+    }
+    let mut cut = false;
+    let mut attach = false;
+    let mut detach = false;
+    for op in f.blocks.iter().flat_map(|b| &b.instructions) {
+        match &op.instruction {
+            I::Call { target, .. }
+                if !cut
+                    && target.symbol == f.name
+                    && target.signature == f.signature
+                    && target.contract == f.contract =>
+            {
+                cut = true
+            }
+            I::PermissionAttach { .. } => attach = true,
+            I::PermissionDetach { .. } => detach = true,
+            I::Constant { .. }
+            | I::RawAddress { .. }
+            | I::PointerCompare { .. }
+            | I::FieldAddress { .. }
+            | I::Load { .. }
+            | I::Write { .. }
+            | I::PermissionMove { .. } => (),
+            _ => return false,
+        }
+    }
+    cut && attach && detach
+}
+
+// Only the two ordinary inferred whole-owner clauses. Neither one describes
+// the attachment chain or the identity of a conditional result.
+fn extraction_abi(unit: &crate::VirUnit, f: &crate::VirFunction, node: VirMemoryAccess) -> bool {
+    use crate::{
+        VirContractPosition as Position, VirSpecClauseKind, VirSpecClauseOrigin, VirSpecClauseOwner,
+    };
+    let Some(contract) = unit.specs.contract(f.contract) else {
+        return false;
+    };
+    let Some(layout) = unit.memory.layout(node.layout) else {
+        return false;
+    };
+    let [input, output] = contract.clauses.as_slice() else {
+        return false;
+    };
+    let check = |id, position, pointer, permission| {
+        let Some(c) = unit.specs.clause(id) else {
+            return false;
+        };
+        let VirSpecClauseKind::Resource(r) = &c.kind else {
+            return false;
+        };
+        matches!(c.origin, VirSpecClauseOrigin::InferredType { .. })
+            && c.owner
+                == (VirSpecClauseOwner::Contract {
+                    contract: f.contract,
+                    position,
+                })
+            && r.size_bytes == layout.size_bytes
+            && r.alignment == layout.alignment
+            && r.region == crate::VirRegionId::new(0)
+            && r.liveness == crate::VirContractLiveness::Live
+            && r.ownership == crate::VirContractOwnership::Owned
+            && r.initialization == crate::VirContractInitialization::Initialized
+            && matches!(r.pointers.as_slice(),[p] if p.binder.get()==pointer && p.offset_lower==0 && p.offset_upper==0 && p.alignment==layout.alignment)
+            && matches!(r.permissions.as_slice(),[p] if p.binder.get()==permission && p.start_byte==0 && p.end_byte==layout.size_bytes && p.access==crate::VirContractAccess::Write && p.free==crate::VirContractFree::Yes)
+    };
+    check(*input, Position::Requires, 0, 1) && check(*output, Position::Ensures, 3, 4)
+}
+
 /// A lone precondition is not a general disposal contract. A destructive
 /// leaf either returns after one head or re-establishes the entire input
 /// contract at an explicit tail jump. The two dispositions cannot mix.

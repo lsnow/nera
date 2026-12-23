@@ -43,7 +43,7 @@ pub(super) use call::{
 pub(super) use call::{ContractTransferContext, reference_ssa_export_status};
 use domain::pointer_range;
 pub use error::TransferError;
-use obligation::ConditionalInstructionTransfer;
+pub(super) use obligation::ConditionalInstructionTransfer;
 pub use obligation::{
     InstructionSequenceTransfer, InstructionTransfer, ObligationStatus, ResourceFailure,
     ResourceObligation, ResourceObligationKind,
@@ -507,6 +507,43 @@ impl<'environment> TransferBuilder<'environment> {
     }
 
     fn apply(&mut self, instruction: &VirInstruction) -> Result<(), TransferError> {
+        let mut comparison = None;
+        if let Some(holder) = self.state.pending_result() {
+            let location = self
+                .contract_context
+                .and_then(|c| c.summary?.site)
+                .and_then(|s| match s.site() {
+                    crate::VerifierFindingSite::Runtime(site) => Some(site),
+                    _ => None,
+                });
+            match instruction {
+                VirInstruction::Constant {
+                    value: VirConstant::Bool(_),
+                    ..
+                }
+                | VirInstruction::RawAddress { .. }
+                    if location.is_some() => {}
+                VirInstruction::PointerCompare { result, .. }
+                    if let Some(truth) =
+                        location.and_then(|s| self.state.extraction_comparison(s)) =>
+                {
+                    comparison = Some((result.id, truth));
+                }
+                _ => {
+                    let next = location.and_then(|s| self.state.unpack_result(s, instruction));
+                    self.require(
+                        ResourceObligationKind::PredicateInvariantPreserved { holder: holder.0 },
+                        if next.is_some() {
+                            ObligationStatus::Proven
+                        } else {
+                            ObligationStatus::Unknown
+                        },
+                    );
+                    self.state = next.unwrap_or_else(ResourceState::unreachable);
+                    return Ok(());
+                }
+            }
+        }
         if let Some(context) = self.contract_context.and_then(|c| c.summary) {
             context.observe(&self.state, instruction, self.memory);
         }
@@ -1116,6 +1153,29 @@ impl<'environment> TransferBuilder<'environment> {
                 arguments,
             } => self.call(results, target, arguments),
         };
+        if let Some((id, truth)) = comparison
+            && !self.state.narrow_bool_value(id, truth)
+        {
+            self.require(
+                ResourceObligationKind::PredicateInvariantPreserved {
+                    holder: self.state.pending_result().unwrap().0,
+                },
+                ObligationStatus::Refuted,
+            );
+        }
+        if let VirInstruction::Free { permission, .. } = instruction
+            && result.is_ok()
+            && self.obligations.iter().all(ResourceObligation::is_proven)
+            && let Some((holder, finished)) = self.state.release_result(self.memory, *permission)
+        {
+            self.require_predicate(
+                ResourceObligationKind::PredicateCleanupPreserved { holder: holder.0 },
+                finished.as_ref().map(|_| ()).map_err(|e| *e),
+            );
+            if let Ok(s) = finished {
+                self.state = s;
+            }
+        }
         let queries = self.relations.used.get();
         if queries > 0 {
             self.require(

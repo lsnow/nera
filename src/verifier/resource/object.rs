@@ -630,6 +630,9 @@ impl ObjectState {
 /// An allocation's immutable shape and path-sensitive resource facts.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AbstractAllocation {
+    // Non-byte metadata of a temporary checked segment view. In particular
+    // a store into a raw link must never change the restoration obligation.
+    pub(super) cursor: Option<Box<super::inductive::CursorReservation>>,
     pub(super) scalar_contents: super::contents::ScalarContents,
     pub(super) region: Option<VirRegionId>,
     pub(super) size_bytes: u64,
@@ -673,6 +676,7 @@ impl AbstractAllocation {
             .map_err(|error| AbstractAllocationError::InvalidAlignment(error.bytes))?;
         Ok(Self {
             region,
+            cursor: None,
             scalar_contents: Default::default(),
             size_bytes,
             alignment,
@@ -943,6 +947,9 @@ impl AbstractAllocation {
         id: AbstractAllocationId,
         other: &Self,
     ) -> Result<Self, ResourceJoinError> {
+        if self.cursor != other.cursor {
+            return Err(ResourceJoinError::PredicateStateMismatch);
+        }
         if self.region != other.region {
             return Err(ResourceJoinError::AllocationRegionMismatch { allocation: id });
         }
@@ -954,6 +961,7 @@ impl AbstractAllocation {
         }
         Ok(Self {
             region: self.region,
+            cursor: self.cursor.clone(),
             initialization_revision: self
                 .initialization_revision
                 .filter(|r| Some(*r) == other.initialization_revision),

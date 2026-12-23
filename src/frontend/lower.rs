@@ -102,17 +102,49 @@ fn lower_sources(
     modules: bool,
 ) -> Result<ValidatedVirUnit, FrontendFailure> {
     let unit = lower_raw_sources(hir, sources, modules)?;
+    // A private, contract-free program can exercise the runtime token slots.
+    // It cannot export an interface or acquire an inductive premise by doing
+    // so. Ordinary static transfer still requires a checked attachment.
+    let runtime_slots = !modules
+        && attachment::private_transport(hir)
+        && unit
+            .runtime
+            .functions
+            .iter()
+            .flat_map(|f| &f.blocks)
+            .flat_map(|b| &b.instructions)
+            .any(|op| matches!(op.instruction, VirInstruction::PermissionAttach { .. }));
+    let local_extraction = !modules
+        && hir
+            .functions()
+            .iter()
+            .all(|f| f.visibility == crate::HirVisibility::Private)
+        && unit
+            .runtime
+            .functions
+            .iter()
+            .any(|f| crate::vir::inductive_interface::extraction_candidate(&unit, f));
     for function in &unit.runtime.functions {
         if function
             .blocks
             .iter()
             .flat_map(|b| &b.instructions)
             .any(|i| matches!(i.instruction, VirInstruction::PermissionDetach { .. }))
+            && !runtime_slots
+            && !(local_extraction
+                && crate::vir::inductive_interface::extraction_candidate(&unit, function))
             && !crate::vir::inductive_interface::consumes_segment(&unit, function.id)
+            && !(function.id == unit.runtime.entry
+                && function.signature.parameters.is_empty()
+                && (function.blocks.len() == 1 || local_extraction)
+                && unit.specs.predicate_actions().iter().any(|a| {
+                    a.location.function() == function.id
+                        && matches!(a.kind, crate::VirPredicateActionKind::Inductive(_))
+                }))
         {
             return Err(FrontendFailure::unsupported(
                 function.source_span,
-                "owner detach requires a consuming segment tail jump",
+                "owner detach requires a consuming segment tail jump or a straight-line local inductive computation",
             ));
         }
     }
@@ -980,7 +1012,15 @@ impl<'hir> Lowerer<'hir> {
             .collect::<Vec<_>>();
         let live_outs = statement_live_outs(block, &retained, &self.active_loop_liveness())?;
         for (index, (statement, live_after)) in block.statements.iter().zip(live_outs).enumerate() {
-            if matches!(statement.kind, HirStatementKind::DetachOwner { .. }) {
+            if self.function.id != self.hir.entry_function_id()
+                && matches!(statement.kind, HirStatementKind::DetachOwner { .. })
+                && !attachment::private_transport(self.hir)
+                && !(self
+                    .hir
+                    .contract(self.function.contract)
+                    .is_some_and(|c| c.is_implicit)
+                    && !self.hir.predicates().is_empty())
+            {
                 return self.lower_owner_tail(&block.statements[index..], block.span);
             }
             if !self.cfg.has_open_block() {
@@ -1138,7 +1178,11 @@ impl<'hir> Lowerer<'hir> {
                 )?;
                 self.set_local_drop_flag(*child, false, statement.span)
             }
-            HirStatementKind::DetachOwner { .. } => Err(invalid_hir(statement.span)),
+            HirStatementKind::DetachOwner {
+                parent,
+                pointer,
+                local,
+            } => self.lower_local_detach(*parent, *pointer, *local, statement.span),
             HirStatementKind::Free { pointer } => {
                 let pointer_type = self.local(*pointer, statement.span)?.ty;
                 let Some(HirTypeKind::Own { pointee }) = self.hir.type_kind(pointer_type) else {

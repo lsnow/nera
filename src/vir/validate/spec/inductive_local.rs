@@ -36,6 +36,7 @@ pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
             .iter()
             .filter(|i| i.function == function.id)
             .collect();
+        let extracting = crate::vir::inductive_interface::extraction_candidate(unit, function);
         if function.id == entry.id {
             if !interfaces.is_empty() || (!block.parameters.is_empty() && !local_root) {
                 return false;
@@ -44,6 +45,7 @@ pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
             && !unchanged_interface(unit, function, &interfaces)
             && !crate::vir::inductive_interface::consumes_head(unit, function.id)
             && !crate::vir::inductive_interface::consumes_segment(unit, function.id)
+            && !extracting
         {
             return false;
         }
@@ -75,9 +77,10 @@ pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
                         );
                     }
                     I::Call { .. } => return true, // checked by rooted_calls
-                    I::PermissionAttach { .. } => return function.id == entry.id,
+                    I::PermissionAttach { .. } => return function.id == entry.id || extracting,
                     I::PermissionDetach { .. } => {
-                        return function.id == entry.id
+                        return extracting
+                            || function.id == entry.id
                             || crate::vir::inductive_interface::consumes_segment(
                                 unit,
                                 function.id,
@@ -157,8 +160,8 @@ fn local_computation(unit: &crate::VirUnit, f: &crate::VirFunction) -> bool {
             .all(|i| !matches!(i.instruction, crate::VirInstruction::Call { .. }))
 }
 
-/// Require one rooted DAG, not just a reachable set: a reachable cycle is
-/// still recursion, and a disconnected acyclic declaration is not a client.
+/// Require a rooted DAG after removing only a local slot protocol's sole
+/// self edge. The ordinary SCC verifier still sees the actual recursive call.
 fn rooted_calls(unit: &crate::VirUnit) -> bool {
     use crate::VirInstruction as I;
     use std::collections::BTreeMap;
@@ -183,6 +186,9 @@ fn rooted_calls(unit: &crate::VirUnit) -> bool {
                 || callee.contract != target.contract
             {
                 return false;
+            }
+            if f.id == callee.id && crate::vir::inductive_interface::extraction_candidate(unit, f) {
+                continue;
             }
             if f.id != unit.runtime.entry && (!children.is_empty() || !owner_relay(unit, f, callee))
             {

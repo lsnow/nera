@@ -1,0 +1,161 @@
+// A permanent transfer between two attached chains. Only the two roots
+// retain owner tokens across the first call. Load every coordinate anew.
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+predicate Segment(root:ptr<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>) {
+    if (root == end) { before == last; }
+    else {
+        exists step:ptr<Node>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Segment(step,end,root,last);
+    }
+}
+fn main()->u64 {
+    let end=null<Node>(); let stop=null<Node>(); let limit=16;
+    let mut head=alloc<Node>(1); let left=alloc<Node>(1); let item=alloc<Node>(1);
+    let right=alloc<Node>(1); let post=alloc<Node>(1); let tail=alloc<Node>(1);
+    let mut front=alloc<Node>(1); let back=alloc<Node>(1);
+    let h=&raw mut *head; let a=&raw mut *left; let x=&raw mut *item;
+    let b=&raw mut *right; let q=&raw mut *post; let z=&raw mut *tail;
+    let u=&raw mut *front; let v=&raw mut *back;
+    head.value=0; head.prev=end; head.next=a;
+    left.value=11; left.prev=h; left.next=x;
+    item.value=42; item.prev=a; item.next=b;
+    right.value=12; right.prev=x; right.next=q;
+    post.value=13; post.prev=b; post.next=z;
+    tail.value=0; tail.prev=q; tail.next=end;
+    front.value=0; front.prev=stop; front.next=v;
+    back.value=0; back.prev=u; back.next=stop;
+    fold Segment(end,end,tail,z);
+    fold Segment(tail,end,post,z);
+    fold Segment(post,end,right,z);
+    fold Segment(right,end,item,z);
+    fold Segment(item,end,left,z);
+    fold Segment(left,end,head,z);
+    fold Segment(head,end,end,z);
+    fold Segment(stop,stop,back,v);
+    fold Segment(back,stop,front,v);
+    fold Segment(front,stop,stop,v);
+    attach_owner(post,tail); attach_owner(right,post); attach_owner(item,right);
+    attach_owner(left,item); attach_owner(head,left); attach_owner(front,back);
+    head=edit(head,end,end,z,limit,x);
+
+    // H -> A -> X -> B -> Q -> Z. The suffix Q -> Z stays bundled.
+    let pa=head.next;
+    let l=detach_owner(head,pa);
+    let px=l.next;
+    assert px==x;
+    let member=detach_owner(l,px);
+    let pb=member.next;
+    let r=detach_owner(member,pb);
+    let pq=r.next;
+    let rest=detach_owner(r,pq);
+    unfold Segment(head,end,end,z);
+    unfold Segment(l,end,head,z);
+    unfold Segment(member,end,l,z);
+    unfold Segment(r,end,member,z);
+    assert l.next==px; assert member.prev==pa;
+    assert member.next==pb; assert r.prev==px;
+    l.next=pb; r.prev=pa; member.prev=end; member.next=end;
+    fold Segment(r,end,l,z);
+    fold Segment(l,end,head,z);
+    fold Segment(head,end,end,z);
+    attach_owner(r,rest); attach_owner(l,r); attach_owner(head,l);
+
+    // The original owner survives this miss, independent of the shortened chain.
+    head=edit(head,end,end,z,limit,x);
+    assert member.prev==end; assert member.next==end;
+    assert &raw mut *member==x;
+    let payload=member.value; assert payload==42;
+    member.value=payload+1;
+
+    // U -> V becomes U -> X -> V. Only the new edges may hold tokens.
+    let pv=front.next;
+    let last=detach_owner(front,pv);
+    unfold Segment(front,stop,stop,v);
+    unfold Segment(last,stop,front,v);
+    front.next=px; last.prev=px; member.prev=u; member.next=pv;
+    fold Segment(last,stop,member,v);
+    fold Segment(member,stop,front,v);
+    fold Segment(front,stop,stop,v);
+    attach_owner(member,last); attach_owner(front,member);
+    front=edit(front,stop,stop,v,limit,x);
+
+    // Reacquire through U, not the old A slot or the old member binding.
+    let address=front.next;
+    assert address==x;
+    let moved=detach_owner(front,address);
+    let rear=moved.next;
+    let trailer=detach_owner(moved,rear);
+    unfold Segment(front,stop,stop,v);
+    unfold Segment(moved,stop,front,v);
+    let final=moved.value;
+    assert final==43;
+    assert moved.prev==u; assert moved.next==v;
+    fold Segment(moved,stop,front,v);
+    fold Segment(front,stop,stop,v);
+    attach_owner(moved,trailer); attach_owner(front,moved);
+    let done=destroy(head,end,end,z);
+    let finished=destroy(front,stop,stop,v);
+    return final;
+}
+
+// A dynamic selection with exact restoration, not an owner-returning search.
+fn edit(root:Own<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>,limit:u64,target:ptr<Node>)->Own<Node>
+    requires Segment(root,end,before,last); ensures Segment(result,end,before,last);
+{
+    let mut cursor=&raw mut *root;
+    let mut prior=before;
+    let mut seen=0;
+    while cursor!=end {
+        invariant seen<=limit;
+        let a=&mut *cursor;
+        assert a.prev==prior;
+        let middle=a.next;
+        if middle==end { return root; }
+        if seen>=limit { return root; }
+        if middle==target {
+            let empty=null<Node>();
+            let x=&mut *middle;
+            assert x.prev==cursor;
+            let right=x.next;
+            if right==end { return root; }
+            let b=&mut *right;
+            assert b.prev==middle; assert right!=end;
+            a.next=right; b.prev=cursor;
+            x.prev=empty; x.next=empty;
+            assert a.next==right; assert b.prev==cursor;
+            assert x.prev==empty; assert x.next==empty;
+            x.prev=cursor; x.next=right;
+            a.next=middle; b.prev=middle;
+            assert a.next==middle; assert b.prev==middle;
+            assert x.prev==cursor; assert x.next==right;
+            return root;
+        }
+        prior=cursor;
+        cursor=middle;
+        seen=seen+1;
+    }
+    return root;
+}
+fn destroy(root:Own<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>)->u64
+    requires Segment(root,end,before,last);
+{
+    let address=&raw mut *root;
+    if address!=end {
+        unfold Segment(root,end,before,last);
+        let saved=root.next;
+        if saved!=end {
+            let rest=detach_owner(root,saved);
+            free(root);
+            return destroy(rest,end,address,last);
+        } else {
+            free(root);
+            return 42;
+        }
+    } else {
+        unfold Segment(root,end,before,last);
+        free(root);
+        return 42;
+    }
+}

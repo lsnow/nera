@@ -115,6 +115,8 @@ impl Transfers {
 pub(in crate::verifier) struct ContractTransferContext<'environment> {
     pub(in crate::verifier) contracts: &'environment InstantiatedContracts,
     pub(in crate::verifier) call_site: u64,
+    /// Source unit of this Load, never inferred from a predicate declaration.
+    pub(in crate::verifier) load_module: Option<u32>,
     pub(in crate::verifier) summary:
         Option<crate::verifier::summary::SummaryTransferContext<'environment>>,
 }

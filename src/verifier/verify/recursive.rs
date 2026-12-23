@@ -60,7 +60,45 @@ pub(super) fn analyze(
         audit.outcome = SccOutcome::FunctionBudget;
     } else {
         for (&id, result) in &fallback {
-            let Some(candidate) = domain::seed(&result.summary) else {
+            let proposed;
+            let seed = if members.len() == 1
+                && program.runtime().functions.iter().any(|f| {
+                    f.id == id
+                        && crate::vir::inductive_interface::extraction_candidate(
+                            program.as_unit(),
+                            f,
+                        )
+                }) {
+                // Infer the constructor partition in isolation. This registry has
+                // no self entry and cannot publish. Both the trial and frozen
+                // pass must subsequently agree on the complete five worlds.
+                if limits.max_body_analyses == 0 {
+                    audit.outcome = SccOutcome::AnalysisBudget;
+                    break;
+                }
+                let mut trial = published.clone();
+                trial.proposing = Some(result.summary.binding.clone());
+                audit.body_analyses += 1;
+                let Ok(body) = analyze_one(program, id, contracts, config, &trial, unit) else {
+                    break;
+                };
+                audit.body_block_visits += body.cfg().block_visits();
+                audit.body_queries += body.cfg().relation_queries().len();
+                audit.body_call_evidence += body
+                    .summary
+                    .call_uses
+                    .iter()
+                    .map(|c| c.observation.weight())
+                    .sum::<usize>();
+                if !body.is_verified() || body.summary.extraction.is_none() {
+                    break;
+                }
+                proposed = body.summary;
+                &proposed
+            } else {
+                &result.summary
+            };
+            let Some(candidate) = domain::seed(seed) else {
                 break;
             };
             candidates.insert(name(id), candidate);
@@ -148,6 +186,7 @@ pub(super) fn analyze(
                         .iter()
                         .map(|id| domain::SccCandidate {
                             function: *id,
+                            extraction: candidates[&name(*id)].extraction.clone(),
                             normal_returns: candidates[&name(*id)].normal_returns.clone(),
                         })
                         .collect::<Vec<_>>()
@@ -172,6 +211,11 @@ pub(super) fn analyze(
                 if covered {
                     final_pass = true;
                     continue;
+                }
+                if candidates.values().any(|c| c.extraction.is_some()) {
+                    // A changed package disposition has no scalar widening.
+                    audit.outcome = SccOutcome::NotCovered;
+                    break;
                 }
                 for (&id, result) in &observed {
                     audit.widenings += domain::join(

@@ -1,0 +1,183 @@
+module list;
+
+// The aggregate moves; the header and each intrusive payload stay in their
+// own allocations. The field order records the short list's owner order.
+pub opaque struct Node { value:u64, home:ptr<Node>, prev:ptr<Node>, next:ptr<Node>, }
+pub opaque struct Head { first:ptr<Node>, last:ptr<Node>, active:ptr<Member>, }
+pub opaque struct Member { list:ptr<Head>, node:ptr<Node>, }
+pub opaque struct One { head:Own<Head>, a:Own<Node>, }
+pub opaque struct Two { head:Own<Head>, a:Own<Node>, b:Own<Node>, }
+pub opaque struct Three { head:Own<Head>, a:Own<Node>, b:Own<Node>, c:Own<Node>, }
+pub struct PairCursor { list:Two, member:Own<Member>, }
+pub struct Observed { list:Two, member:Own<Member>, value:u64, }
+pub struct Cursor { list:Three, member:Own<Member>, }
+pub struct Removed { list:Two, node:Own<Node>, }
+
+pub fn create()->Own<Head> {
+    let h=alloc<Head>(1);
+    h.first=null<Node>(); h.last=null<Node>(); h.active=null<Member>();
+    return h;
+}
+
+pub fn single(value:u64)->Own<Node> {
+    let n=alloc<Node>(1);
+    n.value=value; n.home=&raw mut *n; n.prev=null<Node>(); n.next=null<Node>();
+    return n;
+}
+
+pub fn push_empty(h:Own<Head>,a:Own<Node>)->One {
+    assert h.first==null<Node>(); assert h.last==null<Node>();
+    assert a.home==&raw mut *a;
+    assert a.prev==null<Node>(); assert a.next==null<Node>();
+    h.first=&raw mut *a; h.last=&raw mut *a; h.active=null<Member>();
+    assert h.first==&raw mut *a; assert h.last==&raw mut *a;
+    return One {head:h,a:a};
+}
+
+pub fn push_one(q:One,b:Own<Node>)->Two {
+    let h=q.head; let a=q.a;
+    assert h.first==&raw mut *a; assert h.last==&raw mut *a;
+    assert a.home==&raw mut *a; assert b.home==&raw mut *b;
+    assert a.prev==null<Node>(); assert a.next==null<Node>();
+    assert b.prev==null<Node>(); assert b.next==null<Node>();
+    h.active=null<Member>();
+    b.prev=&raw mut *a; a.next=&raw mut *b; h.last=&raw mut *b;
+    assert h.first==&raw mut *a; assert h.last==&raw mut *b;
+    assert a.next==&raw mut *b; assert b.prev==&raw mut *a;
+    return Two {head:h,a:a,b:b};
+}
+
+// A second selection or a structural edit revokes the previous cursor.
+// The client retains the old token allocation until it discards that token.
+pub fn watch_tail(q:Two)->PairCursor {
+    let h=q.head; let a=q.a; let b=q.b;
+    let m=alloc<Member>(1);
+    m.list=&raw mut *h; m.node=&raw mut *b; h.active=&raw mut *m;
+    let list=Two{head:h,a:a,b:b};
+    return PairCursor {list:list,member:m};
+}
+
+// A read returns the very same membership token, not a new one.
+pub fn peek_tail(q:Two,m:Own<Member>)->Observed {
+    let h=q.head; let a=q.a; let b=q.b;
+    assert m.list==&raw mut *h; assert m.node==&raw mut *b; assert h.active==&raw mut *m;
+    assert h.first==&raw mut *a; assert h.last==&raw mut *b;
+    assert a.home==&raw mut *a; assert b.home==&raw mut *b;
+    assert a.prev==null<Node>(); assert a.next==&raw mut *b;
+    assert b.prev==&raw mut *a; assert b.next==null<Node>();
+    let value=b.value;
+    let list=Two{head:h,a:a,b:b};
+    return Observed {list:list,member:m,value:value};
+}
+
+pub fn push_two(q:Two,c:Own<Node>)->Three {
+    let h=q.head; let a=q.a; let b=q.b;
+    assert h.first==&raw mut *a; assert h.last==&raw mut *b;
+    assert a.home==&raw mut *a; assert b.home==&raw mut *b; assert c.home==&raw mut *c;
+    assert a.prev==null<Node>(); assert a.next==&raw mut *b;
+    assert b.prev==&raw mut *a; assert b.next==null<Node>();
+    assert c.prev==null<Node>(); assert c.next==null<Node>();
+    h.active=null<Member>();
+    c.prev=&raw mut *b; b.next=&raw mut *c; h.last=&raw mut *c;
+    assert h.active==null<Member>();
+    assert h.first==&raw mut *a; assert h.last==&raw mut *c;
+    assert b.next==&raw mut *c; assert c.prev==&raw mut *b;
+    return Three {head:h,a:a,b:b,c:c};
+}
+
+pub fn front(q:Three)->Cursor {
+    let h=q.head; let a=q.a; let b=q.b; let c=q.c;
+    let m=alloc<Member>(1);
+    m.list=&raw mut *h; m.node=&raw mut *a; h.active=&raw mut *m;
+    let list=Three{head:h,a:a,b:b,c:c};
+    return Cursor {list:list,member:m};
+}
+
+pub fn middle(q:Three)->Cursor {
+    let h=q.head; let a=q.a; let b=q.b; let c=q.c;
+    let m=alloc<Member>(1);
+    m.list=&raw mut *h; m.node=&raw mut *b; h.active=&raw mut *m;
+    let list=Three{head:h,a:a,b:b,c:c};
+    return Cursor {list:list,member:m};
+}
+
+pub fn back(q:Three)->Cursor {
+    let h=q.head; let a=q.a; let b=q.b; let c=q.c;
+    let m=alloc<Member>(1);
+    m.list=&raw mut *h; m.node=&raw mut *c; h.active=&raw mut *m;
+    let list=Three{head:h,a:a,b:b,c:c};
+    return Cursor {list:list,member:m};
+}
+
+// The active token, both endpoints and every old edge are checked before
+// the first write. No read or write dereferences a cursor's raw pointer.
+pub fn remove_front(q:Three,m:Own<Member>)->Removed {
+    let h=q.head; let a=q.a; let b=q.b; let c=q.c;
+    assert m.list==&raw mut *h; assert m.node==&raw mut *a; assert h.active==&raw mut *m;
+    assert a.home==&raw mut *a; assert b.home==&raw mut *b; assert c.home==&raw mut *c;
+    assert h.first==&raw mut *a; assert h.last==&raw mut *c;
+    assert a.prev==null<Node>(); assert a.next==&raw mut *b;
+    assert b.prev==&raw mut *a; assert b.next==&raw mut *c;
+    assert c.prev==&raw mut *b; assert c.next==null<Node>();
+    h.active=null<Member>(); free(m);
+    h.first=&raw mut *b; b.prev=null<Node>(); a.next=null<Node>();
+    assert h.active==null<Member>();
+    assert h.first==&raw mut *b; assert h.last==&raw mut *c;
+    assert b.prev==null<Node>(); assert b.next==&raw mut *c;
+    assert c.prev==&raw mut *b; assert c.next==null<Node>();
+    assert a.prev==null<Node>(); assert a.next==null<Node>();
+    let list=Two{head:h,a:b,b:c}; return Removed{list:list,node:a};
+}
+
+pub fn remove_middle(q:Three,m:Own<Member>)->Removed {
+    let h=q.head; let a=q.a; let b=q.b; let c=q.c;
+    assert m.list==&raw mut *h; assert m.node==&raw mut *b; assert h.active==&raw mut *m;
+    assert a.home==&raw mut *a; assert b.home==&raw mut *b; assert c.home==&raw mut *c;
+    assert h.first==&raw mut *a; assert h.last==&raw mut *c;
+    assert a.prev==null<Node>(); assert a.next==&raw mut *b;
+    assert b.prev==&raw mut *a; assert b.next==&raw mut *c;
+    assert c.prev==&raw mut *b; assert c.next==null<Node>();
+    h.active=null<Member>(); free(m);
+    a.next=&raw mut *c; c.prev=&raw mut *a;
+    b.prev=null<Node>(); b.next=null<Node>();
+    assert h.active==null<Member>();
+    assert h.first==&raw mut *a; assert h.last==&raw mut *c;
+    assert a.prev==null<Node>(); assert a.next==&raw mut *c;
+    assert c.prev==&raw mut *a; assert c.next==null<Node>();
+    assert b.prev==null<Node>(); assert b.next==null<Node>();
+    let list=Two{head:h,a:a,b:c}; return Removed{list:list,node:b};
+}
+
+pub fn remove_back(q:Three,m:Own<Member>)->Removed {
+    let h=q.head; let a=q.a; let b=q.b; let c=q.c;
+    assert m.list==&raw mut *h; assert m.node==&raw mut *c; assert h.active==&raw mut *m;
+    assert a.home==&raw mut *a; assert b.home==&raw mut *b; assert c.home==&raw mut *c;
+    assert h.first==&raw mut *a; assert h.last==&raw mut *c;
+    assert a.prev==null<Node>(); assert a.next==&raw mut *b;
+    assert b.prev==&raw mut *a; assert b.next==&raw mut *c;
+    assert c.prev==&raw mut *b; assert c.next==null<Node>();
+    h.active=null<Member>(); free(m);
+    b.next=null<Node>(); h.last=&raw mut *b; c.prev=null<Node>();
+    assert h.active==null<Member>();
+    assert h.first==&raw mut *a; assert h.last==&raw mut *b;
+    assert a.prev==null<Node>(); assert a.next==&raw mut *b;
+    assert b.prev==&raw mut *a; assert b.next==null<Node>();
+    assert c.prev==null<Node>(); assert c.next==null<Node>();
+    let list=Two{head:h,a:a,b:b}; return Removed{list:list,node:c};
+}
+
+pub fn destroy(q:Two)->u64 {
+    let h=q.head; let a=q.a; let b=q.b;
+    assert h.active==null<Member>();
+    assert h.first==&raw mut *a; assert h.last==&raw mut *b;
+    assert a.home==&raw mut *a; assert b.home==&raw mut *b;
+    assert a.prev==null<Node>(); assert a.next==&raw mut *b;
+    assert b.prev==&raw mut *a; assert b.next==null<Node>();
+    let sum=a.value+b.value; free(a); free(b); free(h); return sum;
+}
+
+pub fn release(item:Own<Node>)->u64 {
+    assert item.home==&raw mut *item;
+    assert item.prev==null<Node>(); assert item.next==null<Node>();
+    let value=item.value; free(item); return value;
+}

@@ -20,7 +20,10 @@ pub(in crate::verifier) fn return_at_exit(
     budget: &mut LogicBudget,
 ) -> Result<ResourceState, InductiveCheckError> {
     let invalid = || InductiveCheckError::Resource(PredicateError::InvalidBinding);
-    if !entry.path_condition().is_reachable() || !input.path_condition().is_reachable() {
+    if !entry.path_condition().is_reachable()
+        || !input.path_condition().is_reachable()
+        || input.allocations.values().any(|a| a.cursor.is_some())
+    {
         return Err(invalid());
     }
     let original = entry

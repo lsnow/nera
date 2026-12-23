@@ -36,6 +36,7 @@ pub enum SccOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SccCandidate {
     pub function: VirFunctionId,
+    pub extraction: Option<ExtractionSummary>,
     /// Final induction interface; ordinals refer to this candidate namespace,
     /// not to the reprojected body's CFG returns.
     pub normal_returns: Knowledge<Vec<ReturnAlternative>>,
@@ -78,10 +79,26 @@ pub(crate) fn fits(summary: &FunctionSummary, limits: SccLimits) -> bool {
         && candidate_bytes(summary) <= limits.max_candidate_bytes
 }
 pub(crate) fn candidate_bytes(summary: &FunctionSummary) -> usize {
-    format!("{:?}", summary.normal_returns).len()
+    format!("{:?}", summary.normal_returns)
+        .len()
+        .saturating_add(
+            summary
+                .extraction
+                .as_ref()
+                .map_or(0, |e| format!("{e:?}").len()),
+        )
 }
 
 pub(crate) fn seed(summary: &FunctionSummary) -> Option<FunctionSummary> {
+    if summary.extraction.is_some() {
+        if !super::extraction::profile(summary) {
+            return None;
+        }
+        let mut candidate = summary.clone();
+        candidate.state = SummaryState::Hypothesis;
+        candidate.closed = false;
+        return Some(candidate);
+    }
     // SCC owner-only hypotheses do not carry opaque package dispositions.
     if summary.inductive.is_some() {
         return None;
@@ -231,6 +248,17 @@ fn world_covers(a: &ReturnWorld, b: &ReturnWorld) -> bool {
             .all(|(a, b)| a.coordinate == b.coordinate && value_covers(&a.value, &b.value))
 }
 pub(crate) fn covers(candidate: &FunctionSummary, observed: &FunctionSummary) -> bool {
+    if candidate.extraction.is_some() || observed.extraction.is_some() {
+        return candidate.binding == observed.binding
+            && candidate.extraction == observed.extraction
+            && candidate.call_uses == observed.call_uses
+            && candidate.faults == observed.faults
+            && candidate.normal_returns == observed.normal_returns
+            && candidate.inputs == observed.inputs
+            && candidate.input_resources == observed.input_resources
+            && super::extraction::profile(candidate)
+            && super::extraction::profile(observed);
+    }
     if candidate.inductive.is_some()
         || observed.inductive.is_some()
         || candidate.binding != observed.binding

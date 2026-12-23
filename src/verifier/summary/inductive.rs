@@ -183,6 +183,7 @@ pub(super) fn callable_profile(summary: &FunctionSummary) -> bool {
             && matches!(&effects.may_free, Knowledge::Known(e) if e.is_empty())
     };
     if !head_effects(&summary.effects)
+        || summary.effects != summary.effects_shape
         || package.returns.len() != summary.return_count
         || package.returns.is_empty()
     {
@@ -204,7 +205,7 @@ pub(super) fn callable_profile(summary: &FunctionSummary) -> bool {
                     && post.coordinate == ValueCoordinate::Result(0)
                     && pre.epoch == ValueEpoch::Pre && pre.coordinate == ValueCoordinate::Parameter(input.pointer)))
             })
-            && head_effects(&world.effects)
+            && world.effects == summary.effects
             && matches!(world.values.as_slice(), [ValueMapping { value: SummaryValue::Pointer(p), .. }, ValueMapping { value: SummaryValue::Permission(q), .. }]
                 if p.resource == resource && p.offset == U64Interval::exact(0)
                     && q.resource == resource && q.authority == SummaryAuthority::Owner

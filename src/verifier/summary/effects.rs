@@ -76,7 +76,7 @@ impl SummaryTransferContext<'_> {
     pub(crate) fn forward_owner_effects(
         self,
         root: AbstractPointer,
-        input: &InductiveInput,
+        input_pointer: usize,
         effects: &SummaryEffects,
     ) {
         for (effects, direct, child) in [
@@ -96,8 +96,8 @@ impl SummaryTransferContext<'_> {
                     ResourceName::Input {
                         parameter,
                         payload_offsets,
-                    } if *parameter == input.pointer && payload_offsets.is_empty() => direct,
-                    ResourceName::InductiveChild { parameter } if *parameter == input.pointer => {
+                    } if *parameter == input_pointer && payload_offsets.is_empty() => direct,
+                    ResourceName::InductiveChild { parameter } if *parameter == input_pointer => {
                         child
                     }
                     _ => {
@@ -178,6 +178,15 @@ impl SummaryTransferContext<'_> {
                 })
                 .map(AbstractByteRange::Exact)
                 .unwrap_or(AbstractByteRange::Unknown);
+            // An arbitrary cut includes the empty-prefix case. Keep both
+            // physical input and recursive footprints, even after restoration.
+            if let Some(root) = pointer.and_then(|p| state.possible_cursor_head(p)) {
+                self.record(EffectEvent {
+                    kind,
+                    pointer: Some(root),
+                    range,
+                });
+            }
             self.record(EffectEvent {
                 kind,
                 pointer,

@@ -9,7 +9,9 @@
 pub mod audit;
 mod borrow;
 mod effects;
+pub(super) mod extraction;
 mod guards;
+pub use extraction::ExtractionSummary;
 pub(super) mod inductive;
 mod instantiate;
 pub(super) mod links;
@@ -20,8 +22,8 @@ pub(crate) use projection::aliases as scalar_aliases;
 pub(crate) mod recursive;
 mod registry;
 mod validate;
-pub(crate) use effects::EffectKind;
 pub use effects::{CallSummaryOutcome, CallSummaryUse};
+pub(crate) use effects::{EffectEvent, EffectKind};
 pub(crate) use effects::{EffectJournal, SummaryTransferContext};
 pub(crate) use instantiate::{CallInstantiation, Instantiation, instantiate};
 pub use recursive::{SccAnalysis, SccCandidate, SccLimits, SccOutcome};
@@ -41,8 +43,8 @@ use std::{fmt, sync::Arc};
 pub(crate) use projection::project;
 pub use validate::SummaryValidationError;
 
-pub const SUMMARY_SCHEMA_VERSION: u32 = 188;
-pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v188";
+pub const SUMMARY_SCHEMA_VERSION: u32 = 194;
+pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v194";
 
 /// One typed implementation snapshot per report. Formatting is lazy and
 /// diagnostic only: neither a Debug string nor its checksum defines identity.
@@ -131,7 +133,9 @@ pub enum SummaryLoss {
 pub enum ResourceName {
     /// Read/write footprint of nodes reached through authenticated child
     /// reservations of this predicate input. Ranges are per node, not offsets
-    /// into the owner. This is never an ordinary allocation/owner mapping;
+    /// into the owner. On an extraction hit the result names the selected
+    /// member of this footprint, never a fresh allocation. Outside this
+    /// disposition this is not an ordinary allocation/owner mapping;
     /// only the checked whole-segment disposition may release descendants.
     InductiveChild { parameter: usize },
     Input {
@@ -428,6 +432,8 @@ pub struct SummaryFaults {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionSummary {
+    pub extraction: Option<ExtractionSummary>,
+    extraction_shape: Option<Box<extraction::Shape>>,
     pub inductive: Option<InductiveSummary>,
     inductive_shape: Option<InductiveSummary>,
     pub audit_complete: bool,

@@ -131,7 +131,7 @@ pub(crate) fn project(
         }
     }
     projector.discover_stored_loans(entry, program.runtime().memory);
-    let inputs = entry_block
+    let inputs: Vec<ValueMapping> = entry_block
         .parameters
         .iter()
         .enumerate()
@@ -169,6 +169,17 @@ pub(crate) fn project(
     let mut alternatives: Vec<ReturnAlternative> = Vec::new();
     for (return_evidence, returned) in cfg.returns().iter().enumerate() {
         projector.names = input_names.clone();
+        if cfg.extraction.is_some() {
+            let Some(AbstractProvenance::Known(id)) =
+                returned.values().first().copied().map(provenance)
+            else {
+                return Err(SummaryValidationError::Resource);
+            };
+            projector
+                .names
+                .entry(id)
+                .or_insert(ResourceName::InductiveChild { parameter: 0 });
+        }
         for value in returned.values() {
             let next = projector.fresh_index();
             projector.discover(
@@ -348,7 +359,7 @@ pub(crate) fn project(
                 exit,
             });
         }
-        let links = if inductive.is_none() {
+        let links = if inductive.is_none() && cfg.extraction.is_none() {
             links::observe(
                 state,
                 program.runtime().memory,
@@ -496,6 +507,15 @@ pub(crate) fn project(
         }
     }
     let summary = FunctionSummary {
+        extraction: cfg.extraction.clone(),
+        extraction_shape: cfg.extraction.as_ref().map(|interface| {
+            Box::new(extraction::Shape {
+                interface: interface.clone(),
+                calls: cfg.summary_events.calls.clone(),
+                inputs: inputs.clone(),
+                resources: input_resources.clone(),
+            })
+        }),
         inductive_shape: inductive.clone(),
         inductive,
         audit_complete: !cfg.summary_events.audit_overflow,
@@ -1218,7 +1238,9 @@ impl Projector<'_> {
                 );
             }
             let storage = match (&name, id) {
-                (ResourceName::Input { .. }, _) => ResourceStorage::Input,
+                (ResourceName::Input { .. } | ResourceName::InductiveChild { .. }, _) => {
+                    ResourceStorage::Input
+                }
                 (_, AbstractAllocationId::VirAllocationSite(_)) => ResourceStorage::Heap,
                 (_, AbstractAllocationId::SummaryInstance { .. }) => ResourceStorage::Heap,
                 (_, AbstractAllocationId::VirLocalStorageSite(_)) => {

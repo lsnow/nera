@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 mod closure;
+mod extraction;
 mod loops;
 mod predicate;
 pub use loops::LoopCandidateAttempt;
@@ -358,6 +359,7 @@ impl FunctionReturnState {
 /// Final CFG result for one structurally validated VIR function.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionCfgAnalysis {
+    pub(crate) extraction: Option<super::summary::ExtractionSummary>,
     closure_audited: bool,
     loop_candidate_attempts: Vec<LoopCandidateAttempt>,
     pub(crate) summary_events: super::summary::EffectJournal,
@@ -975,6 +977,13 @@ pub(super) fn analyze_function_cfg_with_summaries(
         .ok_or(CfgAnalysisError::ContractInstantiation)?;
     }
     supplied.seed_scalar_origins();
+    if let Some(registry) = registry
+        && (registry.proposing.is_some() || registry.is_inductive(&function.name))
+        && crate::vir::inductive_interface::extraction_candidate(program.as_unit(), function)
+    {
+        return extraction::analyze(program, function, contracts, config, registry, &supplied)
+            .ok_or(CfgAnalysisError::ContractInstantiation);
+    }
     analyze_function_cfg_internal(
         program,
         function_id,
@@ -1309,6 +1318,7 @@ fn analyze_function_cfg_attempt(
     }
 
     Ok(FunctionCfgAnalysis {
+        extraction: None,
         closure_audited,
         loop_candidate_attempts: Vec::new(),
         summary_events: summary_events.into_inner(),
@@ -1621,56 +1631,78 @@ fn evaluate_block_step(
                 index,
             },
         )?;
-        let transferred = contracts
-            .map_or_else(
-                || {
-                    transfer_instruction_with_loans_and_memory(
-                        &state,
-                        instruction,
-                        memory,
-                        config.relation_limits,
-                        LoanTransferContext {
-                            borrows: program.runtime().borrows,
-                            function: function.id,
-                            limits: loan_limits,
-                        },
-                    )
-                },
-                |contracts| {
-                    transfer_instruction_with_contracts_and_memory(
-                        &state,
-                        instruction,
-                        super::transfer::ContractTransferContext {
-                            contracts,
-                            call_site,
-                            summary: Some(super::summary::SummaryTransferContext {
-                                site: VerifierFinding::runtime(
-                                    program,
-                                    VirLocation::Instruction {
-                                        function: function.id,
-                                        block: block.id,
-                                        ordinal: index as u64,
-                                    },
-                                    instruction.source_span,
-                                ),
-                                case_ordinal,
-                                ..summary_context
-                            }),
-                        },
-                        memory,
-                        config.relation_limits,
-                        LoanTransferContext {
-                            borrows: program.runtime().borrows,
-                            function: function.id,
-                            limits: loan_limits,
-                        },
-                    )
-                },
-            )
-            .map_err(|error| CfgAnalysisError::InstructionTransfer {
-                block: block.id,
-                error,
-            })?;
+        let transferred = if let Some(t) =
+            extraction::call(context, block, index, case_ordinal, call_site, &state)
+        {
+            t
+        } else {
+            contracts
+                .map_or_else(
+                    || {
+                        transfer_instruction_with_loans_and_memory(
+                            &state,
+                            instruction,
+                            memory,
+                            config.relation_limits,
+                            LoanTransferContext {
+                                borrows: program.runtime().borrows,
+                                function: function.id,
+                                limits: loan_limits,
+                            },
+                        )
+                    },
+                    |contracts| {
+                        transfer_instruction_with_contracts_and_memory(
+                            &state,
+                            instruction,
+                            super::transfer::ContractTransferContext {
+                                contracts,
+                                call_site,
+                                load_module: if matches!(
+                                    instruction.instruction,
+                                    crate::VirInstruction::Load { .. }
+                                ) {
+                                    program
+                                        .as_unit()
+                                        .source_map
+                                        .source_span(VirLocation::Instruction {
+                                            function: function.id,
+                                            block: block.id,
+                                            ordinal: index as u64,
+                                        })
+                                        .map(|span| span.source.get())
+                                } else {
+                                    None
+                                },
+                                summary: Some(super::summary::SummaryTransferContext {
+                                    site: VerifierFinding::runtime(
+                                        program,
+                                        VirLocation::Instruction {
+                                            function: function.id,
+                                            block: block.id,
+                                            ordinal: index as u64,
+                                        },
+                                        instruction.source_span,
+                                    ),
+                                    case_ordinal,
+                                    ..summary_context
+                                }),
+                            },
+                            memory,
+                            config.relation_limits,
+                            LoanTransferContext {
+                                borrows: program.runtime().borrows,
+                                function: function.id,
+                                limits: loan_limits,
+                            },
+                        )
+                    },
+                )
+                .map_err(|error| CfgAnalysisError::InstructionTransfer {
+                    block: block.id,
+                    error,
+                })?
+        };
         append_queries(
             program,
             relation_sources,
@@ -2282,6 +2314,8 @@ fn transfer_edge(
 
 #[derive(Default)]
 struct ReturnPredicateExports {
+    /// Whole owners actually reachable through the checked result slot chain.
+    attached: BTreeSet<AbstractAllocationId>,
     loans: BTreeSet<crate::VirLoanId>,
     payloads: BTreeSet<AbstractAllocationId>,
 }
@@ -2344,7 +2378,7 @@ fn transfer_return(
         obligations.push(obligation);
     }
     let mut permission_values = Vec::new();
-    let mut transferred_allocations = BTreeSet::new();
+    let mut transferred_allocations = predicate_exports.attached.clone();
     for (index, binding) in abi.parameters().iter().enumerate() {
         let loan = crate::vir::interface_loan_id(index as u32);
         if state.loan(loan).is_some()
@@ -2563,6 +2597,16 @@ fn transfer_return(
                 pending.push(child);
             }
         }
+    }
+    if let Some(holder) = state.unaccounted_result() {
+        obligations.push(ResourceObligation::new(
+            ResourceObligationKind::PredicateBoundaryRestored {
+                holder: holder.0,
+                function_exit: true,
+            },
+            ObligationStatus::Refuted,
+            source_span,
+        ));
     }
     // The current runtime ABI cannot transfer a ghost holder. Retain the
     // cleanup obligation even when all represented allocations are dead.

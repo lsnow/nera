@@ -10,6 +10,7 @@ use crate::verifier::vc::{
 };
 use crate::vir::{ScalarLoopAtom as Atom, ScalarOperand as Operand, scalar_atoms};
 pub(super) mod candidates;
+mod cursor;
 pub(super) mod partitions;
 mod predicates;
 mod resources;
@@ -404,11 +405,11 @@ impl<'a, 'u> LoopInduction<'a, 'u> {
                     if back_edge && invariant.id == first_id && self.conditional_guards.is_empty() {
                         let preserved = self.resource_entry.as_ref().is_some_and(|entry| {
                             let mut values = resource_values.clone();
-                            if let Some((id, cut)) = self.read_only_cut(entry) {
-                                if !state.segment_advanced(id, cut) {
+                            if let Some(cut) = self.segment_window(entry) {
+                                if !cut.advanced(state) {
                                     return false;
                                 }
-                                values.retain(|v| *v != id);
+                                values.retain(|v| cut.pointer(*v).is_none());
                             }
                             state.loop_resources_match_with_parameters(
                                 entry,
@@ -537,11 +538,10 @@ impl<'a, 'u> LoopInduction<'a, 'u> {
             .collect()
     }
 
-    // Infer only the read-only elimination rule. In particular, nothing may
-    // mutate or open the sealed frame, compare the temporary view's synthetic
-    // provenance, or pass it to a call. The transfer rechecks the guard using
-    // actual path facts; mere occurrence of a comparison is not sufficient.
-    fn read_only_cut(&self, entry: &ResourceState) -> Option<(VirValueId, crate::AbstractPointer)> {
+    // Only checked views can expose a sealed segment. Raw-field writes owe
+    // complete restoration at each loan end. No observing call, independent
+    // owner, permission transfer into a view or synthetic address escape.
+    fn segment_window(&self, entry: &ResourceState) -> Option<cursor::Cut> {
         use VirInstruction as I;
         let boundary = self.clauses[0].0.boundary.as_ref()?;
         if entry.inductive_predicate_holders().next().is_none()
@@ -570,12 +570,24 @@ impl<'a, 'u> LoopInduction<'a, 'u> {
                     } if block.id == boundary.header && guard.is_none() => {
                         guard = Some((left, right))
                     }
-                    I::LoanBeginChecked { effect, .. }
-                        if site.is_none() && boundary.blocks.contains(&block.id) =>
-                    {
-                        site = Some(effect.loan)
+                    I::LoanBeginChecked { effect, .. } if boundary.blocks.contains(&block.id) => {
+                        site.get_or_insert(effect.loan);
                     }
-                    I::Constant { .. }
+                    I::Write { access, .. } | I::Store { access, .. }
+                        if boundary.blocks.contains(&block.id)
+                            && matches!(
+                                self.unit.as_unit().memory.kind(access.ty),
+                                Some(crate::VirMemoryTypeKind::Pointer {
+                                    kind: crate::VirPointerKind::Raw,
+                                    ..
+                                })
+                            ) => {}
+                    I::PointerCompare {
+                        predicate: VirIntegerPredicate::Equal | VirIntegerPredicate::NotEqual,
+                        ..
+                    }
+                    | I::Check { .. }
+                    | I::Constant { .. }
                     | I::WordAdd { .. }
                     | I::Compare { .. }
                     | I::Load { .. }
@@ -600,10 +612,13 @@ impl<'a, 'u> LoopInduction<'a, 'u> {
             return None;
         }
         [(a, b), (b, a)].into_iter().find_map(|(cursor, end)| {
-            Some((
+            cursor::Cut::infer(
+                self.function,
+                boundary.header,
+                entry,
                 cursor,
                 entry.segment_cut(boundary.header, site?, cursor, end)?,
-            ))
+            )
         })
     }
 
@@ -665,7 +680,7 @@ impl<'a, 'u> LoopInduction<'a, 'u> {
             .copied()
             .chain(anchors.iter().copied())
             .collect();
-        let cut = self.read_only_cut(entry);
+        let cut = self.segment_window(entry);
         state.inherit_loop_scalar_frame(entry, &retained);
         state.inherit_loop_initialization_frame(entry, &retained);
         for &id in &anchors {
@@ -691,7 +706,7 @@ impl<'a, 'u> LoopInduction<'a, 'u> {
             state
                 .define_value(
                     parameter.id,
-                    if let Some((_, pointer)) = cut.filter(|(id, _)| *id == parameter.id) {
+                    if let Some(pointer) = cut.and_then(|cut| cut.pointer(parameter.id)) {
                         AbstractValue::Pointer(pointer)
                     } else if matches!(parameter.ty, VirType::U64 | VirType::Bool)
                         && !stable.contains(&parameter.id)

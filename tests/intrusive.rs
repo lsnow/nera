@@ -189,12 +189,38 @@ fn preview(src: &str) -> verification::VerificationPreview {
 mod attachment;
 #[path = "intrusive/consume.rs"]
 mod consume;
+#[path = "intrusive/cuts.rs"]
+mod cuts;
 #[path = "intrusive/drain.rs"]
 mod drain;
+#[path = "support/membership.rs"]
+mod edit_cases;
+#[path = "intrusive/extract.rs"]
+mod extract;
+#[path = "support/extraction.rs"]
+mod extraction;
+#[path = "support/extraction_move.rs"]
+mod extraction_move;
+#[path = "support/extraction_sealed.rs"]
+mod extraction_sealed;
 #[path = "intrusive/induction.rs"]
 mod induction;
+#[path = "intrusive/member_errors.rs"]
+mod member_errors;
+#[path = "intrusive/members.rs"]
+mod membership;
+#[path = "intrusive/recover.rs"]
+mod recover;
+#[path = "support/recovery.rs"]
+mod recovery;
+#[path = "intrusive/recursive.rs"]
+mod recursive_extraction;
+#[path = "support/reinsert.rs"]
+mod reinsert_case;
 #[path = "support/segment_drain.rs"]
 mod segment_drain;
+#[path = "support/segment_window.rs"]
+mod segment_window;
 #[path = "intrusive/step.rs"]
 mod step;
 #[path = "support/successor.rs"]
@@ -205,6 +231,8 @@ mod successor_calls;
 mod transport;
 #[path = "intrusive/walk.rs"]
 mod walk;
+#[path = "intrusive/window.rs"]
+mod window;
 
 #[test]
 fn same_live_allocation_can_change_lists_twice() {

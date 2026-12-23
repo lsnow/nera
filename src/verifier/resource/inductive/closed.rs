@@ -8,6 +8,22 @@ pub(super) fn check(
     root: &InductiveInstance,
     budget: &mut LogicBudget,
 ) -> Result<(), InductiveCheckError> {
+    // A window temporarily reserves the sole opaque package. Its ledger
+    // identity survives, but a second opening, borrow, call or move cannot
+    // use it as an independently closed package until every view is gone.
+    if state.allocations.values().any(|a| a.cursor.is_some()) {
+        return Err(InductiveCheckError::Resource(PredicateError::Borrowed));
+    }
+    check_ledger(state, root, budget)
+}
+
+/// Audit only. The cursor adapter checks view reservations separately; CFG
+/// joins must also preserve their exact metadata and ordinary loan state.
+pub(super) fn check_ledger(
+    state: &ResourceState,
+    root: &InductiveInstance,
+    budget: &mut LogicBudget,
+) -> Result<(), InductiveCheckError> {
     let resource = InductiveCheckError::Resource;
     let charge = |budget: &mut LogicBudget| {
         budget

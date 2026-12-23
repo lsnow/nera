@@ -5,6 +5,7 @@ use super::*;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::verifier::resource) struct PredicateLedger {
+    pub extraction: Option<super::super::inductive::extraction::Obligation>,
     pub finite: BTreeMap<PredicateHolder, PredicateInstance>,
     pub inductive: BTreeMap<PredicateHolder, super::super::inductive::InductiveInstance>,
     // Consumed child identities, accessible only through a closed parent.
@@ -19,6 +20,7 @@ pub(in crate::verifier::resource) struct PredicateLedger {
 impl PredicateLedger {
     pub const fn new() -> Self {
         Self {
+            extraction: None,
             finite: BTreeMap::new(),
             inductive: BTreeMap::new(),
             sealed_inductive: BTreeMap::new(),

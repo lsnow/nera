@@ -1,0 +1,339 @@
+//! One constructor step. Symbols denote positions in the separated input,
+//! never physical addresses. Only SSA owner moves and real attachment edges
+//! transport authority. Both possible IH results are checked at the caller.
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Case {
+    Singleton,
+    LastChild,
+    Here,
+    ThereMiss,
+    ThereHit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Node {
+    Root,
+    Child,
+    // The nonempty remainder, including its entire unknown tail.
+    Rest,
+    // Exists only after a successful strict-child IH. May be the old Rest
+    // head, so that old symbol is no longer usable after the call.
+    Selected,
+}
+use Node::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Term {
+    Address(Node),
+    Null,
+    Target,
+    Owner(Node),
+    Field(Node, VirFieldId),
+    Guard(bool),
+}
+use Term::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Empty,
+    Attached(Node),
+    Opaque,
+}
+use Slot::*;
+
+type Slots = BTreeMap<Node, Slot>;
+impl Case {
+    fn input(self) -> Slots {
+        match self {
+            Self::Singleton => Slots::from([(Root, Empty)]),
+            Self::LastChild => Slots::from([(Root, Attached(Child)), (Child, Empty)]),
+            _ => Slots::from([
+                (Root, Attached(Child)),
+                (Child, Attached(Rest)),
+                (Rest, Opaque),
+            ]),
+        }
+    }
+}
+
+pub(super) struct Frame {
+    case: Case,
+    values: BTreeMap<VirValueId, Term>,
+    slots: Slots,
+    called: bool,
+    // Exactly the two changed incidences and the two cleared fields. No
+    // access to payloads, the outside predecessor or the hidden suffix.
+    writes: BTreeSet<(Node, VirFieldId)>,
+}
+
+impl Frame {
+    pub(super) fn new(case: Case) -> Self {
+        Self {
+            case,
+            values: BTreeMap::new(),
+            slots: case.input(),
+            called: false,
+            writes: BTreeSet::new(),
+        }
+    }
+    pub(super) fn entry() -> Vec<Term> {
+        vec![Address(Root), Owner(Root), Target]
+    }
+    pub(super) fn bind(&mut self, params: &[VirValue], args: Vec<Term>) {
+        self.values = params.iter().map(|v| v.id).zip(args).collect();
+    }
+    pub(super) fn get(&self, id: VirValueId) -> Option<Term> {
+        self.values.get(&id).copied()
+    }
+    fn define(&mut self, result: VirValue, value: Term) -> Option<()> {
+        self.values.insert(result.id, value).is_none().then_some(())
+    }
+    fn owner(&self, id: VirValueId) -> Option<Node> {
+        let Owner(node) = self.get(id)? else {
+            return None;
+        };
+        Some(node)
+    }
+    fn take(&mut self, id: VirValueId) -> Option<Node> {
+        let node = self.owner(id)?;
+        self.values.remove(&id);
+        Some(node)
+    }
+    fn no_owners(&self) -> bool {
+        !self.values.values().any(|t| matches!(t, Owner(_)))
+    }
+    pub(super) fn forward(&mut self, args: &[VirValueId]) -> Option<Vec<Term>> {
+        let mut out = Vec::with_capacity(args.len());
+        for &id in args {
+            let term = self.get(id)?;
+            if matches!(term, Owner(_)) {
+                self.take(id)?;
+            }
+            out.push(term);
+        }
+        self.no_owners().then_some(out)
+    }
+
+    // Only the branch relation of each constructor is available. In
+    // particular the selector cannot name a node for any memory operation.
+    fn equal(&self, left: Term, right: Term) -> Option<bool> {
+        match (left, right) {
+            (Null, Null) => Some(true),
+            (Null, Address(n)) | (Address(n), Null) if self.slots.contains_key(&n) => Some(false),
+            (Address(a), Address(b))
+                if self.slots.contains_key(&a) && self.slots.contains_key(&b) =>
+            {
+                Some(a == b)
+            }
+            (Address(Child), Target) | (Target, Address(Child)) => match self.case {
+                Case::Here => Some(true),
+                Case::ThereHit | Case::ThereMiss => Some(false),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    fn read_next(&self, node: Node) -> Option<Term> {
+        if self.called || !self.writes.is_empty() {
+            return None;
+        }
+        // Read the constructor field, not the current (possibly empty)
+        // permission slot. Detach never changes a byte in the object.
+        match self.case.input().get(&node)? {
+            Empty => Some(Null),
+            Attached(child) => Some(Address(*child)),
+            Opaque => None,
+        }
+    }
+    fn write(&mut self, layout: &Layout, node: Node, field: VirFieldId, value: Term) -> Option<()> {
+        if self.case != Case::Here {
+            return None;
+        }
+        let expected = match node {
+            Root if field == layout.forward => Address(Rest),
+            Rest if field == layout.backward => Address(Root),
+            Child => Null,
+            _ => return None,
+        };
+        (expected == value && self.writes.insert((node, field))).then_some(())
+    }
+    fn descend(&mut self, arguments: &[VirValueId], results: &[VirValue]) -> Option<()> {
+        let [pointer, permission, selector] = arguments else {
+            return None;
+        };
+        let [address, owner] = results else {
+            return None;
+        };
+        // The *direct* child is still a whole, nonempty segment with the
+        // parent's address as predecessor. Frame the parent and pass only
+        // the child. No new premise about the length or target is needed.
+        if self.called
+            || !self.writes.is_empty()
+            || self.get(*pointer) != Some(Address(Child))
+            || self.get(*selector) != Some(Target)
+            || self.take(*permission)? != Child
+            || self.slots != Slots::from([(Root, Empty), (Child, Attached(Rest)), (Rest, Opaque)])
+        {
+            return None;
+        }
+        self.called = true;
+        let result = match self.case {
+            Case::ThereMiss => Child,
+            Case::ThereHit => {
+                // The returned child root and last node are unchanged. Its
+                // suffix has been shortened, not discarded or duplicated.
+                self.slots =
+                    Slots::from([(Root, Empty), (Child, Opaque), (Selected, Attached(Child))]);
+                Selected
+            }
+            _ => return None,
+        };
+        self.define(*address, Address(result))?;
+        self.define(*owner, Owner(result))
+    }
+    pub(super) fn apply(&mut self, layout: &Layout, op: &I) -> Option<()> {
+        match *op {
+            I::Constant {
+                result,
+                value: VirConstant::Bool(flag),
+            } => self.define(result, Guard(flag)),
+            I::Constant {
+                result,
+                value: VirConstant::NullPointer(access),
+            } if access == layout.node => self.define(result, Null),
+            I::PermissionMove { result, source } => {
+                let original = self.take(source)?;
+                self.define(result, Owner(original))
+            }
+            I::RawAddress {
+                result,
+                base,
+                source_permission,
+                raw_type,
+            } if raw_type == layout.raw => {
+                let node = self.owner(source_permission)?;
+                (self.get(base)? == Address(node)).then_some(())?;
+                self.define(result, Address(node))
+            }
+            I::FieldAddress {
+                result,
+                base,
+                field,
+                owner,
+                field_access,
+                ..
+            } if owner == layout.node
+                && field_access == layout.raw
+                && (field == layout.forward || field == layout.backward) =>
+            {
+                let Address(node) = self.get(base)? else {
+                    return None;
+                };
+                // Typed VIR validation checked the canonical field offset.
+                self.slots.contains_key(&node).then_some(())?;
+                self.define(result, Field(node, field))
+            }
+            I::Load {
+                result,
+                pointer,
+                permission,
+                access,
+            } if access == layout.raw => {
+                let node = self.owner(permission)?;
+                (self.get(pointer)? == Field(node, layout.forward)).then_some(())?;
+                self.define(result, self.read_next(node)?)
+            }
+            I::Write {
+                pointer,
+                value,
+                permission,
+                access,
+            } if access == layout.raw => {
+                let Field(node, field) = self.get(pointer)? else {
+                    return None;
+                };
+                (self.owner(permission)? == node).then_some(())?;
+                self.write(layout, node, field, self.get(value)?)
+            }
+            I::PointerCompare {
+                result,
+                predicate,
+                left,
+                right,
+            } => {
+                let same = self.equal(self.get(left)?, self.get(right)?)?;
+                self.define(
+                    result,
+                    Guard(match predicate {
+                        VirIntegerPredicate::Equal => same,
+                        VirIntegerPredicate::NotEqual => !same,
+                        _ => return None,
+                    }),
+                )
+            }
+            I::PermissionDetach {
+                result,
+                parent,
+                pointer,
+            } => {
+                let parent = self.owner(parent)?;
+                let Attached(child) = *self.slots.get(&parent)? else {
+                    return None;
+                };
+                (self.get(pointer)? == Address(child)).then_some(())?;
+                self.slots.insert(parent, Empty);
+                self.define(result, Owner(child))
+            }
+            I::PermissionAttach { parent, child } => {
+                let parent = self.owner(parent)?;
+                let child = self.take(child)?;
+                (parent != child && self.slots.get(&parent) == Some(&Empty)).then_some(())?;
+                self.slots.insert(parent, Attached(child));
+                Some(())
+            }
+            I::Call {
+                ref arguments,
+                ref results,
+                ..
+            } => self.descend(arguments, results),
+            _ => None,
+        }
+    }
+    pub(super) fn finish(&mut self, values: &[VirValueId]) -> bool {
+        let [pointer, permission] = values else {
+            return false;
+        };
+        let (result, expected, descent, writes) = match self.case {
+            Case::Singleton | Case::LastChild => (Root, self.case.input(), false, 0),
+            Case::Here => (
+                Child,
+                Slots::from([
+                    (Root, Attached(Rest)),
+                    (Rest, Opaque),
+                    (Child, Attached(Root)),
+                ]),
+                false,
+                4,
+            ),
+            Case::ThereMiss => (Root, self.case.input(), true, 0),
+            Case::ThereHit => (
+                Selected,
+                Slots::from([
+                    (Root, Attached(Child)),
+                    (Child, Opaque),
+                    (Selected, Attached(Root)),
+                ]),
+                true,
+                0,
+            ),
+        };
+        self.get(*pointer) == Some(Address(result))
+            && self.take(*permission) == Some(result)
+            && self.no_owners()
+            && self.called == descent
+            && self.slots == expected
+            && self.writes.len() == writes
+    }
+}

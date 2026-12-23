@@ -223,7 +223,7 @@ impl TransferBuilder<'_> {
                             }
                         }
                         if let (Some(root), Some(journal)) = (forwarded, context.summary) {
-                            journal.forward_owner_effects(root, input, &summary.effects);
+                            journal.forward_owner_effects(root, input.pointer, &summary.effects);
                         }
                         self.state = returned;
                         concatenation = witness;

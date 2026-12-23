@@ -242,6 +242,39 @@ cargo run --bin nera -- run spec/cases/verify/intrusive-destroy.nera
   original, strictly shorter suffix after freeing its predecessor. The example
   returns `42`.
 
+## List membership and reinsertion
+
+The [list module](../spec/cases/modules/intrusive/list.nera) supports up to
+three members and one current membership token. The [client](../spec/cases/modules/intrusive/members.nera)
+keeps the list across calls, removes and reinserts nodes, and returns `42`.
+An invalidated token still needs to be released.
+
+```sh
+d=spec/cases/modules/intrusive
+cargo run --bin nera -- verify --module list=$d/list.nera --module members=$d/members.nera --entry members::main
+for case in membership window recover reinsert; do
+  cargo run --bin nera -- verify "spec/cases/verify/intrusive-$case.nera"
+done
+cargo run --bin nera -- run spec/cases/verify/intrusive-reinsert.nera
+```
+
+The segment examples use a different representation:
+
+- [Membership](../spec/cases/verify/intrusive-membership.nera) checks both the
+  current node and its predecessor while scanning a list.
+- [Window](../spec/cases/verify/intrusive-window.nera) temporarily unlinks a
+  borrowed node and restores the original links before the borrows end.
+- [Recover](../spec/cases/verify/intrusive-recover.nera) retrieves child owners
+  along known links and transfers a node between lists.
+- [Reinsert](../spec/cases/verify/intrusive-reinsert.nera) uses recursive
+  `take` to find X in `H ↔ A ↔ X ↔ B ↔ Z`. It changes X's value from `42` to
+  `43` and inserts X between U and V. A second search of the original list
+  misses. Searching the new list returns X at its original address. The
+  program frees X, destroys both remaining lists and returns `43`.
+
+These proofs use the full source and concrete insertion sites. The recursive
+search requires a sealed segment with attached permissions, not just raw links.
+
 ## Dynamic regions
 
 The [page operations](../spec/cases/modules/regions/regions.nera) borrow

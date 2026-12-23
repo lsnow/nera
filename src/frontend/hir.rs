@@ -2124,6 +2124,11 @@ impl Elaborator {
                     },
                     statement.span,
                 )?;
+                self.scopes
+                    .last_mut()
+                    .unwrap()
+                    .inductive_bindings
+                    .propose_recovered_child(parent.local, local, &self.predicates);
                 HirStatementKind::DetachOwner {
                     parent: parent.local,
                     pointer: pointer.local,
@@ -2519,8 +2524,19 @@ impl Elaborator {
                 } else {
                     (None, incoming.clone())
                 };
-                self.scopes.last_mut().unwrap().inductive_bindings =
-                    incoming.merge_branches(&then_candidates, &else_candidates);
+                // A returning guard has no continuation to merge into the
+                // unpack arm. Keep only the untrusted call-result coordinates.
+                self.scopes.last_mut().unwrap().inductive_bindings = if incoming
+                    .conditional_result()
+                    && else_block.is_none()
+                    && matches!(
+                        then_block.statements.last().map(|s| &s.kind),
+                        Some(HirStatementKind::Return { .. })
+                    ) {
+                    incoming
+                } else {
+                    incoming.merge_branches(&then_candidates, &else_candidates)
+                };
                 HirStatementKind::If {
                     condition,
                     then_block,

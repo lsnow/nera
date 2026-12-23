@@ -212,8 +212,124 @@ fn n05_native_replacements_check_cleanup_independently_of_return_value() {
 #[path = "support/intrusive.rs"]
 mod intrusive;
 
+#[path = "support/extraction.rs"]
+mod extraction;
+#[path = "support/extraction_sealed.rs"]
+mod extraction_sealed;
+#[path = "support/recovery.rs"]
+mod recovery;
+
+#[path = "support/extraction_move.rs"]
+mod extraction_move;
+
+// Independent native ledger. The unsealed input remains runtime-only;
+// intrusive::recursive_extraction checks the sealed program separately.
+#[test]
+fn recursive_extraction_returns_the_original_nodes_in_the_new_order() {
+    use extraction::{SOURCE, at, foreign, reinsert};
+    for (src, n, order, expected) in [
+        (SOURCE.to_owned(), 5, 12453, 42),
+        (extraction_sealed::SOURCE.to_owned(), 5, 31245, 42),
+        (extraction_move::moved(), 5, 31245, 43),
+        (extraction_sealed::at(1, None), 1, 1, 0),
+        (extraction_sealed::at(2, Some(1)), 2, 12, 0),
+        (extraction_sealed::at(3, Some(1)), 3, 213, 42),
+        (extraction_sealed::at(6, Some(1)), 6, 213456, 42),
+        (extraction_sealed::at(6, Some(4)), 6, 512346, 42),
+        (extraction_sealed::at(6, None), 6, 123456, 0),
+        (extraction_sealed::foreign(), 6, 123456, 0),
+        (reinsert(), 5, 13245, 42),
+        (foreign(), 6, 123456, 42),
+        (at(1, None), 1, 1, 0),
+        (at(2, Some(1)), 2, 12, 0),
+        (at(3, Some(1)), 3, 132, 42),
+        (at(8, Some(1)), 8, 13456782, 42),
+        (at(8, Some(6)), 8, 12345687, 42),
+        (at(8, None), 8, 12345678, 0),
+    ] {
+        let out = analyze(&SourceFile::from_text("extract.nera", &src));
+        let unit = out.vir().unwrap().resolve().unwrap();
+        assert_eq!(
+            exact_process_status(interpret(unit.runtime()).unwrap().values()),
+            expected
+        );
+        let machine = X86_64_UNKNOWN_LINUX_GNU
+            .codegen_program(unit.runtime())
+            .unwrap();
+        let asm = X86_64_UNKNOWN_LINUX_GNU.emit_assembly(&machine).unwrap();
+        assert_eq!(run_resource_ledger(&asm, n, Some(order)), expected);
+        assert_eq!(
+            run_resource_ledger(&asm.replace("call free@PLT", "nop"), n, Some(order)),
+            122
+        );
+    }
+}
+#[path = "support/reinsert.rs"]
+mod reinsert;
 #[path = "support/segment_drain.rs"]
 mod segment_drain;
+
+#[test]
+fn recursive_reinsertion_changes_membership_without_replacing_the_owner() {
+    assert_resource_ledger(reinsert::SOURCE, 7, Some(1245367));
+    assert_resource_ledger(&reinsert::reversed(), 7, Some(3467512));
+    assert_resource_ledger(&reinsert::tail(false), 5, Some(12435));
+    assert_resource_ledger(&reinsert::tail(true), 5, Some(31245));
+    assert_resource_ledger(
+        &reinsert::SOURCE.replace("take(head,x)", "take(head,v)"),
+        7,
+        Some(1234567),
+    );
+    for (n, pos, direct, again) in [
+        (3, 1, 123, 213),
+        (5, 2, 13245, 31245),
+        (8, 1, 12345678, 21345678),
+        (8, 6, 17234568, 71234568),
+    ] {
+        assert_resource_ledger(&reinsert::same(n, pos, false), n, Some(direct));
+        assert_resource_ledger(&reinsert::same(n, pos, true), n, Some(again));
+    }
+}
+
+#[test]
+fn recovered_owners_follow_the_new_chain_or_are_released_independently() {
+    assert_resource_ledger(recovery::SOURCE, 8, Some(12456738));
+    assert_resource_ledger(&recovery::shorter(), 7, Some(1245637));
+    assert_resource_ledger(&recovery::release(), 8, Some(31245678));
+}
+
+#[path = "support/segment_window.rs"]
+mod segment_window;
+
+#[test]
+fn restoring_segment_windows_leave_the_original_release_order() {
+    use segment_window::{SOURCE, at, by_address};
+    assert_resource_ledger(SOURCE, 7, Some(1234567));
+    assert_resource_ledger(&segment_window::sweep(), 7, Some(1234567));
+    assert_resource_ledger(&segment_window::other_list(), 8, Some(81234567));
+    for (n, pos, order) in [
+        (0, 0, 1),
+        (2, 0, 12),
+        (3, 0, 123),
+        (6, 3, 123456),
+        (6, u64::MAX, 123456),
+    ] {
+        assert_resource_ledger(&at(n, pos), n.max(1), Some(order));
+    }
+    for (target, limit) in [("x", 10), ("end", 10), ("x", 1)] {
+        assert_resource_ledger(&by_address(target, limit), 7, Some(1234567));
+    }
+}
+
+#[test]
+fn membership_edits_preserve_the_detached_allocation_through_the_next_scan() {
+    #[path = "support/membership.rs"]
+    mod sample;
+    assert_resource_ledger(sample::SOURCE, 7, Some(1235647));
+    for (n, position, order) in [(1, 1, 123), (4, 1, 134526), (4, 4, 123456)] {
+        assert_resource_ledger(&sample::move_to_back(n, position), n + 2, Some(order));
+    }
+}
 
 #[test]
 fn checked_consuming_cut_releases_each_attached_owner_in_order() {
@@ -244,6 +360,22 @@ fn runtime_permission_chain_destroys_nodes_in_forward_order() {
             122
         );
     }
+}
+
+#[test]
+fn intrusive_members_survive_moves_and_tokens_retire_in_order() {
+    let compiler = intrusive::members(intrusive::LIST, intrusive::MEMBERS);
+    let analysis = compiler.analyze("members").unwrap();
+    let unit = analysis.frontend().vir().unwrap();
+    assert_eq!(
+        interpret(unit.resolve().unwrap().runtime())
+            .unwrap()
+            .values(),
+        [VirRuntimeValue::U64(42)]
+    );
+    // Header 1, nodes A/B/C 2/3/4, cursors 5..8. The first edit
+    // consumes 6, then the client drops the already revoked 5.
+    assert_program_resource_ledger(unit, 8, Some(65782431));
 }
 
 #[test]

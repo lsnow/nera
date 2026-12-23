@@ -1,0 +1,122 @@
+// Read-only search is not a membership certificate. Each edit uses a
+// checked split of the current list and the actual owner of each neighbour.
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+predicate Segment(root:ptr<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>) {
+    if (root == end) { before == last; }
+    else {
+        exists step:ptr<Node>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Segment(step,end,root,last);
+    }
+}
+lemma cut(a:ptr<Node>,b:ptr<Node>,c:ptr<Node>,p:ptr<Node>,m:ptr<Node>,q:ptr<Node>) {
+    requires Segment(a,c,p,q) && decomposes(Segment(a,c,p,q),b,m);
+    ensures Segment(a,b,p,m) * Segment(b,c,m,q);
+    induction a;
+}
+lemma join_segments(a:ptr<Node>,b:ptr<Node>,c:ptr<Node>,p:ptr<Node>,m:ptr<Node>,q:ptr<Node>) {
+    requires (Segment(a,b,p,m) * Segment(b,c,m,q)) && outside(Segment(a,b,p,m),c);
+    ensures Segment(a,c,p,q);
+    induction a;
+}
+fn main()->u64 {
+    let end=null<Node>(); let limit=16;
+    let mut head=alloc<Node>(1); let pre=alloc<Node>(1); let left=alloc<Node>(1);
+    let item=alloc<Node>(1); let right=alloc<Node>(1); let post=alloc<Node>(1); let tail=alloc<Node>(1);
+    let h=&raw mut *head; let p=&raw mut *pre; let a=&raw mut *left;
+    let x=&raw mut *item; let b=&raw mut *right; let q=&raw mut *post; let z=&raw mut *tail;
+    head.value=0; head.prev=end; head.next=p;
+    pre.value=10; pre.prev=h; pre.next=a;
+    left.value=11; left.prev=p; left.next=x;
+    item.value=42; item.prev=a; item.next=b;
+    right.value=12; right.prev=x; right.next=q;
+    post.value=13; post.prev=b; post.next=z;
+    tail.value=0; tail.prev=q; tail.next=end;
+    fold Segment(end,end,tail,z);
+    fold Segment(tail,end,post,z);
+    fold Segment(post,end,right,z);
+    fold Segment(right,end,item,z);
+    fold Segment(item,end,left,z);
+    fold Segment(left,end,pre,z);
+    fold Segment(pre,end,head,z);
+    fold Segment(head,end,end,z);
+    head=scan(head,end,end,z,x,limit);
+
+    // P | left item right | Q. Only the window is opened for writing.
+    unfold Segment(head,end,end,z) using cut(head,left,end,end,pre,z);
+    unfold Segment(left,end,pre,z);
+    unfold Segment(item,end,left,z);
+    unfold Segment(right,end,item,z);
+    assert left.next==x; assert item.prev==a;
+    assert item.next==b; assert right.prev==x;
+    left.next=b; right.prev=a; item.prev=end; item.next=end;
+    fold Segment(right,end,left,z);
+    fold Segment(left,end,pre,z);
+    fold Segment(head,end,end,z) using join_segments(head,left,end,end,pre,z);
+    // The address still exists, but the detached owner is not in the list.
+    head=scan(head,end,end,z,x,limit);
+    assert item.prev==end; assert item.next==end;
+    assert &raw mut *item==x;
+    assert item.value==42;
+
+    // Obtain a new cut, then append the same item before the trailer.
+    unfold Segment(head,end,end,z) using cut(head,post,end,end,right,z);
+    unfold Segment(post,end,right,z);
+    unfold Segment(tail,end,post,z);
+    item.prev=q; item.next=z; post.next=x; tail.prev=x;
+    fold Segment(tail,end,item,z);
+    fold Segment(item,end,post,z);
+    fold Segment(post,end,right,z);
+    fold Segment(head,end,end,z) using join_segments(head,post,end,end,right,z);
+    head=scan(head,end,end,z,x,limit);
+    // Only the updated order can fund the single-owner destruction.
+    attach_owner(item,tail); attach_owner(post,item); attach_owner(right,post);
+    attach_owner(left,right); attach_owner(pre,left); attach_owner(head,pre);
+    return destroy(head,end,end,z);
+}
+
+// The cursor and its predecessor advance together. No length is supplied.
+fn scan(root:Own<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>,target:ptr<Node>,limit:u64)->Own<Node>
+    requires Segment(root,end,before,last); ensures Segment(result,end,before,last);
+{
+    let mut cursor=&raw mut *root;
+    let mut prior=before;
+    let mut seen=0;
+    while cursor!=end {
+        invariant seen<=limit;
+        if seen>=limit { return root; }
+        let view=&*cursor;
+        assert view.prev==prior;
+        let found=cursor==target;
+        let next=view.next;
+        if next==end { assert cursor==last; }
+        prior=cursor;
+        cursor=next;
+        if found { return root; }
+        seen=seen+1;
+    }
+    return root;
+}
+
+fn destroy(root:Own<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>)->u64
+    requires Segment(root,end,before,last);
+{
+    let address=&raw mut *root;
+    if address!=end {
+        unfold Segment(root,end,before,last);
+        let saved=root.next;
+        if saved!=end {
+            let rest=detach_owner(root,saved);
+            free(root);
+            return destroy(rest,end,address,last);
+        } else {
+            free(root);
+            return 42;
+        }
+    } else {
+        unfold Segment(root,end,before,last);
+        free(root);
+        return 42;
+    }
+}

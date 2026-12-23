@@ -1,12 +1,46 @@
-//! A read-only cut in a sealed, finite, single-tail segment. The existential
+//! A restoring cut in a sealed, finite, single-tail segment. The existential
 //! prefix and suffix are a decomposition of ONE package, not two extra owners.
-//! At entry the prefix is empty. At a non-end cut only the initialized suffix
-//! head is observable. Loading its recursive field extends the prefix by one
-//! constructor. Either exit forgets the cut, retaining the unchanged package.
+//! A window extends only through a live, unchanged predecessor's recursive
+//! field and a proved Step guard. Each view owes its full, original snapshot;
+//! even a changed link must not select the snapshot used to close that view.
 use super::super::address_contents::StoredAddress;
 use super::*;
 use crate::predicate_logic::auxiliary::induction::segment_shape;
 use crate::{VirBlockId, VirLoanId};
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::verifier::resource) struct CursorReservation {
+    header: VirBlockId,
+    instance: u64,
+    anchor: VirLoanId,
+    site: VirLoanId,
+    region: crate::VirBorrowRegionId,
+    depth: u32,
+    epoch: u64,
+    kind: crate::VirLoanKind,
+}
+
+impl CursorReservation {
+    fn matches(self, site: VirLoanId, loan: &AbstractLoan) -> bool {
+        site == self.site
+            && (self.depth == 0) == (site == self.anchor)
+            && loan.parent().is_none()
+            && loan.kind() == self.kind
+            && loan.region() == self.region
+    }
+
+    fn coordinate(self, depth: u32) -> AddressOrigin {
+        AddressOrigin::SegmentCut {
+            header: self.header,
+            instance: self.instance,
+            loan: self.anchor,
+            depth,
+        }
+    }
+}
 
 struct Segment<'a> {
     record: &'a InductiveInstance,
@@ -15,9 +49,37 @@ struct Segment<'a> {
     link: ByteRange,
     cell: VirMemoryAccess,
     access: VirMemoryAccess,
+    back: Option<BackLink>,
+}
+
+struct BackLink {
+    range: ByteRange,
+    cell: VirMemoryAccess,
+    before: AbstractPointer,
+    last: AbstractPointer,
 }
 
 impl ResourceState {
+    // Effect projection only. With an empty prefix the leftmost view can be
+    // the physical input head. Later views are strictly below that head.
+    pub(in crate::verifier) fn possible_cursor_head(
+        &self,
+        pointer: AbstractPointer,
+    ) -> Option<AbstractPointer> {
+        let AbstractProvenance::Known(id @ AbstractAllocationId::InductiveLoan { parent, .. }) =
+            pointer.provenance()
+        else {
+            return None;
+        };
+        let slot = self.allocation(id)?.cursor.as_deref()?;
+        let record = self.predicates.inductive.values().next()?;
+        let head = record.construction.carrier()?;
+        (slot.depth == 0
+            && slot.instance == record.id.0
+            && head.allocation == AbstractAllocationId::External(parent))
+        .then_some(head.pointer)
+    }
+
     fn sealed_segment(&self, budget: &mut LogicBudget) -> Option<Segment<'_>> {
         if self.predicates.inductive.len() != 1 || !self.predicates.sealed_inductive.is_empty() {
             return None;
@@ -29,7 +91,7 @@ impl ResourceState {
         if head.storage.is_some() || head.borrowing.is_some() || head.binding.is_none() {
             return None;
         }
-        closed::check(self, record, budget).ok()?;
+        closed::check_ledger(self, record, budget).ok()?;
         let definition = &record.definition.body;
         let segment = segment_shape(definition)?;
         let shape = definition
@@ -43,15 +105,33 @@ impl ResourceState {
         else {
             return None;
         };
-        let (ty, link, cell) = Observations {
+        let observations = Observations {
             retired_back_link: None,
             state: self,
             memory: &record.memory,
             shape: &shape,
             head: None,
-        }
-        .address_cell(segment.field)
-        .ok()?;
+        };
+        let (ty, link, cell) = observations.address_cell(segment.field).ok()?;
+        let back = if let Some((before, last)) = segment.predecessor {
+            let (pointee, range, cell) = observations.address_cell(segment.back_field?).ok()?;
+            let mut address =
+                |index: usize| match witness::value(record.arguments.get(index)?, budget).ok()? {
+                    BranchValue::Address { value, .. } => Some(value),
+                    _ => None,
+                };
+            if pointee != ty {
+                return None;
+            }
+            Some(BackLink {
+                range,
+                cell,
+                before: address(before)?,
+                last: address(last)?,
+            })
+        } else {
+            None
+        };
         (ty == segment.ty && shape.pointee == ty).then_some(Segment {
             record,
             head,
@@ -59,6 +139,7 @@ impl ResourceState {
             link,
             cell,
             access: ty,
+            back,
         })
     }
 
@@ -88,13 +169,82 @@ impl ResourceState {
             header,
             instance: segment.record.id.0,
             loan,
-            successor: false,
+            depth: 0,
         };
         Some(
             StoredAddress::Symbolic(origin)
                 .pointer()
                 .with_memory_access(Some(segment.access)),
         )
+    }
+
+    // Establish the second coordinate only at the original segment start.
+    // The step case is checked on every backedge, not by looking at names.
+    pub(in crate::verifier) fn segment_prior(
+        &self,
+        cut: AbstractPointer,
+        prior: VirValueId,
+    ) -> Option<AbstractPointer> {
+        let AddressOrigin::SegmentCut {
+            header,
+            instance,
+            loan,
+            depth: 0,
+        } = cut.address_origin?
+        else {
+            return None;
+        };
+        let segment = self.sealed_segment(&mut LogicBudget::default())?;
+        let AbstractValue::Pointer(actual) = self.value(prior)? else {
+            return None;
+        };
+        if instance != segment.record.id.0
+            || self.observed_address_equality(*actual, segment.back?.before) != Some(true)
+        {
+            return None;
+        }
+        Some(
+            StoredAddress::Symbolic(AddressOrigin::SegmentPrior {
+                header,
+                instance,
+                loan,
+            })
+            .pointer()
+            .with_memory_access(Some(segment.access)),
+        )
+    }
+
+    // At Step -> Base the child equation equates this cut to the frozen
+    // last coordinate. A successor label alone is not a proof of Base.
+    pub(in crate::verifier) fn cursor_last_matches(
+        &self,
+        cut: AbstractPointer,
+        other: AbstractPointer,
+    ) -> Option<bool> {
+        let AddressOrigin::SegmentCut {
+            header,
+            instance,
+            loan,
+            depth,
+        } = cut.address_origin?
+        else {
+            return None;
+        };
+        let segment = self.sealed_segment(&mut LogicBudget::default())?;
+        let successor = StoredAddress::Symbolic(AddressOrigin::SegmentCut {
+            header,
+            instance,
+            loan,
+            depth: depth.checked_add(1)?,
+        })
+        .pointer();
+        if !cut.has_address_identity()
+            || instance != segment.record.id.0
+            || self.observed_address_equality(successor, segment.end) != Some(true)
+        {
+            return None;
+        }
+        self.observed_address_equality(segment.back?.last, other)
     }
 
     pub(in crate::verifier) fn segment_advanced(
@@ -106,7 +256,7 @@ impl ResourceState {
             header,
             instance,
             loan,
-            successor: false,
+            depth: 0,
         }) = cut.address_origin
         else {
             return false;
@@ -123,13 +273,14 @@ impl ResourceState {
         let view = AbstractAllocationId::InductiveLoan { parent, loan };
         segment.record.id.0 == instance
             && self.allocation(view).is_none()
+            && self.allocations.values().all(|a| a.cursor.is_none())
             && next.has_address_identity()
             && next.address_origin
                 == Some(AddressOrigin::SegmentCut {
                     header,
                     instance,
                     loan,
-                    successor: true,
+                    depth: 1,
                 })
             && self.loan(loan).is_some_and(|l| {
                 l.provenance() == AbstractProvenance::Known(view)
@@ -150,7 +301,7 @@ impl ResourceState {
             header,
             instance,
             loan,
-            successor: false,
+            depth,
         } = source.address_origin?
         else {
             return None;
@@ -159,14 +310,17 @@ impl ResourceState {
         let AbstractAllocationId::External(parent) = segment.head.allocation else {
             return None;
         };
-        let id = AbstractAllocationId::InductiveLoan { parent, loan };
+        let id = AbstractAllocationId::InductiveLoan {
+            parent,
+            loan: effect.loan,
+        };
         let layout = memory.layout(access.layout)?;
         if !source.has_address_identity()
             || segment.record.id.0 != instance
             || segment.head.binding?.permission != effect.source_permission
             || memory != &segment.record.memory
             || access != segment.access
-            || loan != effect.loan
+            || (depth == 0) != (loan == effect.loan)
             || effect.parent.is_some()
             || effect.range.start_bytes != 0
             || effect.range.end_bytes < layout.size_bytes
@@ -175,13 +329,18 @@ impl ResourceState {
         {
             return None;
         }
-        let next = AddressOrigin::SegmentCut {
+        let slot = CursorReservation {
             header,
             instance,
-            loan,
-            successor: true,
+            anchor: loan,
+            site: effect.loan,
+            region: effect.region,
+            depth,
+            epoch: self.next_predicate_scope,
+            kind: effect.kind,
         };
-        let view = segment.view(id, next, self.next_predicate_scope, budget)?;
+        segment.check_prefix(self, slot, budget)?;
+        let view = segment.view(id, slot, budget)?;
         let pointer = AbstractPointer::new(
             AbstractProvenance::Known(id),
             U64Interval::exact(0),
@@ -196,11 +355,55 @@ impl ResourceState {
 }
 
 impl Segment<'_> {
+    // A window can only grow at its right edge. A second borrow of the same
+    // depth, a gap, or a link modified before its child is reserved fails.
+    // Distinctness follows by Step separation, never by comparing addresses.
+    fn check_prefix(
+        &self,
+        state: &ResourceState,
+        slot: CursorReservation,
+        budget: &mut LogicBudget,
+    ) -> Option<()> {
+        let mut depths = BTreeSet::new();
+        for (&id, allocation) in state.allocations() {
+            budget.charge(1).ok()?;
+            let Some(active) = allocation.cursor.as_deref() else {
+                continue;
+            };
+            let AbstractAllocationId::InductiveLoan { parent, loan } = id else {
+                return None;
+            };
+            let reserved = state.loan(loan)?;
+            let AbstractLoanAuthority::Value(key) = *reserved.authorities().first()? else {
+                return None;
+            };
+            let AbstractValue::Permission(permit) = state.value(key)? else {
+                return None;
+            };
+            if self.head.allocation != AbstractAllocationId::External(parent)
+                || active.coordinate(0) != slot.coordinate(0)
+                || !active.matches(loan, reserved)
+                || active.depth >= slot.depth
+                || !depths.insert(active.depth)
+                || active.epoch >= slot.epoch
+                || reserved.provenance() != AbstractProvenance::Known(id)
+                || reserved.activity() != LoanActivity::Active
+                || reserved.authorities().len() != 1
+                || permit.authority() != PermissionAuthority::Loan(loan)
+                || permit.availability() != PermissionAvailability::Available
+                || permit.provenance() != reserved.provenance()
+                || allocation != &self.view(id, *active, budget)?
+            {
+                return None;
+            }
+        }
+        (depths.len() == slot.depth as usize).then_some(())
+    }
+
     fn view(
         &self,
         id: AbstractAllocationId,
-        next: AddressOrigin,
-        epoch: u64,
+        slot: CursorReservation,
         budget: &mut LogicBudget,
     ) -> Option<AbstractAllocation> {
         let memory = &self.record.memory;
@@ -212,8 +415,28 @@ impl Segment<'_> {
         view.mark_valid(bytes).ok()?;
         // Restrict observations to the same flat scalar/raw profile used for
         // checked child views. Only the typed recursive cell names a new cut.
-        if !contents::capture(&mut view, memory, access, id, epoch, budget).ok()? {
+        if !contents::capture(&mut view, memory, access, id, slot.epoch, budget).ok()? {
             return None;
+        }
+        view.cursor = Some(Box::new(slot));
+        let next = slot.coordinate(slot.depth.checked_add(1)?);
+        if let Some(back) = &self.back {
+            let prior = match slot.depth.checked_sub(1) {
+                Some(previous) => slot.coordinate(previous),
+                None => AddressOrigin::SegmentPrior {
+                    header: slot.header,
+                    instance: slot.instance,
+                    loan: slot.anchor,
+                },
+            };
+            view.record_address_content(
+                back.range,
+                back.cell,
+                StoredAddress::Symbolic(prior).pointer(),
+            );
+            if view.address_content(back.range, back.cell)?.address_origin != Some(prior) {
+                return None;
+            }
         }
         view.record_address_content(
             self.link,
@@ -246,33 +469,17 @@ impl ResourceState {
         let invalid = PredicateError::Borrowed;
         let mut budget = LogicBudget::default();
         let segment = self.sealed_segment(&mut budget).ok_or(invalid)?;
-        let origin = self
-            .allocation(id)
-            .and_then(|a| a.address_content(segment.link, segment.cell))
-            .and_then(|p| p.address_origin)
-            .ok_or(invalid)?;
-        let AddressOrigin::SegmentCut {
-            instance,
-            loan: reserved,
-            successor: true,
-            ..
-        } = origin
-        else {
-            return Err(invalid);
-        };
-        // The single loan is the only capture in this induction step. Rebuild
-        // the full entry snapshot before discarding the ephemeral allocation.
-        let epoch = self.next_predicate_scope.checked_sub(1).ok_or(invalid)?;
-        let original = segment
-            .view(id, origin, epoch, &mut budget)
-            .ok_or(invalid)?;
+        let actual = self.allocation(id).ok_or(invalid)?;
+        let slot = *actual.cursor.as_deref().ok_or(invalid)?;
+        let original = segment.view(id, slot, &mut budget).ok_or(invalid)?;
         if site != loan
             || active.activity() != LoanActivity::Ended
             || !active.authorities().is_empty()
             || segment.head.allocation != AbstractAllocationId::External(parent)
-            || instance != segment.record.id.0
-            || reserved != loan
-            || self.allocation(id) != Some(&original)
+            || slot.instance != segment.record.id.0
+            || slot.epoch >= self.next_predicate_scope
+            || !slot.matches(loan, active)
+            || !contents::restored(actual, &original, slot.kind == crate::VirLoanKind::Mutable)
         {
             return Err(invalid);
         }

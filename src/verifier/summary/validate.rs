@@ -52,6 +52,11 @@ pub(super) fn validate(
         return Err(E::Binding);
     }
     super::inductive::validate(summary, program, function)?;
+    if summary.extraction.is_some() != summary.extraction_shape.is_some()
+        || (summary.extraction.is_some() && !super::extraction::profile(summary))
+    {
+        return Err(E::Evidence);
+    }
     let function = program
         .runtime()
         .functions
@@ -499,7 +504,10 @@ impl Validator<'_> {
         }
         let mut fresh = BTreeSet::new();
         for resource in resources {
-            if matches!(resource.name, ResourceName::Input { .. })
+            let selected = !input
+                && self.summary.extraction.is_some()
+                && resource.name == (ResourceName::InductiveChild { parameter: 0 });
+            if (matches!(resource.name, ResourceName::Input { .. }) || selected)
                 != (resource.storage == ResourceStorage::Input)
             {
                 return Err(E::Resource);
@@ -517,6 +525,7 @@ impl Validator<'_> {
                         return Err(E::Resource);
                     }
                 }
+                ResourceName::InductiveChild { .. } if selected => (),
                 ResourceName::Fresh(index) if !input => {
                     fresh.insert(*index);
                 }

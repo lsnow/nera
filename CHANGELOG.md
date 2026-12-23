@@ -4,6 +4,14 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Added examples of lists held across calls, invalidated membership tokens,
+  and temporary edits that must restore every borrowed link.
+- Added verification of recursive removal from a sealed segment and reinsertion
+  into the same or another list. The verifier checks the original owner, the
+  new membership and cleanup of both lists in a closed program.
+- Updated resource summaries to v194. HIR V65, VIR V71, runtime dump v28
+  and relation kernel v173 are unchanged.
+
 - Added checked read-only traversal, single-node consumption and successor
   returns for linked segments. A separate consuming loop verifies destruction
   of an arbitrary finite segment from one owner and attached child permissions.

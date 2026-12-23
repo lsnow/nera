@@ -1,8 +1,58 @@
-//! Restricted owner tail recursion. No standalone raw-to-owner conversion:
-//! the detach result must move directly into the self-call's owner slot.
+//! Whole-owner transport. A concrete local detach binds the original slot
+//! token to a fresh local. Opaque inputs still require a consuming tail jump.
 use super::*;
 
+pub(super) fn private_transport(hir: &HirProgram) -> bool {
+    hir.predicates().is_empty()
+        && hir.contracts().iter().all(|c| c.is_implicit)
+        && hir
+            .functions()
+            .iter()
+            .all(|f| f.visibility == crate::HirVisibility::Private)
+}
+
 impl Lowerer<'_> {
+    pub(super) fn lower_local_detach(
+        &mut self,
+        parent: HirLocalId,
+        pointer: HirLocalId,
+        local: HirLocalId,
+        span: ByteSpan,
+    ) -> Result<(), FrontendFailure> {
+        let head = self.lookup_local(parent, span)?;
+        let raw = self.lookup_local(pointer, span)?;
+        if raw.ty != head.ty
+            || raw.permission.is_some()
+            || raw.loan.is_some()
+            || raw.metadata.is_some()
+            || self.storage_locals.contains(&local)
+        {
+            return Err(FrontendFailure::unsupported(
+                span,
+                "local detach requires a direct whole owner and an address-only coordinate",
+            ));
+        }
+        let result = self.fresh_value(VirType::Permission, span)?;
+        self.emit(
+            VirInstruction::PermissionDetach {
+                parent: head.permission.ok_or_else(|| invalid_hir(span))?,
+                pointer: raw.value,
+                result,
+            },
+            span,
+        )?;
+        let drop_flag = self.lower_generated_drop_flag(true, span)?;
+        self.assign_local(
+            local,
+            LoweredValue {
+                permission: Some(result.id),
+                drop_flag: Some(drop_flag),
+                ..raw
+            },
+            span,
+        )
+    }
+
     pub(super) fn lower_owner_tail(
         &mut self,
         suffix: &[HirStatement],

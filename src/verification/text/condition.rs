@@ -16,7 +16,7 @@ pub(super) fn condition(kind: K) -> String {
             "sealed predicate carrier is uniquely owned and movable"
         }
         K::PredicateAddressObservable { .. } => {
-            "sealed predicate carrier permits only root address observation"
+            "sealed predicate carrier permits this address observation"
         }
         K::PredicateActionValid { .. } => {
             "predicate resource effect is established at this program point"

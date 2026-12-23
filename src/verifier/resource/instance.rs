@@ -120,6 +120,10 @@ pub(super) fn join_allocations(
         }
         let fact = match (left.get(id), right.get(id)) {
             (Some(left), Some(right)) => left.join(*id, right)?,
+            // A cursor view has no owner but does carry a restoration debt.
+            (Some(fact), None) | (None, Some(fact)) if fact.cursor.is_some() => {
+                return Err(ResourceJoinError::PredicateStateMismatch);
+            }
             (Some(fact), None) | (None, Some(fact))
                 if fact.liveness != LivenessState::Dead
                     && fact.ownership != OwnershipState::Unowned =>

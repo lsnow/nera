@@ -16,6 +16,8 @@ pub(in crate::verifier) struct PreparedCall {
     head: HeadCarrier,
     hidden: Vec<InductiveInstanceId>,
     borrowed: Option<super::super::borrow::ClosedBorrow>,
+    // Caller-owned, never a second input or part of the callee footprint.
+    detached: Option<PredicateHolder>,
 }
 
 /// Accept the returned SSA coordinate instead of the original allocating
@@ -82,6 +84,17 @@ pub(in crate::verifier) fn prepare_call(
     head: PredicateBinding,
     budget: &mut LogicBudget,
 ) -> Result<PreparedCall, InductiveCheckError> {
+    prepare_with_frame::<false>(caller, memory, definition, parameters, head, budget)
+}
+
+pub(in crate::verifier) fn prepare_with_frame<const UNCHANGED: bool>(
+    caller: &ResourceState,
+    memory: &VirMemorySchema,
+    definition: &InductiveResourceDefinition,
+    parameters: &[VirValue],
+    head: PredicateBinding,
+    budget: &mut LogicBudget,
+) -> Result<PreparedCall, InductiveCheckError> {
     let invalid = || InductiveCheckError::Resource(PredicateError::InvalidBinding);
     if !caller.path_condition().is_reachable() || !caller.predicates.finite.is_empty() {
         return Err(invalid());
@@ -89,7 +102,18 @@ pub(in crate::verifier) fn prepare_call(
     let mut selected = None;
     let mut has_base = false;
     let arguments = snapshot(caller, definition, parameters, budget)?;
+    let mut detached = None;
     for (holder, instance) in &caller.predicates.inductive {
+        if UNCHANGED && caller.has_detached_head(*holder) {
+            if detached.replace(*holder).is_some()
+                || instance.definition != *definition
+                || instance.memory != *memory
+            {
+                return Err(invalid());
+            }
+            relink::check_detached_frame(caller, *holder, budget)?;
+            continue;
+        }
         closed::check(caller, instance, budget)?;
         has_base |= matches!(instance.construction, Construction::Base);
         let candidate = instance
@@ -113,6 +137,9 @@ pub(in crate::verifier) fn prepare_call(
     }))?;
     check_argument(caller, memory, definition, holder, parameters, head, budget)?;
     let package = &caller.predicates.inductive[&holder];
+    if detached.is_some() && package.construction.step().is_none() {
+        return Err(invalid());
+    }
     let mut hidden = Vec::new();
     let mut current = package;
     while let Some(step) = current.construction.step() {
@@ -134,6 +161,7 @@ pub(in crate::verifier) fn prepare_call(
             caller, memory, definition, package, parameters, head, budget,
         )?,
         hidden,
+        detached,
         borrowed: None,
     })
 }
@@ -418,6 +446,7 @@ impl PreparedCall {
         let invalid = || InductiveCheckError::Resource(PredicateError::InvalidBinding);
         if self.borrowed.is_some()
             || self.resume.is_some()
+            || self.detached.is_some()
             || !matches!(
                 self.head.allocation,
                 AbstractAllocationId::VirAllocationSite(_)
@@ -564,6 +593,9 @@ impl PreparedCall {
             carrier.binding = Some(result);
         }
         closed::check(&output, &output.predicates.inductive[&self.holder], budget)?;
+        if let Some(holder) = self.detached {
+            relink::check_detached_frame(&output, holder, budget)?;
+        }
         if empty {
             let package = &output.predicates.inductive[&self.holder];
             let shape = package
@@ -639,6 +671,7 @@ pub(in crate::verifier) fn prepare_borrow_call(
         holder,
         head: package.construction.carrier().unwrap().clone(),
         hidden,
+        detached: None,
         borrowed: Some(borrowed),
     })
 }

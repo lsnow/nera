@@ -153,7 +153,14 @@ and borrowing one successor on a segment of unknown length. The verifier also
 checks [read-only traversal](spec/cases/verify/intrusive-walk.nera) with early
 returns and [destruction of a finite segment](spec/cases/verify/intrusive-destroy.nera)
 from one owner. Destruction requires the caller to attach each child permission
-before the call. These examples do not implement a persistent list API.
+before the call.
+
+The [list membership examples](examples/README.md#list-membership-and-reinsertion)
+keep a list across calls and invalidate stale member tokens. A separate
+[recursive example](spec/cases/verify/intrusive-reinsert.nera) moves a node
+between two lists. Searching for its unchanged address then misses in the old
+list and returns the original owner in the new one. Verification requires the
+complete program, not just an imported list interface.
 
 The [cyclic graph examples](examples/README.md#cyclic-graphs) separate raw
 edges from ownership. The verifier checks any number of laps around a fixed

@@ -8,13 +8,21 @@ pub(crate) enum AddressOrigin {
         function: crate::VirFunctionId,
         parameter: VirValueId,
     },
-    // A bound address variable in one read-only induction step. Neither
-    // variant confers authority; the closed segment is checked separately.
+    // A bound address coordinate within one induction step. Depth counts
+    // actual recursive links from this cut, never a caller-supplied index.
+    // No coordinate confers authority; reservations are checked separately.
     SegmentCut {
         header: crate::VirBlockId,
         instance: u64,
         loan: crate::VirLoanId,
-        successor: bool,
+        depth: u32,
+    },
+    // The frozen predecessor of a segment cut. It need not be live and
+    // must never select a cursor view, even if it compares equal to a node.
+    SegmentPrior {
+        header: crate::VirBlockId,
+        instance: u64,
+        loan: crate::VirLoanId,
     },
     // A comparison-only observation of an old predecessor. Never return
     // Known provenance from a load of this retired address.

@@ -9,6 +9,9 @@ use crate::verifier::{
 use crate::{VirMemorySchema, VirValueId};
 use std::collections::BTreeMap;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LinkTarget {
     Null,

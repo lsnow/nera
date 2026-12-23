@@ -16,6 +16,8 @@ use crate::AbstractByteRange;
 #[derive(Clone, Copy)]
 pub(super) enum AccessPurpose {
     Runtime,
+    /// A checked, read-only address observation; the SSA slot stays sealed.
+    SealedAddress,
     /// Observe initialized scalar contents without activating a runtime loan.
     LogicalRead,
 }
@@ -281,8 +283,14 @@ impl TransferBuilder<'_> {
         selected: Option<AbstractByteRange>,
     ) {
         self.require(
-            ResourceObligationKind::PermissionAvailable {
-                permission: permission_id,
+            if matches!(context.purpose, AccessPurpose::SealedAddress) {
+                ResourceObligationKind::PredicateAddressObservable {
+                    permission: permission_id,
+                }
+            } else {
+                ResourceObligationKind::PermissionAvailable {
+                    permission: permission_id,
+                }
             },
             permission_availability_status(permission.availability()),
         );

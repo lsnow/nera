@@ -1,0 +1,49 @@
+module members;
+use list::create;
+use list::single;
+use list::push_empty;
+use list::push_one;
+use list::watch_tail;
+use list::peek_tail;
+use list::push_two;
+use list::front;
+use list::middle;
+use list::back;
+use list::remove_front;
+use list::remove_middle;
+use list::remove_back;
+use list::release;
+use list::destroy;
+
+fn main()->u64 {
+    let h=create();
+    let a=single(10); let b=single(12); let c=single(20);
+    let pa=&raw mut *a; let pb=&raw mut *b;
+    let first=push_empty(h,a);
+    let pair=push_one(first,b);
+    let cursor=watch_tail(pair);
+    let token=cursor.member;
+    let identity=&raw mut *token;
+    let old=peek_tail(cursor.list,token);
+    let expired=old.member;
+    assert &raw mut *expired==identity;
+    let abc=push_two(old.list,c);
+
+    // B still has its original address, but appending C revoked the token.
+    let pick=middle(abc);
+    let removed=remove_middle(pick.list,pick.member);
+    let second=removed.node; assert &raw mut *second==pb;
+    free(expired);
+    let acb=push_two(removed.list,second);
+
+    let start=front(acb);
+    let rest=remove_front(start.list,start.member);
+    let left=rest.node; assert &raw mut *left==pa;
+    let cba=push_two(rest.list,left);
+
+    let end=back(cba);
+    let parts=remove_back(end.list,end.member);
+    let last=parts.node; assert &raw mut *last==pa;
+    let value=release(last);
+    return value+destroy(parts.list);
+}

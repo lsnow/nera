@@ -860,11 +860,38 @@ impl<'environment> TransferBuilder<'environment> {
             )?;
         }
 
+        // A sealed direct edge may fund only its own address observation.
+        // The actual field value is still read by Load after *all* the usual
+        // domain, layout, initialization, range and loan checks succeed.
+        let (purpose, permission) = if required_access == AccessPermission::Read
+            && matches!(effect, MemoryEffect::None)
+            && matches!(initialization, InitializationRequirement::Initialized)
+            && permission.availability() == PermissionAvailability::Consumed
+            && matches!(
+                self.memory.kind(access.ty),
+                Some(crate::VirMemoryTypeKind::Pointer {
+                    kind: crate::VirPointerKind::Raw,
+                    ..
+                })
+            )
+            && let Some(module) = self.contract_context.and_then(|c| c.load_module)
+            && let Some(reserved) = self.state.attached_link_read(
+                self.memory,
+                module,
+                permission_id,
+                pointer,
+                access,
+                &mut Default::default(),
+            ) {
+            (AccessPurpose::SealedAddress, reserved)
+        } else {
+            (AccessPurpose::Runtime, permission)
+        };
         self.permission_access_obligations(
             permission_id,
             permission,
             PermissionAccessContext {
-                purpose: AccessPurpose::Runtime,
+                purpose,
                 allocation: allocation_id,
                 envelope,
                 pointer,

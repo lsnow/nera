@@ -49,7 +49,6 @@ impl Elaborator {
             }
             if destination.is_none()
                 || !owning
-                || !candidates.closed_for_call()
                 || !call
                     .arguments
                     .iter()
@@ -71,6 +70,9 @@ impl Elaborator {
             let [source] = owners.as_slice() else {
                 return;
             };
+            if !candidates.can_forward(*source) {
+                return;
+            }
             Some(*source)
         } else {
             // Field writes and ordinary expressions retain requests, but a
@@ -81,7 +83,22 @@ impl Elaborator {
             owning.then(|| direct_local(value)).flatten()
         };
         if let (Some(source), Some(destination)) = (source, destination) {
-            candidates.move_closed(source, destination);
+            candidates.move_owner(source, destination);
+            if let HirExpressionKind::Call(call) = &value.kind
+                && let [first, selector] = call.arguments.as_slice()
+                && direct_local(first) == Some(source)
+                && !self
+                    .specs
+                    .predicate_interfaces
+                    .iter()
+                    .any(|i| i.function == call.callee)
+                && matches!(
+                    self.types[selector.ty.index()].kind,
+                    HirTypeKind::RawPointer { .. }
+                )
+            {
+                candidates.mark_result(destination);
+            }
         }
         if let Some(scope) = self.scopes.last_mut() {
             scope.inductive_bindings = candidates;

@@ -969,7 +969,7 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v188 and the relation
+execution alone is not a resource proof. Summary schema/profile is v194 and the relation
 kernel is v173. HIR is V65, VIR is V71, and the runtime dump is `runtime-vir-v28`.
 
 A resource transition publishes its new state only after all required checks
@@ -1021,8 +1021,8 @@ is only the address loaded before release; it conveys no permission.
 [Whole-segment consumption](../spec/cases/verify/intrusive-destroy.nera)
 requires each nonempty child to have its own complete permission attached to
 its exact parent. `attach_owner(parent,child);` moves that token into the
-parent's single slot. It does not update the raw link. The restricted source
-form for recovering the token is a block ending like this:
+parent's single slot. It does not update the raw link. In the consuming loop,
+the block that recovers the token must end like this:
 
 ```nera
 let rest=detach_owner(root,saved);
@@ -1038,6 +1038,36 @@ an exhausted segment. A directly supplied empty segment consumes a separately
 moved endpoint owner; reaching an empty suffix does not free a raw endpoint.
 The caller checks each attached permission and retires the corresponding
 allocations. This protocol is not available for independent summary imports.
+
+A [local recovery](../spec/cases/verify/intrusive-recover.nera) can instead
+retain the parent. Reading its recursive link and recovering the direct child's
+actual permission are separate checks. The recovered child remains reserved
+by the sealed segment until the corresponding `unfold`. A [borrowed window](../spec/cases/verify/intrusive-window.nera)
+does not transfer ownership. Each view must restore its own original contents,
+even if a write changed the link used to reach the next node.
+
+[Recursive extraction](../spec/cases/verify/intrusive-reinsert.nera) takes one
+root owner and a target address. It checks a nonempty, null-terminated segment
+with both link directions, all child permissions attached, an empty final slot
+and no outstanding loans. The endpoints are never removed. Each recursive call
+moves only the direct child's permission and preserves the target. The caller
+must distinguish two results by comparing the returned address with the saved
+root address:
+
+- A miss returns the original root with the segment intact.
+- A hit returns the original member with both links cleared. Its permission
+  slot carries the shortened list's root, not a raw link. The caller must
+  recover that root with `detach_owner` before using the two owners separately.
+
+Neither branch may perform predicate actions before its first required move
+or recovery. Other sealed segments retained by the caller must survive this
+transition with their permissions and instance identities intact. The removed
+member must be freed or reinserted. Reinsertion checks the four link updates,
+the same allocation and permission, and a fresh construction through both
+neighbors to the original suffix. A saved address or previous membership is
+not sufficient. Recursive search is checked by descent on the segment, but
+insertion still requires a concrete local window. These rules apply only in a
+closed program and do not authorize independent imports.
 
 The [three-module example](../spec/cases/modules/relink/app.nera) passes typed
 raw-address equalities through owner and aggregate calls. In each return world,

@@ -111,6 +111,18 @@ pub fn db(files: &[(&str, &str)]) -> SourceDatabase {
     )
     .unwrap()
 }
+pub const LIST: &str = include_str!("../../spec/cases/modules/intrusive/list.nera");
+pub const MEMBERS: &str = include_str!("../../spec/cases/modules/intrusive/members.nera");
+
+pub fn members(list: &str, client: &str) -> CompilerSession {
+    CompilerSession::modules(
+        db(&[("list", list), ("members", client)]),
+        Default::default(),
+        "members::main",
+    )
+    .unwrap()
+}
+
 pub fn client(which: u64) -> String {
     APP.replace("remove(2)", &format!("remove({which})"))
 }

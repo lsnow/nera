@@ -28,6 +28,7 @@ impl PreparedCall {
         budget: &mut LogicBudget,
     ) -> Result<(), InductiveCheckError> {
         if self.borrowed.is_some()
+            || self.detached.is_some()
             || self.resume.is_some()
             || !matches!(
                 self.head.allocation,

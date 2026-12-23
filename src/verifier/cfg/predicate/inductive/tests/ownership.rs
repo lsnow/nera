@@ -87,6 +87,77 @@ fn detached_head_changes_lists_only_via_an_atomic_fresh_fold() {
 }
 
 #[test]
+fn extraction_receipt_survives_a_failed_or_repeated_reinsertion() {
+    let src = include_str!("../../../../../../spec/cases/verify/intrusive-reinsert.nera");
+    let output = crate::analyze(&crate::SourceFile::from_text("move.nera", src));
+    let resolved = output.vir().unwrap().resolve().unwrap();
+    let report = crate::verify_program(&resolved, Default::default()).unwrap();
+    let unit = resolved.as_unit();
+    let pred = &unit.specs.predicates()[0];
+    let main = &resolved.runtime().functions[0];
+    // The only three consecutive grouped folds outside the construction.
+    let actions = unit
+        .specs
+        .predicate_actions()
+        .windows(3)
+        .find(|a| {
+            a[0].location.function() == main.id
+                && a[0].location.block() != Some(main.entry)
+                && a.iter().all(|p| p.location == a[0].location)
+        })
+        .unwrap()
+        .iter()
+        .collect::<Vec<_>>();
+    let VirLocation::Instruction { block, ordinal, .. } = actions[0].location else {
+        panic!()
+    };
+    let ops = &main
+        .blocks
+        .iter()
+        .find(|b| b.id == block)
+        .unwrap()
+        .instructions;
+    let states = report.functions()[&main.id].cfg().blocks()[&block]
+        .instruction_states()
+        .unwrap();
+    let i = ordinal as usize;
+    // Instruction snapshots include the following specification actions;
+    // reconstruct the pre-fold state by transferring just the last write.
+    let transfer = crate::verifier::transfer::transfer_instruction_sequence_with_memory(
+        &states[i - 1],
+        &ops[i..=i],
+        &unit.memory,
+    )
+    .unwrap();
+    assert!(transfer.all_obligations_proven());
+    let input = transfer.state();
+    let receipt = typed_request(unit, actions[1], pred, 0).unwrap();
+    let holder = PredicateHolder(receipt.holder);
+    let token = receipt.head().unwrap().permission;
+    assert!(input.has_detached_head(holder));
+    let run = |s: &ResourceState, b: &mut LogicBudget| relink(unit, &actions, pred, 0, s, b);
+    let mut full = LogicBudget::default();
+    let checked = run(input, &mut full).unwrap();
+    assert_eq!(&checked, &states[i]);
+    assert!(checked.inductive_predicate_instance(holder).is_none());
+    assert!(checked.unaccounted_result().is_none());
+    assert!(run(&checked, &mut Default::default()).is_err());
+    let mut short = LogicBudget::default();
+    short.charge(full.remaining() + 1).unwrap();
+    let mut copy = input.clone();
+    assert!(matches!(
+        copy.try_replace(|s| run(s, &mut short)),
+        Err(ActionFailure::Rejected(PredicateError::Budget))
+    ));
+    assert_eq!(&copy, input);
+    let Some(AbstractValue::Permission(p)) = copy.value_mut(token) else {
+        panic!()
+    };
+    p.mark_consumed();
+    assert!(run(&copy, &mut Default::default()).is_err());
+}
+
+#[test]
 fn singleton_replacement_requires_the_same_owner_and_base_and_retires_the_opening() {
     // Replay just the edit phase with the real graph constructors in one block.
     let graph = include_str!("../../../../../../spec/cases/modules/graph/graph.nera");

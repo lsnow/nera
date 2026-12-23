@@ -1,0 +1,99 @@
+// One sealed input, no node handles. Position zero selects the member
+// immediately after the head sentinel. A short suffix is a miss.
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+predicate Segment(root:ptr<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>) {
+    if (root == end) { before == last; }
+    else {
+        exists step:ptr<Node>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Segment(step,end,root,last);
+    }
+}
+fn main()->u64 {
+    let end=null<Node>(); let position=2;
+    let mut head=alloc<Node>(1); let pre=alloc<Node>(1); let left=alloc<Node>(1);
+    let item=alloc<Node>(1); let right=alloc<Node>(1); let post=alloc<Node>(1); let tail=alloc<Node>(1);
+    let h=&raw mut *head; let p=&raw mut *pre; let a=&raw mut *left;
+    let x=&raw mut *item; let b=&raw mut *right; let q=&raw mut *post; let z=&raw mut *tail;
+    head.value=0; head.prev=end; head.next=p;
+    pre.value=10; pre.prev=h; pre.next=a;
+    left.value=11; left.prev=p; left.next=x;
+    item.value=42; item.prev=a; item.next=b;
+    right.value=12; right.prev=x; right.next=q;
+    post.value=13; post.prev=b; post.next=z;
+    tail.value=0; tail.prev=q; tail.next=end;
+    fold Segment(end,end,tail,z);
+    fold Segment(tail,end,post,z);
+    fold Segment(post,end,right,z);
+    fold Segment(right,end,item,z);
+    fold Segment(item,end,left,z);
+    fold Segment(left,end,pre,z);
+    fold Segment(pre,end,head,z);
+    fold Segment(head,end,end,z);
+    attach_owner(post,tail); attach_owner(right,post); attach_owner(item,right);
+    attach_owner(left,item); attach_owner(pre,left); attach_owner(head,pre);
+    head=edit(head,end,end,z,position);
+    return destroy(head,end,end,z);
+}
+fn edit(root:Own<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>,position:u64)->Own<Node>
+    requires Segment(root,end,before,last); ensures Segment(result,end,before,last);
+{
+    let mut cursor=&raw mut *root;
+    let mut prior=before;
+    let mut seen=0;
+    while cursor!=end {
+        invariant seen<=position;
+        let a=&mut *cursor;
+        assert a.prev==prior;
+        let middle=a.next;
+        if middle==end { return root; }
+        if seen>=position {
+            let empty=null<Node>();
+            let x=&mut *middle;
+            assert x.prev==cursor;
+            let right=x.next;
+            if right==end { return root; }
+            let b=&mut *right;
+            assert b.prev==middle; assert right!=end;
+
+            // Keep the three loans live across the entire splice.
+            a.next=right; b.prev=cursor;
+            x.prev=empty; x.next=empty;
+            assert a.next==right; assert b.prev==cursor;
+            assert x.prev==empty; assert x.next==empty;
+
+            // Reinsert the same node. No owner escapes the window.
+            x.prev=cursor; x.next=right;
+            a.next=middle; b.prev=middle;
+            assert a.next==middle; assert b.prev==middle;
+            assert x.prev==cursor; assert x.next==right;
+            return root;
+        }
+        prior=cursor;
+        cursor=middle;
+        seen=seen+1;
+    }
+    return root;
+}
+fn destroy(root:Own<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>)->u64
+    requires Segment(root,end,before,last);
+{
+    let address=&raw mut *root;
+    if address!=end {
+        unfold Segment(root,end,before,last);
+        let saved=root.next;
+        if saved!=end {
+            let rest=detach_owner(root,saved);
+            free(root);
+            return destroy(rest,end,address,last);
+        } else {
+            free(root);
+            return 42;
+        }
+    } else {
+        unfold Segment(root,end,before,last);
+        free(root);
+        return 42;
+    }
+}

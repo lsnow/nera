@@ -1,0 +1,150 @@
+// H <-> A <-> X <-> B <-> Z and U <-> V are simultaneously live.
+// Move X to U <-> X <-> V, then look it up again in BOTH lists.
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, home:ptr<Node>, }
+
+predicate Segment(root:ptr<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>) {
+    if (root == end) { before == last; }
+    else {
+        exists next:ptr<Node>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Segment(next,end,root,last);
+    }
+}
+
+fn main()->u64 {
+    let end=null<Node>();
+    let head=alloc<Node>(1); let left=alloc<Node>(1); let item=alloc<Node>(1);
+    let right=alloc<Node>(1); let tail=alloc<Node>(1);
+    let h=&raw mut *head; let a=&raw mut *left; let x=&raw mut *item;
+    let b=&raw mut *right; let z=&raw mut *tail;
+    head.home=h; left.home=a; item.home=x; right.home=b; tail.home=z;
+    head.value=0; head.prev=end; head.next=a;
+    left.value=11; left.prev=h; left.next=x;
+    item.value=42; item.prev=a; item.next=b;
+    right.value=12; right.prev=x; right.next=z;
+    tail.value=0; tail.prev=b; tail.next=end;
+    let stop=null<Node>();
+    let other=alloc<Node>(1); let rear=alloc<Node>(1);
+    let u=&raw mut *other; let v=&raw mut *rear;
+    other.home=u; rear.home=v;
+    other.value=0; other.prev=stop; other.next=v;
+    rear.value=0; rear.prev=u; rear.next=stop;
+    fold Segment(stop,stop,rear,v);
+    fold Segment(rear,stop,other,v);
+    fold Segment(other,stop,stop,v);
+    attach_owner(other,rear);
+    fold Segment(end,end,tail,z);
+    fold Segment(tail,end,right,z);
+    fold Segment(right,end,item,z);
+    fold Segment(item,end,left,z);
+    fold Segment(left,end,head,z);
+    fold Segment(head,end,end,z);
+    attach_owner(right,tail); attach_owner(item,right);
+    attach_owner(left,item); attach_owner(head,left);
+    let answer=take(head,x);
+    let addr=&raw mut *answer;
+    if addr==h {
+        let done=destroy(answer,end,end,z);
+        let more=destroy(other,stop,stop,v);
+        return 0;
+    }
+    let list=detach_owner(answer,h);
+    assert &raw mut *list==h;
+    assert addr==x;
+    assert answer.prev==end; assert answer.next==end;
+    assert answer.value==42;
+    let moved=answer;
+    assert &raw mut *moved==addr; assert moved.home==addr;
+    moved.value=43;
+
+    // Transfer the original owner to the other live segment.
+    let front=other.next;
+    let first=detach_owner(other,front);
+    unfold Segment(other,stop,stop,v);
+    unfold Segment(first,stop,other,v);
+    assert front==v; assert first.prev==u;
+    other.next=addr; first.prev=addr;
+    moved.prev=u; moved.next=front;
+    fold Segment(first,stop,moved,v);
+    fold Segment(moved,stop,other,v);
+    fold Segment(other,stop,stop,v);
+    attach_owner(moved,first); attach_owner(other,moved);
+
+    // Searching the original chain by the very same address must now miss.
+    let absent=take(list,x);
+    let old=&raw mut *absent;
+    if old!=h {
+        let wrong=detach_owner(absent,h);
+        assert old==h;
+        free(absent);
+        let fail=destroy(wrong,end,end,z);
+        let more=destroy(other,stop,stop,v);
+        return 0;
+    }
+    let done=destroy(absent,end,end,z);
+    assert done==42;
+
+    // Only the new chain can return this member.
+    let again=take(other,x);
+    let actual=&raw mut *again;
+    if actual==u { let failed=destroy(again,stop,stop,v); return 0; }
+    let short=detach_owner(again,u);
+    assert actual==x; assert again.home==actual;
+    assert again.prev==stop; assert again.next==stop;
+    let value=again.value;
+    assert value==43;
+    free(again);
+    let sum=destroy(short,stop,stop,v);
+    assert sum==42;
+    return value;
+}
+
+// One whole-owner ABI result. Miss: original root. Hit: the selected owner
+// with the original root in its permission slot (NOT in a raw field).
+fn take(root:Own<Node>,target:ptr<Node>)->Own<Node> {
+    let end=null<Node>();
+    let a=&raw mut *root;
+    let middle=root.next;
+    if middle==end { return root; }
+    let item=detach_owner(root,middle);
+    let right=item.next;
+    if right==end { attach_owner(root,item); return root; }
+    if middle==target {
+        let next=detach_owner(item,right);
+        root.next=right; next.prev=a;
+        item.prev=end; item.next=end;
+        attach_owner(root,next);
+        attach_owner(item,root);
+        return item;
+    }
+    // Keep the current head and recurse only on the actual child owner.
+    let answer=take(item,target);
+    let addr=&raw mut *answer;
+    if addr==middle { attach_owner(root,answer); return root; }
+    let rest=detach_owner(answer,middle);
+    attach_owner(root,rest);
+    attach_owner(answer,root);
+    return answer;
+}
+fn destroy(root:Own<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>)->u64
+    requires Segment(root,end,before,last);
+{
+    let address=&raw mut *root;
+    if address!=end {
+        unfold Segment(root,end,before,last);
+        let saved=root.next;
+        if saved!=end {
+            let rest=detach_owner(root,saved);
+            free(root);
+            return destroy(rest,end,address,last);
+        } else {
+            free(root);
+            return 42;
+        }
+    } else {
+        unfold Segment(root,end,before,last);
+        free(root);
+        return 42;
+    }
+}

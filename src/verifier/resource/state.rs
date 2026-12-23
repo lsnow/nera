@@ -746,6 +746,7 @@ impl ResourceState {
         let result = Self {
             next_predicate_scope: self.next_predicate_scope.max(other.next_predicate_scope),
             predicates: PredicateLedger {
+                extraction: self.predicates.extraction.clone(),
                 finite: predicates.instances,
                 inductive: self.predicates.inductive.clone(),
                 sealed_inductive: self.predicates.sealed_inductive.clone(),
@@ -821,6 +822,7 @@ impl ResourceState {
         let result = Self {
             next_predicate_scope: self.next_predicate_scope.max(next.next_predicate_scope),
             predicates: PredicateLedger {
+                extraction: self.predicates.extraction.clone(),
                 finite: predicates.instances,
                 inductive: self.predicates.inductive.clone(),
                 sealed_inductive: self.predicates.sealed_inductive.clone(),

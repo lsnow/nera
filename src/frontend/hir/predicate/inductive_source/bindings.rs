@@ -28,6 +28,16 @@ struct Entry {
 pub(in crate::frontend::hir) struct Bindings {
     entries: BTreeMap<u32, Entry>,
     tails: BTreeMap<u32, Tail>,
+    // These are source coordinates, never a prediction of which member won.
+    result: Option<HirLocalId>,
+    frontier: Option<Frontier>,
+}
+#[derive(Clone, Copy)]
+struct Frontier {
+    parent: HirLocalId,
+    tail: u32,
+    root: usize,
+    before: usize,
 }
 #[derive(Clone, PartialEq, Eq)]
 struct Tail {
@@ -71,7 +81,7 @@ impl Bindings {
         shape: &crate::predicate_logic::auxiliary::induction::SegmentShape<HirTypeId>,
     ) -> Result<(u32, u32, u32), &'static str> {
         let bad = "auxiliary split requires a closed concrete nonempty prefix and an exact sealed suffix candidate";
-        if !self.closed_for_call() || !self.tails.is_empty() {
+        if !self.frameable() {
             return Err(bad);
         }
         let holder = self.action_holder(predicate, whole, whole[shape.root])?;
@@ -153,7 +163,7 @@ impl Bindings {
         shape: &crate::predicate_logic::auxiliary::induction::SegmentShape<HirTypeId>,
     ) -> Result<(u32, u32, u32), &'static str> {
         let bad = "auxiliary concatenation requires a concrete closed left prefix and an independent closed right package";
-        if !self.closed_for_call() || !self.tails.is_empty() {
+        if !self.frameable() {
             return Err(bad);
         }
         let select = |parameters: &[HirLocalId]| {
@@ -386,20 +396,205 @@ impl Bindings {
             .unwrap_or(root.get())
     }
 
-    pub(super) fn move_closed(&mut self, source: HirLocalId, destination: HirLocalId) {
-        if source == destination || !self.closed_for_call() {
+    // Calls must already pass can_forward. A direct local move may also
+    // rename an independent receipt, without turning it into a closed step.
+    pub(super) fn move_owner(&mut self, source: HirLocalId, destination: HirLocalId) {
+        if source == destination {
             return;
         }
         let holder = self.holder(source);
         let Some(entry) = self.entries.get(&holder) else {
             return;
         };
-        if entry.root != source
-            || entry.phase != Phase::Closed
+        let movable = match entry.phase {
+            Phase::Closed => self.can_forward(source),
+            Phase::Detached => self.frameable(),
+            _ => false,
+        };
+        if !movable
+            || entry.root != source
             || self.entries.values().any(|entry| entry.root == destination)
             || (destination.get() != holder && self.entries.contains_key(&destination.get()))
         {
             return;
+        }
+        self.rename_carrier(source, destination);
+    }
+
+    pub(super) fn mark_result(&mut self, local: HirLocalId) {
+        self.result = self
+            .entries
+            .get(&self.holder(local))
+            .filter(|e| {
+                e.root == local
+                    && e.phase == Phase::Closed
+                    && matches!(e.carrier, Some(Carrier::Step { .. }))
+            })
+            .map(|e| e.root);
+    }
+
+    pub(in crate::frontend::hir) fn conditional_result(&self) -> bool {
+        self.result.is_some()
+    }
+
+    // An owner-returning call followed by a slot elimination can propose a
+    // shortened root and a distinct receipt. Forget ALL old child coordinates:
+    // new requests follow only the locals bound by subsequent detach operations.
+    // Actual discrimination, identities and the holder frame are checked in VIR.
+    fn unpack(
+        &mut self,
+        answer: HirLocalId,
+        fresh: HirLocalId,
+        predicates: &[HirPredicate],
+    ) -> Option<()> {
+        let holder = self.holder(answer);
+        let input = self.entries.get(&holder)?;
+        if input.phase != Phase::Closed
+            || input.root != answer
+            || !self.tails.is_empty()
+            || !matches!(input.carrier, Some(Carrier::Step { .. }))
+        {
+            return None;
+        }
+        let crate::PredicateBody::Inductive(body) = predicates
+            .get(input.predicate.index())?
+            .representation
+            .as_ref()?
+        else {
+            return None;
+        };
+        let shape = crate::predicate_logic::auxiliary::induction::segment_shape(body)?;
+        let (before, _) = shape.predecessor?;
+        let removed = crate::vir::inductive_interface::result_receipt_holder(holder);
+        let mut receipt = input.clone();
+        receipt.phase = Phase::Detached;
+        receipt.carrier = None;
+        let mut root = input.clone();
+        // Preserve the requests of unrelated packages. Retire only the
+        // original child path, never reuse it to choose the new successor.
+        let mut retired = BTreeSet::new();
+        let mut current = holder;
+        while let Some(e) = self.entries.get(&current) {
+            if !retired.insert(current) || (current != holder && e.phase != Phase::Hidden) {
+                return None;
+            }
+            let Some(Carrier::Step { tail, .. }) = e.carrier else {
+                break;
+            };
+            current = tail;
+        }
+        if self.entries.contains_key(&removed) && !retired.contains(&removed) {
+            return None;
+        }
+        let tail = self.opaque_tail(removed).ok()?;
+        self.entries.retain(|id, _| !retired.contains(id));
+        self.entries.insert(removed, receipt);
+        root.root = fresh;
+        root.parameters[shape.root] = fresh;
+        root.carrier = Some(Carrier::Step { head: fresh, tail });
+        self.entries.insert(holder, root);
+        self.frontier = Some(Frontier {
+            parent: fresh,
+            tail,
+            root: shape.root,
+            before,
+        });
+        Some(())
+    }
+
+    fn extend(&mut self, position: Frontier, fresh: HirLocalId) -> Option<()> {
+        let Frontier {
+            parent,
+            tail,
+            root,
+            before,
+        } = position;
+        let mut child = self.entries.get(&self.holder(parent))?.clone();
+        if !matches!(child.carrier,Some(Carrier::Step{head,tail:t}) if head==parent && t==tail)
+            || self.entries.contains_key(&tail)
+        {
+            return None;
+        }
+        let next = self.opaque_tail(tail).ok()?;
+        child.phase = Phase::Hidden;
+        child.root = fresh;
+        child.parameters[root] = fresh;
+        child.parameters[before] = parent;
+        child.carrier = Some(Carrier::Step {
+            head: fresh,
+            tail: next,
+        });
+        self.entries.insert(tail, child);
+        self.frontier = Some(Frontier {
+            parent: fresh,
+            tail: next,
+            ..position
+        });
+        Some(())
+    }
+
+    // A detach proposes the existing hidden child, never a lookup by raw
+    // address. Preserve its holder and every incident frozen coordinate. The
+    // consumer independently checks the real attachment, pointer and token.
+    pub(in crate::frontend::hir) fn propose_recovered_child(
+        &mut self,
+        parent: HirLocalId,
+        fresh: HirLocalId,
+        predicates: &[HirPredicate],
+    ) {
+        if !self.frameable()
+            || self.entries.contains_key(&fresh.get())
+            || self.entries.values().any(|e| e.root == fresh)
+        {
+            return;
+        }
+        if self.result.take() == Some(parent) && self.unpack(parent, fresh, predicates).is_some() {
+            return;
+        }
+        if let Some(position) = self.frontier
+            && position.parent == parent
+        {
+            let _ = self.extend(position, fresh);
+            return;
+        }
+        let mut children = self.entries.values().filter_map(|e| match e.carrier {
+            Some(Carrier::Step { head, tail })
+                if e.root == parent
+                    && head == parent
+                    && matches!(e.phase, Phase::Closed | Phase::Hidden) =>
+            {
+                Some(tail)
+            }
+            _ => None,
+        });
+        let Some(tail) = children.next() else {
+            return;
+        };
+        if children.next().is_some() {
+            return;
+        }
+        let Some(child) = self.entries.get(&tail) else {
+            return;
+        };
+        if child.phase != Phase::Hidden
+            || !matches!(child.carrier,Some(Carrier::Step{head,..}) if head==child.root)
+            || self
+                .entries
+                .values()
+                .filter(|e| e.root == child.root)
+                .count()
+                != 1
+        {
+            return;
+        }
+        self.rename_carrier(child.root, fresh);
+    }
+
+    fn rename_carrier(&mut self, source: HirLocalId, destination: HirLocalId) {
+        if let Some(f) = &mut self.frontier
+            && f.parent == source
+        {
+            f.parent = destination;
         }
         for entry in self.entries.values_mut() {
             if entry.root == source {
@@ -416,6 +611,22 @@ impl Bindings {
                 *head = destination;
             }
         }
+    }
+
+    // A detached head holds its own cleanup receipt, not the old tail.
+    // It may frame a distinct closed package, never participate as one.
+    // Branch merges and borrowed calls keep the stricter closed-only gate.
+    fn frameable(&self) -> bool {
+        self.tails.is_empty() && self.entries.values().all(|e| e.phase != Phase::Open)
+    }
+
+    pub(super) fn can_forward(&self, source: HirLocalId) -> bool {
+        self.closed_for_call()
+            || (self.frameable()
+                && self
+                    .entries
+                    .get(&self.holder(source))
+                    .is_some_and(|e| e.root == source && e.phase == Phase::Closed))
     }
 
     pub(super) fn closed_for_call(&self) -> bool {
@@ -500,9 +711,8 @@ impl Bindings {
             return None;
         };
         *tail = child;
-        if detached {
-            self.entries.remove(&next);
-        }
+        // Keep a detached candidate's old holder even when its owner has
+        // moved to a new SSA local. Only a successful grouped fold replaces it.
         if left == next {
             let removed = self.entries.get_mut(&previous)?;
             removed.phase = Phase::Detached;
@@ -548,7 +758,18 @@ impl Bindings {
         operation: Op,
     ) -> Result<Carrier<HirLocalId>, &'static str> {
         let holder = self.action_holder(predicate, parameters, head)?;
-        if let Some(entry) = self.entries.get(&holder) {
+        let inserting = operation == Op::Fold
+            && self.entries.get(&holder).is_some_and(|e| {
+                e.phase == Phase::Detached
+                    && e.root == head
+                    && e.predicate == predicate
+                    && self.entries.values().any(|p| {
+                        p.phase == Phase::Open
+                            && p.predicate == predicate
+                            && matches!(p.carrier, Some(Carrier::Step{tail,..}) if tail==holder)
+                    })
+            });
+        if !inserting && let Some(entry) = self.entries.get(&holder) {
             let carrier = match entry.carrier {
                 Some(carrier) => carrier,
                 None if operation != Op::Finish => Carrier::Opaque {
@@ -694,6 +915,9 @@ impl Bindings {
     }
 
     fn phase(&self, holder: u32) -> Option<Phase> {
+        if self.frontier.is_some_and(|p| p.tail == holder) {
+            return Some(Phase::Hidden);
+        }
         self.entries
             .get(&holder)
             .map(|e| e.phase)
@@ -788,6 +1012,20 @@ impl Bindings {
                 );
             }
             Kind::Unfold { carrier, .. } => {
+                if let Carrier::Step { tail, .. } = carrier
+                    && self.frontier.is_some_and(|p| p.tail == tail)
+                {
+                    self.frontier = None;
+                    self.tails.insert(
+                        tail,
+                        Tail {
+                            parent: request.holder,
+                            predicate,
+                            parameters: child,
+                            phase: Phase::Hidden,
+                        },
+                    );
+                }
                 let entry = self.entries.get_mut(&request.holder).unwrap();
                 entry.phase = Phase::Open;
                 entry.opening_action = Some(action_id);

@@ -9,6 +9,7 @@ pub(crate) struct SummaryRegistry {
     // function's evidence/resources on each iteration.
     entries: BTreeMap<String, std::sync::Arc<FunctionSummary>>,
     assumptions: BTreeSet<String>,
+    pub(crate) proposing: Option<SummaryBinding>,
     pub(crate) links: links::Plan,
 }
 impl SummaryRegistry {
@@ -17,6 +18,7 @@ impl SummaryRegistry {
             binding,
             entries: BTreeMap::new(),
             assumptions: BTreeSet::new(),
+            proposing: None,
             links: Default::default(),
         }
     }
@@ -86,6 +88,7 @@ impl SummaryRegistry {
                             && r.final_candidates.iter().all(|c| {
                                 candidates.values().any(|s| {
                                     s.binding.function == c.function
+                                        && s.extraction == c.extraction
                                         && s.normal_returns == c.normal_returns
                                 })
                             })
@@ -194,6 +197,9 @@ impl SummaryRegistry {
             .map_or(&[][..], Vec::as_slice)
             == summary.link_requirements
             && summary.link_requirements == summary.link_shape
+            && self.proposing.is_none()
+            && (summary.extraction.is_none()
+                || (super::extraction::profile(summary) && summary.recursion.is_some()))
             && (summary.inductive.is_none()
                 || (super::inductive::callable_profile(summary)
                     && self.inductive_dependency_ready(summary)))

@@ -152,6 +152,99 @@ pub(super) fn old_edge(
     Ok(())
 }
 
+/// A removed owner can remain in the caller while an independent package
+/// is forwarded. This is not an open list segment: no old edge may be used.
+pub(super) fn check_detached_frame(
+    state: &ResourceState,
+    holder: PredicateHolder,
+    budget: &mut LogicBudget,
+) -> Result<(), Error> {
+    let record = state
+        .inductive_predicate_instance(holder)
+        .ok_or_else(invalid)?;
+    let opening = record.opening.as_ref().ok_or_else(invalid)?;
+    let head = cleanup::check_opening(record, opening.id).map_err(Error::Resource)?;
+    if opening.tail != TailReceipt::Reassigned
+        || opening.source_action.is_some()
+        || record.stale
+        || record.opaque_origin.is_some()
+        || !record.witnesses.is_empty()
+        || head.borrowing.is_some()
+        || head.storage.is_some()
+        || head.attached_to.is_some()
+        || head.returned_root.is_some()
+        || head.pointer.provenance() != AbstractProvenance::Known(head.allocation)
+        || opening.id.0 >= state.next_predicate_scope
+        // Removal allocates the fresh receipt and its opening consecutively.
+        || record.id.0.checked_add(1) != Some(opening.id.0)
+    {
+        return Err(invalid());
+    }
+    for other in state
+        .predicates
+        .inductive
+        .values()
+        .chain(state.predicates.sealed_inductive.values())
+    {
+        charge(budget, 1)?;
+        if other.id == head.tail
+            || other.id.0 == opening.id.0
+            || other
+                .construction
+                .step()
+                .is_some_and(|h| h.tail == record.id)
+        {
+            return Err(invalid());
+        }
+    }
+    let binding = head.binding.ok_or_else(invalid)?;
+    carrier::check_open_carrier(state, holder, record, binding).map_err(Error::Resource)?;
+    check_node_initialized(state, head.allocation).map_err(Error::Resource)?;
+    let profile = segment_shape(&record.definition.body).ok_or_else(invalid)?;
+    if record.arguments.get(profile.root)
+        != Some(&instance::snapshot_value(
+            BranchValue::Address {
+                pointee: profile.ty,
+                value: head.pointer,
+            },
+            budget,
+        )?)
+    {
+        return Err(invalid());
+    }
+    let shape = record
+        .definition
+        .body
+        .validate(
+            &crate::vir::inductive_schema::Schema(&record.memory),
+            budget,
+        )
+        .map_err(Error::Definition)?;
+    let obs = Observations {
+        retired_back_link: None,
+        state,
+        memory: &record.memory,
+        shape: &shape,
+        head: Some(head.allocation),
+    };
+    cleared_links(
+        &obs,
+        shape.root,
+        profile.back_field.ok_or_else(invalid)?,
+        profile.field,
+    )
+}
+
+fn cleared_links(obs: &Observations<'_>, root: u32, back: u32, next: u32) -> Result<(), Error> {
+    for field in [back, next] {
+        if !matches!(obs.address_field(root,field),Ok(BranchValue::Address{value,..}) if value==AbstractPointer::null())
+        {
+            return Err(Error::Resource(PredicateError::UnprovedRepresentation));
+        }
+    }
+    Ok(())
+}
+
 pub(in crate::verifier) fn replace(
     input: &ResourceState,
     unit: &crate::VirUnit,
@@ -313,23 +406,8 @@ pub(in crate::verifier) fn replace(
         budget,
     )?;
     if let Some(x) = detached {
-        for field in [back, profile.field] {
-            if !matches!(obs.address_field(shape.root,field),Ok(BranchValue::Address{value,..}) if value==AbstractPointer::null())
-            {
-                return Err(Error::Resource(PredicateError::UnprovedRepresentation));
-            }
-        }
-        // Keep the exact owner and finish binding, but invalidate the old
-        // opening, witness and child. The new receipt cannot refold a step.
-        let mut receipt = x.clone();
-        receipt.id = out.fresh_inductive_id()?;
-        receipt.opening = Some(cleanup::Opening {
-            id: InductiveOpeningId(out.fresh_inductive_id()?.0),
-            source_action: None,
-            tail: TailReceipt::Reassigned,
-        });
-        receipt.witnesses.clear();
-        out.predicates.inductive.insert(pred, receipt);
+        cleared_links(&obs, shape.root, back, profile.field)?;
+        record_reassignment(&mut out, pred, x.clone())?;
     }
     for fold in folds {
         out = action::transfer_action_with_budget(&out, memory, d, d.module, fold, budget)?;
@@ -346,7 +424,7 @@ pub(in crate::verifier) fn replace(
         }
         outer.construction.step_mut().ok_or_else(invalid)?.tail = root;
     }
-    check_decomposition(
+    let rebuilt = check_decomposition(
         &out,
         DecompositionRequest {
             holder: left.holder,
@@ -356,7 +434,50 @@ pub(in crate::verifier) fn replace(
         },
         budget,
     )?;
+    if let Some(extraction::Obligation::Detached(holder, id)) = input.predicates.extraction
+        && reused == Some(holder)
+    {
+        // A checked insertion transfers (rather than frees) this implicit
+        // output. Discharge it only after authenticating the fresh A/X/B
+        // path to the original suffix and the SAME physical owner in X.
+        let prior = input
+            .inductive_predicate_instance(holder)
+            .ok_or_else(invalid)?;
+        let [_, selected, _] = rebuilt.prefix.as_slice() else {
+            return Err(invalid());
+        };
+        if prior.id != id
+            || selected.id == id
+            || selected.construction.carrier() != prior.construction.carrier()
+            || out.predicates.contains(&holder)
+            || out.predicates.sealed_inductive.contains_key(&id)
+        {
+            return Err(invalid());
+        }
+        out.predicates.extraction = None;
+    }
     Ok(out)
+}
+
+// Keep the exact live owner and finish binding, but invalidate the old
+// opening, witness and child. The new receipt cannot refold a step.
+pub(super) fn record_reassignment(
+    out: &mut ResourceState,
+    holder: PredicateHolder,
+    mut receipt: InductiveInstance,
+) -> Result<(), Error> {
+    if out.predicates.contains(&holder) || receipt.folded {
+        return Err(invalid());
+    }
+    receipt.id = out.fresh_inductive_id()?;
+    receipt.opening = Some(cleanup::Opening {
+        id: InductiveOpeningId(out.fresh_inductive_id()?.0),
+        source_action: None,
+        tail: TailReceipt::Reassigned,
+    });
+    receipt.witnesses.clear();
+    out.predicates.inductive.insert(holder, receipt);
+    Ok(())
 }
 
 fn window<'a>(

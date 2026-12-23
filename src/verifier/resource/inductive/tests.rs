@@ -4,6 +4,8 @@ mod acceptance;
 mod consume;
 mod drain;
 mod handoff;
+mod membership;
+mod recovery;
 mod segment_drain;
 
 pub(super) struct Fixture {

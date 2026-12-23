@@ -98,6 +98,8 @@ impl Interface {
         }
         let prepare = if self.returns_successor {
             boundary::caller::prepare_successor_call
+        } else if self.ensures.is_some() && !self.consumes_segment && !self.consumes_head() {
+            boundary::caller::prepare_with_frame::<true>
         } else {
             boundary::prepare_call
         };

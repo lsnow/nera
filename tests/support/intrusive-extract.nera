@@ -1,0 +1,69 @@
+// Runtime + structural replay fixture. Ordinary verify must remain Unproved
+// until the package ABI, both call summaries and cleanup are integrated.
+struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+fn main()->u64 {
+    let end=null<Node>();
+    let head=alloc<Node>(1); let left=alloc<Node>(1); let item=alloc<Node>(1);
+    let right=alloc<Node>(1); let tail=alloc<Node>(1);
+    let h=&raw mut *head; let a=&raw mut *left; let x=&raw mut *item;
+    let b=&raw mut *right; let z=&raw mut *tail;
+    head.value=0; head.prev=end; head.next=a;
+    left.value=11; left.prev=h; left.next=x;
+    item.value=42; item.prev=a; item.next=b;
+    right.value=12; right.prev=x; right.next=z;
+    tail.value=0; tail.prev=b; tail.next=end;
+    attach_owner(right,tail); attach_owner(item,right);
+    attach_owner(left,item); attach_owner(head,left);
+    let answer=take(head,x);
+    let addr=&raw mut *answer;
+    if addr==h { let done=destroy(answer,end); return 0; }
+    let list=detach_owner(answer,h);
+    assert &raw mut *list==h;
+    assert addr==x;
+    assert answer.prev==end; assert answer.next==end;
+    let value=answer.value;
+    let sum=destroy(list,end);
+    assert sum==23;
+    assert answer.value==value;
+    free(answer);
+    return value;
+}
+
+// One whole-owner ABI result. Miss: original root. Hit: the selected owner
+// with the original root in its permission slot (NOT in a raw field).
+fn take(root:Own<Node>,target:ptr<Node>)->Own<Node> {
+    let end=null<Node>();
+    let a=&raw mut *root;
+    let middle=root.next;
+    if middle==end { return root; }
+    let item=detach_owner(root,middle);
+    let right=item.next;
+    if right==end { attach_owner(root,item); return root; }
+    if middle==target {
+        let next=detach_owner(item,right);
+        root.next=right; next.prev=a;
+        item.prev=end; item.next=end;
+        attach_owner(root,next);
+        attach_owner(item,root);
+        return item;
+    }
+    // Keep the current head and recurse only on the actual child owner.
+    let answer=take(item,target);
+    let addr=&raw mut *answer;
+    if addr==middle { attach_owner(root,answer); return root; }
+    let rest=detach_owner(answer,middle);
+    attach_owner(root,rest);
+    attach_owner(answer,root);
+    return answer;
+}
+fn destroy(root:Own<Node>,prior:ptr<Node>)->u64 {
+    let end=null<Node>();
+    let a=&raw mut *root;
+    assert root.prev==prior;
+    let payload=root.value;
+    let b=root.next;
+    if b==end {free(root);return payload;}
+    let next=detach_owner(root,b);
+    free(root);
+    return payload+destroy(next,a);
+}

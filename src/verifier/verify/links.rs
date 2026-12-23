@@ -106,8 +106,9 @@ pub(super) fn refine(
 }
 
 /// Read actual pre-call states, never the asserted expression. Intersect
-/// proposals across uses of the same function. Even a bad provisional state
-/// cannot discharge a precondition: instantiation checks the final state.
+/// proposals from resolved prefixes first. Only if no such use exists, try
+/// the intersection from provisional prefixes. Neither set is evidence:
+/// instantiation and `covered` still check all sites in the final replay.
 fn propose(
     program: &ResolvedVirUnit<'_>,
     functions: &Functions<'_>,
@@ -117,11 +118,28 @@ fn propose(
 ) -> Option<Plan> {
     let runtime = program.runtime();
     let mut proposed = Plan::new();
+    let mut provisional = Plan::new();
     let mut called = BTreeSet::new();
     for caller in runtime.functions {
         let cfg = &bodies[&caller.id].cfg;
         let block = &caller.blocks[0];
         let states = cfg.block(block.id)?.instruction_states().ok()?;
+        // Do not intersect an actual owner with the opaque placeholder
+        // produced after an unresolved call. A later use can depend on the
+        // very summary being discovered (detach, then reinsert). Recompute
+        // this frontier every round; it never filters publication checks.
+        let frontier = bodies[&caller.id]
+            .summary
+            .call_uses
+            .iter()
+            .filter(|c| c.outcome != summary::CallSummaryOutcome::Applied)
+            .filter_map(|c| match c.observation.finding?.site() {
+                VerifierFindingSite::Runtime(VirLocation::Instruction { ordinal, .. }) => {
+                    Some(ordinal)
+                }
+                _ => None,
+            })
+            .min();
         for (index, inst) in block.instructions.iter().enumerate() {
             let VirInstruction::Call {
                 target, arguments, ..
@@ -153,11 +171,19 @@ fn propose(
             );
             remaining = remaining.checked_sub(facts.len())?;
             facts.sort();
-            proposed
+            let candidates = if frontier.is_some_and(|first| first < index as u64) {
+                &mut provisional
+            } else {
+                &mut proposed
+            };
+            candidates
                 .entry(callee.id)
                 .and_modify(|v| v.retain(|f| facts.binary_search(f).is_ok()))
                 .or_insert(facts);
         }
+    }
+    for (id, facts) in provisional {
+        proposed.entry(id).or_insert(facts);
     }
     proposed.retain(|_, v| !v.is_empty());
     // In a DAG, excluding calls to entry and requiring every other vertex

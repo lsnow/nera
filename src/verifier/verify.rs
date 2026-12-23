@@ -990,7 +990,7 @@ fn describe_obligation(obligation: ResourceObligation) -> String {
         }
         ResourceObligationKind::PredicateAddressObservable { permission } => {
             format!(
-                "sealed predicate carrier {} permits only root address observation",
+                "sealed predicate carrier {} permits this address observation",
                 permission.get()
             )
         }

@@ -9,6 +9,55 @@ use crate::verifier::{AbstractValue, PredicateHolder};
 use crate::{SpannedVirInstruction, VirCallTarget, VirInstruction, VirValue, VirValueId};
 
 #[test]
+fn window_authorization_keeps_direct_and_recursive_writes_in_every_world() {
+    let source = include_str!("../../../../spec/cases/verify/intrusive-window.nera");
+    let output = crate::analyze(&crate::SourceFile::from_text("window.nera", source));
+    let unit = output.vir().unwrap().resolve().unwrap();
+    let report = crate::verify_program(&unit, Default::default()).unwrap();
+    let id = unit.runtime().functions[1].id;
+    let interface = Interface::instantiate(unit.as_unit(), id).unwrap().unwrap();
+    let original = report.functions()[&id].summary();
+    assert!(authorizes_call(original, &interface));
+    let root = ResourceName::Input {
+        parameter: 0,
+        payload_offsets: vec![],
+    };
+    let child = ResourceName::InductiveChild { parameter: 0 };
+    for (name, start, end) in [(&root, 16, 24), (&child, 8, 16), (&child, 16, 24)] {
+        let Knowledge::Known(ranges) = &original.effects.may_write else {
+            panic!()
+        };
+        let range = SummaryRange::Exact(ByteRange::new(start, end).unwrap());
+        assert!(
+            ranges
+                .iter()
+                .any(|r| &r.resource == name && r.range == range)
+        );
+        for world in [None, Some(0), Some(1), Some(2), Some(3)] {
+            let mut bad = original.clone();
+            let effects = if let Some(number) = world {
+                let Knowledge::Known(alternatives) = &mut bad.normal_returns else {
+                    panic!()
+                };
+                &mut alternatives
+                    .iter_mut()
+                    .flat_map(|a| &mut a.worlds)
+                    .find(|w| w.return_evidence == number)
+                    .unwrap()
+                    .effects
+            } else {
+                &mut bad.effects
+            };
+            let Knowledge::Known(writes) = &mut effects.may_write else {
+                panic!()
+            };
+            writes.retain(|r| &r.resource != name || r.range != range);
+            assert!(!authorizes_call(&bad, &interface));
+        }
+    }
+}
+
+#[test]
 fn segment_authorization_requires_both_exits_and_the_recursive_footprint() {
     let source = include_str!("../../../../spec/cases/verify/intrusive-destroy.nera");
     let output = crate::analyze(&crate::SourceFile::from_text("cut.nera", source));
@@ -311,6 +360,7 @@ fn ordinary_call_preserves_opaque_identity_only_with_closed_matching_body_eviden
                         ContractTransferContext {
                             contracts: &contracts,
                             call_site: 17,
+                            load_module: None,
                             summary: Some(SummaryTransferContext {
                                 site: None,
                                 case_ordinal: 0,

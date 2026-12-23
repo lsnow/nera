@@ -27,7 +27,7 @@ impl ResourceState {
         let mut budget = LogicBudget::default();
         let mut reached = BTreeSet::new();
         for instance in self.predicates.inductive.values() {
-            closed::check(self, instance, &mut budget).map_err(|_| mismatch())?;
+            closed::check_ledger(self, instance, &mut budget).map_err(|_| mismatch())?;
             let mut current = instance;
             while let Some(step) = current.construction.step() {
                 budget.charge(1).map_err(|_| mismatch())?;
