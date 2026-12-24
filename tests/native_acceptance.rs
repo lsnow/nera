@@ -362,6 +362,17 @@ fn runtime_permission_chain_destroys_nodes_in_forward_order() {
     }
 }
 
+#[path = "support/parent_tree.rs"]
+mod parent_tree;
+
+#[test]
+fn parent_tree_one_edge_controls_keep_the_sibling_outside_the_destroy_call() {
+    // Only the single-edge projections are checked programs. Never send the
+    // rejected two-child example or its runtime-only variant to the backend.
+    assert_resource_ledger(&parent_tree::one_edge(false), 3, Some(123));
+    assert_resource_ledger(&parent_tree::one_edge(true), 3, Some(132));
+}
+
 #[test]
 fn intrusive_relocate_preserves_the_original_member_through_public_reinsertion() {
     use intrusive::{

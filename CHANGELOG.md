@@ -4,6 +4,10 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Added regression tests for the single-child ownership limit and for the
+  difference between explicit owner transfers in source and the transfers
+  executed during list operations. Two-child trees remain unsupported.
+
 - Added independent caller verification for opaque lists, including splitting
   and merging finite owner groups, traversing linked segments and destroying
   a whole segment from one root.

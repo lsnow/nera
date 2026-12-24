@@ -7,6 +7,8 @@ mod enclosed_tests;
 mod fixture;
 #[path = "intrusive/package.rs"]
 mod package_tests;
+#[path = "support/parent_tree.rs"]
+mod parent_tree;
 #[path = "intrusive/relocate.rs"]
 mod relocate_tests;
 #[path = "intrusive/search.rs"]
@@ -15,6 +17,8 @@ mod search_tests;
 mod splice_tests;
 #[path = "intrusive/stream.rs"]
 mod stream_tests;
+#[path = "intrusive/tree_baseline.rs"]
+mod tree_baseline;
 use ObligationStatus::{Refuted, Unknown};
 use ResourceObligationKind as K;
 use fixture::*;

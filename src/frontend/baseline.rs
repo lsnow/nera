@@ -8,6 +8,7 @@ use crate::{
 use std::fmt::Write;
 mod diagnostics;
 mod surface;
+mod transport;
 
 const ARENA: &str = include_str!("../../spec/cases/modules/arena/arena.nera");
 const FORWARD: &str = include_str!("../../spec/cases/modules/arena/forward.nera");

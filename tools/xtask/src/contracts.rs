@@ -141,6 +141,7 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         "intrusive_double_returns_the_original_spines_after_both_walk_exits",
         "intrusive_search_releases_only_actual_hits_before_the_remaining_spines",
         "intrusive_relocate_preserves_the_original_member_through_public_reinsertion",
+        "parent_tree_one_edge_controls_keep_the_sibling_outside_the_destroy_call",
         "runtime_permission_chain_destroys_nodes_in_forward_order",
         "membership_edits_preserve_the_detached_allocation_through_the_next_scan",
         "restoring_segment_windows_leave_the_original_release_order",

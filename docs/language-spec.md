@@ -1039,6 +1039,12 @@ moved endpoint owner; reaching an empty suffix does not free a raw endpoint.
 The caller checks each attached permission and retires the corresponding
 allocations. This protocol is not available for independent summary imports.
 
+The [two-child tree](../tests/support/parent-tree.nera) is an expected
+rejection. Its predicate declares two recursive children, but a step admits
+only one. A node can store both raw links while the caller retains one child
+as a separate owner. Attaching both children to the same parent is not
+supported. Neither child's back pointer grants ownership of the parent.
+
 A [local recovery](../spec/cases/verify/intrusive-recover.nera) can instead
 retain the parent. Reading its recursive link and recovering the direct child's
 actual permission are separate checks. The recovered child remains reserved

@@ -1,0 +1,67 @@
+// Negative baseline: two owned subtrees, but no ownership through parent.
+struct Node { key:u64, parent:ptr<Node>, left:ptr<Node>, right:ptr<Node>, }
+
+predicate Tree(root:ptr<Node>,end:ptr<Node>,prior:ptr<Node>) {
+    if (root==end) { }
+    else {
+        exists l:ptr<Node>=root.left;
+        exists r:ptr<Node>=root.right;
+        owns(root); initialized(root,0usize..1usize);
+        root.parent==prior;
+        Tree(l,end,root);
+        Tree(r,end,root);
+    }
+}
+
+fn main()->u64 {
+    let nil=null<Node>();
+    let root=make();
+    let h=&raw mut *root;
+    let a=root.left;
+    let removed=detach_owner(root,a);
+    assert removed.parent==h;
+    root.left=nil;
+    removed.parent=nil;
+    free(removed);
+
+    let mut prior=nil;
+    let mut cursor=h;
+    let mut sum=0;
+    while cursor!=nil {
+        let view=&*cursor;
+        assert view.parent==prior;
+        let next=view.right;
+        sum=sum+view.key;
+        prior=cursor;
+        cursor=next;
+    }
+    let b=root.right;
+    assert prior==b;
+    let kept=detach_owner(root,b);
+    free(kept);
+    free(root);
+    return sum;
+}
+
+fn make()->Own<Node> {
+    let nil=null<Node>();
+    let head=alloc<Node>(1);
+    let left=alloc<Node>(1);
+    let right=alloc<Node>(1);
+    let h=&raw mut *head;
+    let a=&raw mut *left;
+    let b=&raw mut *right;
+    head.key=0; head.parent=nil; head.left=a; head.right=b;
+    left.key=11; left.parent=h; left.left=nil; left.right=nil;
+    right.key=42; right.parent=h; right.left=nil; right.right=nil;
+    fold Tree(nil,nil,a);
+    fold Tree(nil,nil,a);
+    fold Tree(left,nil,h);
+    fold Tree(nil,nil,b);
+    fold Tree(nil,nil,b);
+    fold Tree(right,nil,h);
+    fold Tree(head,nil,nil);
+    attach_owner(head,left);
+    attach_owner(head,right);
+    return head;
+}
