@@ -433,8 +433,8 @@ impl Bindings {
             .map(|e| e.root);
     }
 
-    pub(in crate::frontend::hir) fn conditional_result(&self) -> bool {
-        self.result.is_some()
+    pub(in crate::frontend::hir) fn preserves_fallthrough(&self) -> bool {
+        self.result.is_some() || self.closed_for_call()
     }
 
     // An owner-returning call followed by a slot elimination can propose a

@@ -3,6 +3,275 @@ use nera::{
     session::CompilerSession,
     source::{SourceDatabase, SourceInput},
 };
+pub const RELOCATE: &str = include_str!("../../spec/cases/modules/intrusive/relocate.nera");
+pub const REHOME: &str = include_str!("../../spec/cases/modules/intrusive/rehome.nera");
+pub fn rehome(provider: &str, client: &str) -> CompilerSession {
+    CompilerSession::modules(
+        db(&[("relocate", provider), ("rehome", client)]),
+        Default::default(),
+        "rehome::main",
+    )
+    .unwrap()
+}
+pub fn rehome_same() -> String {
+    REHOME
+        .replace("insert(right,item)", "insert(rest,item)")
+        .replace("*rest;", "*right;")
+        .replace("take(rest,42)", "take(right,42)")
+}
+pub fn rehome_back() -> String {
+    REHOME.replace("let done=destroy(previous,null<List>(),null<List>());","let kept=previous;")
+    .replace("return 1;","let extra=destroy(kept,null<List>(),null<List>()); return 1;")
+    .replace("free(again);","let returned=insert(kept,again);")
+    .replace("let value=destroy(final,","let destination=destroy(final,null<List>(),null<List>());\n                let value=destroy(returned,")
+}
+// Compose two existing, independently checked operations over the same
+// private predicate. No alternate traversal body just for edited chains.
+pub fn relocate_with_walk() -> String {
+    let (_, reader) = DOUBLE.split_once("pub fn walk").unwrap();
+    let (body, _) = reader.split_once("pub fn destroy").unwrap();
+    format!("{RELOCATE}\npub fn walk{body}")
+}
+
+pub fn rehome_walk(client: &str, limit: u64) -> String {
+    let walk = |owner| format!("walk({owner},null<List>(),null<List>(),{limit})");
+    let mut app = client
+        .replace(
+            "use relocate::take;",
+            "use relocate::take;\nuse relocate::walk;",
+        )
+        .replace(
+            "let left=create();",
+            &format!(
+                "let third=empty();\n    let initial=create();\n    let left={};",
+                walk("initial")
+            ),
+        )
+        .replace(
+            "let changed=insert(right,item);",
+            &format!(
+                "let joined=insert(right,item);\n        let changed={};",
+                walk("joined")
+            ),
+        )
+        .replace(
+            "let previous=take(rest,42);",
+            "let probe_result=take(rest,42);",
+        )
+        .replace("*previous;", "*probe_result;")
+        .replace(
+            "if probe==old {",
+            &format!(
+                "if probe==old {{\n            let previous={};",
+                walk("probe_result")
+            ),
+        )
+        .replace(
+            "detach_owner(previous,old)",
+            "detach_owner(probe_result,old)",
+        )
+        .replace("free(previous);", "free(probe_result);");
+    for (i, value) in ["0", "1", "2", "value"].iter().enumerate() {
+        let exit = format!("return {value};");
+        app = app.replace(
+            &exit,
+            &format!("let done{i}=destroy(third,null<List>(),null<List>()); {exit}"),
+        );
+    }
+    app
+}
+
+pub fn rehome_direct() -> String {
+    let (before, _) = REHOME.split_once("let old=").unwrap();
+    format!(
+        "{before}let clean=destroy(rest,null<List>(),null<List>());
+        let value=destroy(changed,null<List>(),null<List>());
+        return value;
+    }}
+}}\n"
+    )
+}
+pub fn singleton_destination() -> String {
+    let (before, after) = RELOCATE.split_once("pub fn empty()").unwrap();
+    let (_, tail) = after.split_once("pub fn take(").unwrap();
+    format!(
+        "{before}pub fn empty()->Own<List> {{
+    let nil=null<List>();
+    let head=alloc<List>(1);
+    let h=&raw mut *head;
+    head.key=0; head.prev=nil; head.next=nil;
+    fold Chain(nil,nil,h);
+    fold Chain(head,nil,nil);
+    return head;
+}}
+
+pub fn take({tail}"
+    )
+}
+pub const SEARCH: &str = include_str!("../../spec/cases/modules/intrusive/search.nera");
+pub const FOUND: &str = include_str!("../../spec/cases/modules/intrusive/found.nera");
+pub fn search(provider: &str, client: &str) -> CompilerSession {
+    CompilerSession::modules(
+        db(&[("search", provider), ("found", client)]),
+        Default::default(),
+        "found::main",
+    )
+    .unwrap()
+}
+pub fn again(key: u64) -> String {
+    let (start, _) = FOUND.split_once("let done=destroy").unwrap();
+    format!(
+        "{start}let saved=&raw mut *shorter;
+        let again=take(shorter,{key});
+        let observed=&raw mut *again;
+        if observed==saved {{
+            let paid=destroy(again,null<List>(),null<List>());
+            let other_done=destroy(right,null<List>(),null<List>());
+            return 43;
+        }} else {{
+            let final=detach_owner(again,saved);
+            free(again);
+            let paid2=destroy(final,null<List>(),null<List>());
+            let other_done2=destroy(right,null<List>(),null<List>());
+            return 44;
+        }}
+    }}
+}}\n"
+    )
+}
+pub const DOUBLE: &str = include_str!("../../spec/cases/modules/intrusive/double.nera");
+pub const HELD: &str = include_str!("../../spec/cases/modules/intrusive/held.nera");
+pub fn held(provider: &str, client: &str) -> CompilerSession {
+    CompilerSession::modules(
+        db(&[("double", provider), ("held", client)]),
+        Default::default(),
+        "held::main",
+    )
+    .unwrap()
+}
+pub fn longer_double() -> String {
+    DOUBLE
+        .replace("Chain", "PrivatePath")
+        .replace(
+            "value:u64, prev:ptr<List>, next:ptr<List>",
+            "next:ptr<List>, value:u64, prev:ptr<List>",
+        )
+        .replace(
+            "let a=",
+            "let extra=alloc<List>(1); let d=&raw mut *extra; let a=",
+        )
+        .replace(
+            "middle.next=c;",
+            "middle.next=d; extra.value=77; extra.prev=b; extra.next=c;",
+        )
+        .replace("last.prev=b;", "last.prev=d;")
+        .replace(
+            "fold PrivatePath(last,nil,b);",
+            "fold PrivatePath(last,nil,d); fold PrivatePath(extra,nil,b);",
+        )
+        .replace(
+            "attach_owner(middle,last);",
+            "attach_owner(extra,last); attach_owner(middle,extra);",
+        )
+        .replace("return 42;", "return 43;")
+}
+pub const STREAM: &str = include_str!("../../spec/cases/modules/intrusive/stream.nera");
+pub const KEEP: &str = include_str!("../../spec/cases/modules/intrusive/keep.nera");
+pub fn keep(provider: &str, client: &str) -> CompilerSession {
+    CompilerSession::modules(
+        db(&[("stream", provider), ("keep", client)]),
+        Default::default(),
+        "keep::main",
+    )
+    .unwrap()
+}
+pub fn longer_stream() -> String {
+    // Allocate the added node last but insert it immediately after the head.
+    STREAM
+        .replace(
+            "let b=&raw",
+            "let extra=alloc<Chain>(1); let x=&raw mut *extra; let b=&raw",
+        )
+        .replace(
+            "first.next=b;",
+            "first.next=x; extra.value=5; extra.next=b;",
+        )
+        .replace(
+            "    fold Segment(first,end);",
+            "    fold Segment(extra,end); fold Segment(first,end);",
+        )
+        .replace(
+            "attach_owner(first,middle);",
+            "attach_owner(extra,middle); attach_owner(first,extra);",
+        )
+        .replace("value:u64, next:ptr<Chain>", "next:ptr<Chain>, value:u64")
+        .replace("Segment", "Sequence")
+        .replace("return 42;", "return 43;")
+}
+pub const ENCLOSED: &str = include_str!("../../spec/cases/modules/intrusive/enclosed.nera");
+pub const PROBE: &str = include_str!("../../spec/cases/modules/intrusive/probe.nera");
+pub fn enclosed(provider: &str, client: &str) -> CompilerSession {
+    CompilerSession::modules(
+        db(&[("enclosed", provider), ("probe", client)]),
+        Default::default(),
+        "probe::main",
+    )
+    .unwrap()
+}
+pub const SPLICE: &str = include_str!("../../spec/cases/modules/intrusive/splice.nera");
+pub const EXCHANGE: &str = include_str!("../../spec/cases/modules/intrusive/exchange.nera");
+pub fn exchange(provider: &str, client: &str) -> CompilerSession {
+    CompilerSession::modules(
+        db(&[("splice", provider), ("exchange", client)]),
+        Default::default(),
+        "exchange::main",
+    )
+    .unwrap()
+}
+pub fn reciprocal() -> String {
+    EXCHANGE.replace("let tail=discard(rest);", "").replace(
+        "let value=release(second);",
+        "let back=insert(rest,second); let value=destroy(back);",
+    )
+}
+pub const CHAIN: &str = include_str!("../../spec/cases/modules/intrusive/chain.nera");
+pub const CLIENT: &str = include_str!("../../spec/cases/modules/intrusive/client.nera");
+/// Keep an extra, fully linked sentinel before the original head. Both
+/// indirect buffers grow, but no new public name or assumption is needed.
+pub fn guarded_chain() -> String {
+    CHAIN
+        .replace("head:Own", "guard:Own<Node>, head:Own")
+        .replace("h:ptr<Node>", "g:ptr<Node>,h:ptr<Node>")
+        .replace(
+            "owns(h);",
+            "owns(g); initialized(g,0usize..1usize); g.prev==null<Node>(); g.next==h; owns(h);",
+        )
+        .replace("h.prev==null<Node>(); h.next", "h.prev==g; h.next")
+        .replace(
+            "assert h.prev==null<Node>();",
+            "assert h.prev==&raw mut *g;",
+        )
+        .replace("result.head,", "result.guard,result.head,")
+        .replace("q.head,", "q.guard,q.head,")
+        .replace("let h=alloc", "let g=alloc<Node>(1); let h=alloc")
+        .replace(
+            "h.prev=null<Node>();",
+            "g.value=0; g.prev=null<Node>(); g.next=&raw mut *h; h.prev=&raw mut *g;",
+        )
+        .replace("let h=q.head;", "let g=q.guard; let h=q.head;")
+        .replace("free(h);", "free(h); free(g);")
+        .replace("{head:h,", "{guard:g,head:h,")
+        .replace("(h,a,b)", "(g,h,a,b)")
+        .replace("(h,b,a)", "(g,h,b,a)")
+}
+pub fn package(implementation: &str, app: &str) -> CompilerSession {
+    CompilerSession::modules(
+        db(&[("chain", implementation), ("client", app)]),
+        Default::default(),
+        "client::main",
+    )
+    .unwrap()
+}
 pub const LIB: &str = include_str!("../../spec/cases/modules/intrusive/queue.nera");
 pub const APP: &str = include_str!("../../spec/cases/modules/intrusive/app.nera");
 pub const STEP: &str = include_str!("../../spec/cases/verify/intrusive-step.nera");

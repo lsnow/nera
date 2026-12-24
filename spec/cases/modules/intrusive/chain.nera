@@ -1,0 +1,98 @@
+module chain;
+
+// Only opaque packages cross the module boundary. The allocations stay at
+// their original addresses even when the caller moves the aggregate.
+opaque struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+pub opaque struct List { head:Own<Node>, first:Own<Node>, last:Own<Node>, }
+
+predicate Linked(h:ptr<Node>,a:ptr<Node>,b:ptr<Node>) {
+    owns(h); owns(a); owns(b);
+    initialized(h,0usize..1usize);
+    initialized(a,0usize..1usize);
+    initialized(b,0usize..1usize);
+    h.prev==null<Node>(); h.next==a;
+    a.prev==h; a.next==b;
+    b.prev==a; b.next==null<Node>();
+}
+
+// Keep the detached node and the remainder together. A caller cannot
+// substitute an unrelated node or an unrelated list during reinsertion.
+pub opaque struct Split { head:Own<Node>, detached:Own<Node>, last:Own<Node>, }
+predicate Apart(h:ptr<Node>,a:ptr<Node>,b:ptr<Node>) {
+    owns(h); owns(a); owns(b);
+    initialized(h,0usize..1usize);
+    initialized(a,0usize..1usize);
+    initialized(b,0usize..1usize);
+    h.prev==null<Node>(); h.next==b;
+    a.prev==null<Node>(); a.next==null<Node>();
+    b.prev==h; b.next==null<Node>();
+}
+
+pub fn create()->List
+ensures Linked(result.head,result.first,result.last);
+{
+    let h=alloc<Node>(1); let a=alloc<Node>(1); let b=alloc<Node>(1);
+    h.value=0; h.prev=null<Node>(); h.next=&raw mut *a;
+    a.value=12; a.prev=&raw mut *h; a.next=&raw mut *b;
+    b.value=30; b.prev=&raw mut *a; b.next=null<Node>();
+    fold Linked(h,a,b);
+    return List{head:h,first:a,last:b};
+}
+
+pub fn take_front(q:List)->Split
+requires Linked(q.head,q.first,q.last);
+ensures Apart(result.head,result.detached,result.last);
+{
+    let h=q.head; let a=q.first; let b=q.last;
+    unfold Linked(h,a,b);
+    assert h.next==&raw mut *a; assert b.prev==&raw mut *a;
+    h.next=&raw mut *b; b.prev=&raw mut *h;
+    a.prev=null<Node>(); a.next=null<Node>();
+    fold Apart(h,a,b);
+    return Split{head:h,detached:a,last:b};
+}
+
+pub fn append(q:Split)->List
+requires Apart(q.head,q.detached,q.last);
+ensures Linked(result.head,result.first,result.last);
+{
+    let h=q.head; let a=q.detached; let b=q.last;
+    unfold Apart(h,a,b);
+    assert a.prev==null<Node>(); assert a.next==null<Node>();
+    assert h.next==&raw mut *b; assert b.prev==&raw mut *h;
+    b.next=&raw mut *a; a.prev=&raw mut *b;
+    fold Linked(h,b,a);
+    return List{head:h,first:b,last:a};
+}
+
+// Remove the first member and splice that same owner after the last.
+pub fn rotate(q:List)->List
+requires Linked(q.head,q.first,q.last);
+ensures Linked(result.head,result.first,result.last);
+{
+    let h=q.head; let a=q.first; let b=q.last;
+    unfold Linked(h,a,b);
+    assert h.next==&raw mut *a; assert a.prev==&raw mut *h;
+    assert a.next==&raw mut *b; assert b.prev==&raw mut *a;
+    assert b.next==null<Node>();
+    h.next=&raw mut *b; b.prev=&raw mut *h;
+    a.prev=null<Node>(); a.next=null<Node>();
+    assert h.next==&raw mut *b; assert b.prev==&raw mut *h;
+    assert a.prev==null<Node>(); assert a.next==null<Node>();
+    b.next=&raw mut *a; a.prev=&raw mut *b;
+    fold Linked(h,b,a);
+    return List{head:h,first:b,last:a};
+}
+
+pub fn destroy(q:List)->u64
+requires Linked(q.head,q.first,q.last);
+{
+    let h=q.head; let a=q.first; let b=q.last;
+    unfold Linked(h,a,b);
+    assert h.prev==null<Node>(); assert h.next==&raw mut *a;
+    assert a.prev==&raw mut *h; assert a.next==&raw mut *b;
+    assert b.prev==&raw mut *a; assert b.next==null<Node>();
+    let sum=a.value+b.value;
+    free(a); free(b); free(h); finish Linked(h,a,b);
+    return sum;
+}

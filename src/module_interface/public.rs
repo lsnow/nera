@@ -132,6 +132,28 @@ impl SourceAnalysis {
             ))?;
         let mut module = projector.module(root)?;
         let contracts = projector.contracts(root, &mut module)?;
+        // Do not silently erase unsupported transparent declarations. Products
+        // may omit their ABI layout only when bound to an audited result.
+        for declaration in &root.declarations {
+            if let crate::HirDeclaration::Type(id) = declaration
+                && projector.product_fields(root, *id).is_some()
+            {
+                let name = projector
+                    .hir
+                    .type_definition(*id)
+                    .and_then(|d| d.name.as_deref())
+                    .ok_or(InterfaceArtifactError::Inconsistent("unnamed product"))?;
+                if projector.is_public_name(root, name)?
+                    && !contracts
+                        .products
+                        .contains_key(&projector.declaration_identity(root, name))
+                {
+                    return Err(InterfaceArtifactError::Inconsistent(
+                        "unbound public package product",
+                    ));
+                }
+            }
+        }
         let required_types = projector.required_types(&module, &contracts)?;
         Ok(PublicModuleSummary {
             profile,
@@ -161,6 +183,7 @@ impl Projector<'_> {
             }
         }
         let mut seen = self.opaque.clone();
+        seen.extend(contracts.products.keys().cloned());
         for key in &seen {
             collect_arguments(key, &mut pending)?;
         }

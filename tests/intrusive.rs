@@ -1,6 +1,20 @@
-//! Local intrusive-list operations and a scalar-only module boundary.
+//! Intrusive lists, scalar exports and independently verified sealed packages.
+#[path = "intrusive/double.rs"]
+mod double_tests;
+#[path = "intrusive/enclosed.rs"]
+mod enclosed_tests;
 #[path = "support/intrusive.rs"]
 mod fixture;
+#[path = "intrusive/package.rs"]
+mod package_tests;
+#[path = "intrusive/relocate.rs"]
+mod relocate_tests;
+#[path = "intrusive/search.rs"]
+mod search_tests;
+#[path = "intrusive/splice.rs"]
+mod splice_tests;
+#[path = "intrusive/stream.rs"]
+mod stream_tests;
 use ObligationStatus::{Refuted, Unknown};
 use ResourceObligationKind as K;
 use fixture::*;

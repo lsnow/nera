@@ -126,7 +126,11 @@ fn compare(
     {
         return Err(failure(None, I::Declaration));
     }
-    if previous.contracts().predicates != next.contracts().predicates {
+    if previous.contracts().products != next.contracts().products
+        || previous.contracts().packages != next.contracts().packages
+        || previous.contracts().segments != next.contracts().segments
+        || previous.contracts().predicates != next.contracts().predicates
+    {
         return Err(failure(None, I::Predicate));
     }
     for (before, after) in a.functions.iter().zip(&b.functions) {

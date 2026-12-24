@@ -20,6 +20,10 @@ pub(super) struct HeadTail {
     /// Additional pointer coordinate issued only by a checked consuming
     /// return. Never substitutes for a missing permission or binding.
     pub(super) returned_root: Option<VirValueId>,
+    /// Root-only provenance after a checked edit. The original physical
+    /// SummaryInstance numbers are never renumbered to fill a removed slot
+    /// or to transfer an owner between construction sites.
+    pub(super) residual: Option<std::sync::Arc<super::extraction::Residual>>,
 }
 
 impl std::ops::Deref for HeadTail {
@@ -214,6 +218,7 @@ pub(super) fn transfer_step_with_budget(
                         attached_to: None,
                         retired_predecessor: None,
                         returned_root: None,
+                        residual: None,
                     }),
                 },
             );

@@ -1,0 +1,248 @@
+//! Collapse offsets only *after* checking the complete group, including the
+//! indirect output buffer, separately for every normal world.
+use super::*;
+#[cfg(test)]
+mod tests;
+use crate::verifier::summary::{
+    FunctionSummary, ResourcePostState, SummaryAuthority, SummaryDomain, SummaryMovePath,
+};
+use crate::{
+    AccessPermission, FreeCapability, LivenessState, OwnershipState, PermissionAvailability,
+    VirAbiBinding, VirAbiSignature,
+};
+
+fn buffer(binding: &VirAbiBinding) -> Option<ResourceName> {
+    let [slot, _] = binding.parameter_slots() else {
+        return None;
+    };
+    binding
+        .value()
+        .is_indirect_aggregate()
+        .then(|| ResourceName::Input {
+            parameter: *slot as usize,
+            payload_offsets: vec![],
+        })
+}
+fn resource<'a>(
+    states: &'a [ResourcePostState],
+    name: &ResourceName,
+) -> Option<&'a ResourcePostState> {
+    let mut matches = states.iter().filter(|r| &r.name == name);
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+fn offsets(layout: &HirLayout, parts: &[&HirLayout]) -> Option<Vec<u64>> {
+    if parts.is_empty() {
+        return Some(layout.fields.iter().map(|f| f.offset_bytes).collect());
+    }
+    if parts.len() != layout.fields.len() {
+        return None;
+    }
+    let mut fields = vec![];
+    for (base, component) in layout.fields.iter().zip(parts) {
+        if base.offset_bytes.checked_add(component.size_bytes)? > layout.size_bytes {
+            return None;
+        }
+        for f in &component.fields {
+            fields.push(base.offset_bytes.checked_add(f.offset_bytes)?);
+        }
+    }
+    Some(fields)
+}
+fn owners(
+    states: &[ResourcePostState],
+    root: &ResourceName,
+    layout: &HirLayout,
+    parts: &[&HirLayout],
+) -> Option<Vec<ResourceName>> {
+    let storage = resource(states, root)?;
+    let slots = offsets(layout, parts)?;
+    if !storage.object_precise
+        || storage.liveness != LivenessState::Live
+        || storage.size != layout.size_bytes
+        || storage.payloads.len() != slots.len()
+        || slots.is_empty()
+    {
+        return None;
+    }
+    let mut names = vec![];
+    for offset in slots {
+        let payload = storage.payloads.iter().find(|p| p.offset == offset)?;
+        let SummaryMovePath::Available {
+            pointer,
+            permission,
+        } = &payload.state
+        else {
+            return None;
+        };
+        let Knowledge::Known(name) = &pointer.resource else {
+            return None;
+        };
+        let member = resource(states, name)?;
+        if pointer.offset.upper() != 0
+            || pointer.domain != SummaryDomain::Allocation
+            || pointer.slice_range.is_some()
+            || pointer.access.is_none()
+            || pointer
+                .object_path
+                .as_ref()
+                .is_none_or(|p| !p.steps.is_empty() || Some(p.access) != pointer.access)
+            || pointer.domain_path != pointer.object_path
+            || pointer.resource != permission.resource
+            || permission.authority != SummaryAuthority::Owner
+            || permission.free != FreeCapability::Yes
+            || permission.access != AccessPermission::Write
+            || permission.availability != PermissionAvailability::Available
+            || !matches!(permission.range,SummaryRange::Exact(r) if r.start()==0 && r.end()==member.size)
+            || member.liveness != LivenessState::Live
+            || member.ownership != OwnershipState::Owned
+            || names.contains(name)
+        {
+            return None;
+        }
+        names.push(name.clone());
+    }
+    Some(names)
+}
+
+// Restricted anchored splice: insert a complete group after the first
+// owner, preserving the order of both inputs. Splitting is its exact inverse.
+// Compare actual names, not just the union of the two groups.
+fn splice(base: &[ResourceName], extra: &[ResourceName], whole: &[ResourceName]) -> bool {
+    !base.is_empty()
+        && !extra.is_empty()
+        && base[..1].iter().chain(extra).chain(&base[1..]).eq(whole)
+}
+
+pub(super) fn audit(
+    body: &FunctionSummary,
+    abi: &VirAbiSignature,
+    before: &[&HirLayout],
+    after: Option<&HirLayout>,
+    parts: &[&HirLayout],
+) -> Option<(SealedExit, ObservedEffects)> {
+    let exit = match (before, after, parts) {
+        ([], Some(_), []) => SealedExit::PackageCreated,
+        ([_], Some(_), []) => SealedExit::PackageReturned,
+        ([_], Some(_), [_, _]) => SealedExit::PackageSplit,
+        ([_, _], Some(_), []) => SealedExit::PackageMerged,
+        ([_], None, []) => SealedExit::PackageReleased,
+        _ => return None,
+    };
+    if abi.parameters().len() != before.len() {
+        return None;
+    }
+    let mut members = BTreeMap::new();
+    let mut groups = vec![];
+    for (i, (binding, layout)) in abi.parameters().iter().zip(before).enumerate() {
+        let root = buffer(binding)?;
+        let ResourceName::Input { parameter, .. } = &root else {
+            return None;
+        };
+        let owners = owners(&body.input_resources, &root, layout, &[])?;
+        for (field, name) in layout.fields.iter().zip(&owners) {
+            let expected = ResourceName::Input {
+                parameter: *parameter,
+                payload_offsets: vec![field.offset_bytes],
+            };
+            if &expected != name || members.insert(expected, i as u32).is_some() {
+                return None;
+            }
+        }
+        groups.push((root, owners));
+    }
+    let inputs = members.keys().cloned().collect::<BTreeSet<_>>();
+    let result = if let Some(layout) = after {
+        let [binding] = abi.results() else {
+            return None;
+        };
+        Some((buffer(binding)?, layout))
+    } else {
+        None
+    };
+    let Knowledge::Known(alternatives) = &body.normal_returns else {
+        return None;
+    };
+    if alternatives.is_empty() || alternatives.iter().any(|a| a.worlds.is_empty()) {
+        return None;
+    }
+    let project = |e: &SummaryEffects| {
+        project_with_members(e, abi.parameters(), abi.results(), &members).ok()
+    };
+    let effects = project(&body.effects)?;
+    let Knowledge::Known(releases) = &body.effects.may_free else {
+        return None;
+    };
+    if result.is_some() && !releases.is_empty()
+        || result.is_none() && releases.iter().cloned().collect::<BTreeSet<_>>() != inputs
+    {
+        return None;
+    }
+    for world in alternatives.iter().flat_map(|a| &a.worlds) {
+        // Compare *before* hiding members: an effect on one field cannot
+        // cover an omitted effect on another field of the same parameter.
+        let covered = |all: &Knowledge<Vec<SummaryFootprint>>,
+                       one: &Knowledge<Vec<SummaryFootprint>>| {
+            matches!((all,one),(Knowledge::Known(all),Knowledge::Known(one)) if one.iter().all(|event|all.contains(event)))
+        };
+        if !covered(&body.effects.may_read, &world.effects.may_read)
+            || !covered(&body.effects.may_write, &world.effects.may_write)
+        {
+            return None;
+        }
+        let states = &world.resources;
+        for ((root, group), layout) in groups.iter().zip(before) {
+            let old = resource(states, root)?;
+            if !old.object_precise
+                || old.payloads.len() != group.len()
+                || old.liveness != LivenessState::Live
+                || old.size != layout.size_bytes
+                || !layout.fields.iter().all(|field| {
+                    old.payloads.iter().any(|p| {
+                        p.offset == field.offset_bytes && p.state == SummaryMovePath::Moved
+                    })
+                })
+            {
+                return None;
+            }
+        }
+        let Knowledge::Known(frees) = &world.effects.may_free else {
+            return None;
+        };
+        if let Some((root, layout)) = &result {
+            let output = owners(states, root, layout, parts)?;
+            let correct = match exit {
+                SealedExit::PackageCreated => {
+                    output.iter().all(|n| matches!(n, ResourceName::Fresh(_)))
+                }
+                SealedExit::PackageReturned => {
+                    output.into_iter().collect::<BTreeSet<_>>() == inputs
+                }
+                SealedExit::PackageSplit => {
+                    let (base, extra) = output.split_at_checked(parts[0].fields.len())?;
+                    splice(base, extra, &groups[0].1)
+                }
+                SealedExit::PackageMerged => splice(&groups[0].1, &groups[1].1, &output),
+                _ => false,
+            };
+            if !frees.is_empty() || !correct {
+                return None;
+            }
+        } else {
+            if frees.len() != inputs.len()
+                || frees.iter().cloned().collect::<BTreeSet<_>>() != inputs
+            {
+                return None;
+            }
+            for name in &inputs {
+                let member = resource(states, name)?;
+                if member.liveness != LivenessState::Dead
+                    || member.ownership != OwnershipState::Unowned
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    Some((exit, effects))
+}

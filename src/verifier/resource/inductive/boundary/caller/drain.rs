@@ -6,6 +6,26 @@ fn invalid() -> InductiveCheckError {
     InductiveCheckError::Resource(PredicateError::InvalidBinding)
 }
 
+// Local constructors may be folded in any allocation order. A sealed
+// factory, in contrast, binds Fresh(0..n) in checked spine order.
+fn same_construction(root: AbstractAllocationId, node: AbstractAllocationId, depth: usize) -> bool {
+    use AbstractAllocationId::{SummaryInstance, VirAllocationSite};
+    match (root, node) {
+        (VirAllocationSite(_), VirAllocationSite(_)) => true,
+        (
+            SummaryInstance {
+                call_site: a,
+                resource: 0,
+            },
+            SummaryInstance {
+                call_site: b,
+                resource,
+            },
+        ) => a == b && resource as usize == depth,
+        _ => false,
+    }
+}
+
 impl PreparedCall {
     /// Read-only call evidence after checking the attached input. Never used
     /// to discover owners or decide which allocations can be retired.
@@ -33,6 +53,7 @@ impl PreparedCall {
             || !matches!(
                 self.head.allocation,
                 AbstractAllocationId::VirAllocationSite(_)
+                    | AbstractAllocationId::SummaryInstance { .. }
             )
         {
             return Err(invalid());
@@ -43,12 +64,24 @@ impl PreparedCall {
             .ok_or_else(invalid)?;
         closed::check(state, current, budget)?;
         let body = &current.definition.body;
-        let segment = crate::predicate_logic::auxiliary::induction::segment_shape(body)
+        let segment = crate::predicate_logic::auxiliary::induction::traversal_shape(body)
             .ok_or_else(invalid)?;
         let schema = crate::vir::inductive_schema::Schema(&current.memory);
         let shape = body
             .validate(&schema, budget)
             .map_err(InductiveCheckError::Definition)?;
+        let residual = current
+            .construction
+            .step()
+            .and_then(|s| s.residual.as_deref());
+        if residual.is_some()
+            && !matches!(
+                self.head.allocation,
+                AbstractAllocationId::SummaryInstance { resource: 0, .. }
+            )
+        {
+            return Err(invalid());
+        }
         let mut parent = None;
         let mut hidden = self.hidden.iter();
         loop {
@@ -60,8 +93,14 @@ impl PreparedCall {
             let head = current.construction.step();
             let branch = match &current.construction {
                 Construction::Step(s) => {
+                    let depth = self.hidden.len() - hidden.len();
+                    let matches_origin = match residual {
+                        None => same_construction(self.head.allocation, s.allocation, depth),
+                        Some(order) => order.matches(depth, self.hidden.len(), current.id, s),
+                    };
                     if s.attached_to != parent
-                        || !matches!(s.allocation, AbstractAllocationId::VirAllocationSite(_))
+                        || (depth != 0 && s.residual.is_some())
+                        || !matches_origin
                         || (parent.is_none() && s.carrier != self.head)
                         || current.arguments.get(segment.root)
                             != Some(&instance::snapshot_value(
@@ -138,6 +177,16 @@ impl PreparedCall {
         budget: &mut LogicBudget,
     ) -> Result<ResourceState, InductiveCheckError> {
         self.check_attached_segment(budget)?;
+        let imported = matches!(
+            self.head.allocation,
+            AbstractAllocationId::SummaryInstance { .. }
+        );
+        if imported {
+            if self.hidden.is_empty() {
+                return Err(invalid());
+            }
+            factory::check_selection(&self).map_err(InductiveCheckError::Resource)?;
+        }
         if self.hidden.is_empty() {
             let mut state = finish_base(&self.caller, self.holder, budget)?;
             retire_argument(&mut state, &self.head)?;
@@ -185,6 +234,9 @@ impl PreparedCall {
         }
         if !matches!(parent.construction, Construction::Base) {
             return Err(invalid());
+        }
+        if imported {
+            factory::check_frame(&state).map_err(InductiveCheckError::Resource)?;
         }
         Ok(state)
     }

@@ -1,6 +1,7 @@
 //! Constructor-partitioned CFG analysis. No backedge join: an actual Call
 //! transfers the direct subpackage, and both IH outcomes must reclose. Only
-//! the private SCC trial and its final recheck can enter this analysis.
+//! the private SCC trial and its final recheck can enter the recursive case.
+//! A nonrecursive inverse step shares the same CFG/SSA and exit checks.
 use super::*;
 use crate::VirInstruction as I;
 use crate::verifier::{
@@ -24,8 +25,18 @@ pub(super) fn analyze(
     entry: &ResourceState,
 ) -> Option<FunctionCfgAnalysis> {
     crate::verifier::work::count(|w| w.cfg_attempts = w.cfg_attempts.saturating_add(1));
-    let (interface, paths) = extraction::paths(program, f, entry)?;
-    if paths.len() != 5 || config.max_guarded_cases_per_block < paths.len() {
+    let (removal, insertion, paths, predicate) =
+        if crate::vir::inductive_interface::insertion_predicate(program.as_unit(), f).is_some() {
+            let (proof, paths) = extraction::insertion_paths(program, f, entry)?;
+            let predicate = proof.predicate;
+            (None, Some(proof), paths, predicate)
+        } else {
+            let (proof, paths) = extraction::paths(program, f, entry)?;
+            let predicate = proof.predicate;
+            (Some(proof), None, paths, predicate)
+        };
+    let count = if removal.is_some() { 5 } else { 2 };
+    if paths.len() != count || config.max_guarded_cases_per_block < paths.len() {
         return None;
     }
     let blocks: BTreeMap<_, _> = f.blocks.iter().map(|b| (b.id, b)).collect();
@@ -53,7 +64,14 @@ pub(super) fn analyze(
     let AbstractValue::Pointer(root) = *entry.value(blocks[&f.entry].parameters[0].id)? else {
         return None;
     };
-    journal.forward_owner_effects(root, 0, &interface.effects);
+    if let Some(insert) = &insertion {
+        let AbstractValue::Pointer(item) = *entry.value(blocks[&f.entry].parameters[2].id)? else {
+            return None;
+        };
+        journal.forward_package_effects(&[(0, root), (2, item)], &insert.effects);
+    } else {
+        journal.forward_owner_effects(root, 0, &removal.as_ref()?.effects);
+    }
     let mut descent = None;
     for mut path in paths {
         let route = std::mem::take(&mut path.blocks);
@@ -122,6 +140,7 @@ pub(super) fn analyze(
                         results,
                         target,
                     } => {
+                        let interface = removal.as_ref()?;
                         if location != interface.descent {
                             return None;
                         }
@@ -131,7 +150,7 @@ pub(super) fn analyze(
                             let hypothesis = registry.get(target)?;
                             if !registry.is_inductive(&target.symbol)
                                 || hypothesis.state != summary::SummaryState::Hypothesis
-                                || hypothesis.extraction.as_ref() != Some(&interface)
+                                || hypothesis.extraction.as_ref() != Some(interface)
                             {
                                 return None;
                             }
@@ -206,7 +225,7 @@ pub(super) fn analyze(
                         for (i, (case, _)) in interface.exits.iter().enumerate() {
                             if *case == Case::Singleton
                                 || matches!(case, Case::Here | Case::ThereHit)
-                                    != (path.case == Case::ThereHit)
+                                    != (path.case == Some(Case::ThereHit))
                             {
                                 continue;
                             }
@@ -215,7 +234,7 @@ pub(super) fn analyze(
                                 observation.arguments[0].1?,
                                 false,
                             )?];
-                            if path.case == Case::ThereHit {
+                            if path.case == Some(Case::ThereHit) {
                                 resources.push(substitution(&path.state, result[0], true)?);
                             } else {
                                 resources.push(suffix.clone());
@@ -357,7 +376,7 @@ pub(super) fn analyze(
                     }
                     let post = ResourceObligation::new(
                         ResourceObligationKind::PredicateInterfaceValid {
-                            predicate: interface.predicate,
+                            predicate,
                             ensures: true,
                         },
                         ObligationStatus::Proven,
@@ -384,11 +403,13 @@ pub(super) fn analyze(
             }
         }
     }
-    let (mut observation, mut worlds) = descent?;
-    worlds.sort_by_key(|w| w.return_evidence);
-    observation.worlds = worlds;
-    journal.call(&f.name, CallSummaryOutcome::Inductive, observation);
-    if events.borrow().incomplete || states.len() != blocks.len() || returns.len() != 5 {
+    if removal.is_some() {
+        let (mut observation, mut worlds) = descent?;
+        worlds.sort_by_key(|w| w.return_evidence);
+        observation.worlds = worlds;
+        journal.call(&f.name, CallSummaryOutcome::Inductive, observation);
+    }
+    if events.borrow().incomplete || states.len() != blocks.len() || returns.len() != count {
         return None;
     }
     let mut analyzed = BTreeMap::new();
@@ -423,7 +444,8 @@ pub(super) fn analyze(
         );
     }
     Some(FunctionCfgAnalysis {
-        extraction: Some(interface),
+        insertion,
+        extraction: removal,
         closure_audited: false,
         loop_candidate_attempts: vec![],
         summary_events: events.into_inner(),

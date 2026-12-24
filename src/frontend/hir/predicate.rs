@@ -394,6 +394,7 @@ impl Elaborator {
                 }
                 let mut owned = BTreeSet::new();
                 let mut bounds = Vec::new();
+                let mut links = Vec::new();
                 let mut prefixes = Vec::new();
                 for source_clause in &body.clauses {
                     let mut clause = source_clause.clone();
@@ -504,6 +505,42 @@ impl Elaborator {
                             ));
                         }
                         _ => {
+                            // A finite link observes a cell in an already owned
+                            // group, never an arbitrary raw expression or a loan.
+                            if let L::Binary {
+                                operator: crate::Punctuation::EqualEqual,
+                                left,
+                                right,
+                            } = &source_clause.kind
+                                && let (L::Value(slot), L::Value(value)) = (&left.kind, &right.kind)
+                                && let Ok((index, access, offset)) =
+                                    self.predicate_storage_place(slot, &resources)
+                                && let Some(HirTypeKind::RawPointer { pointee, .. }) =
+                                    self.type_definition(access).map(|t| t.kind.clone())
+                            {
+                                let target = if let E::NullPointer { pointee: ty } = &value.kind {
+                                    if self.resolve_ast_type(ty, value.span)? != pointee {
+                                        return Err(bad());
+                                    }
+                                    None
+                                } else {
+                                    let name = predicate_name(value).ok_or_else(bad)?;
+                                    Some(
+                                        resources
+                                            .iter()
+                                            .position(|r| r.name == name && r.pointee == pointee)
+                                            .ok_or_else(bad)?
+                                            as u32,
+                                    )
+                                };
+                                links.push(crate::PredicateLink {
+                                    source: index as u32,
+                                    offset,
+                                    access,
+                                    target,
+                                });
+                                continue;
+                            }
                             let expression = self.predicate_logic_expression(
                                 source_clause,
                                 &resources,
@@ -568,6 +605,7 @@ impl Elaborator {
                             logic,
                             resources,
                             bounds,
+                            links,
                             prefixes,
                             witnesses,
                         },
@@ -1023,7 +1061,11 @@ fn predicate_leaf_type_at_offset(
             return None;
         }
         match program.type_kind(ty) {
-            Some(HirTypeKind::Own { .. } | HirTypeKind::Reference { .. }) => {
+            Some(
+                HirTypeKind::Own { .. }
+                | HirTypeKind::Reference { .. }
+                | HirTypeKind::RawPointer { .. },
+            ) => {
                 return (offset == 0).then_some(ty);
             }
             Some(HirTypeKind::Bool) => {
@@ -1150,7 +1192,16 @@ fn valid_representation(
     body: &crate::PredicateRepresentation<HirTypeId>,
     module: HirModuleId,
 ) -> bool {
-    if !body.has_valid_projected_witnesses() {
+    if !body.has_valid_projected_witnesses()
+        || !body.valid_links(|root, offset, access| {
+            let HirTypeKind::RawPointer { pointee, .. } = program.type_kind(access)? else {
+                return None;
+            };
+            (predicate_leaf_type_at_offset(program, root, offset, module)? == access
+                && program.layout_of(access)?.size_bytes == 8)
+                .then_some(*pointee)
+        })
+    {
         return false;
     }
     if body

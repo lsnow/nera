@@ -476,6 +476,292 @@ mod tests {
     }
 }
 
+pub(in crate::verifier) fn covers_chain(
+    factory: &crate::verifier::inductive::boundary::caller::factory::Factory,
+    links: &[RawLink],
+) -> bool {
+    let n = factory.allocations().count();
+    // Physical allocation order need not agree with logical spine order.
+    let mut ordered = links.iter().collect::<Vec<_>>();
+    ordered.sort_unstable();
+    let covers = |(range, access), reverse: bool| {
+        let mut slots = ordered
+            .iter()
+            .copied()
+            .filter(|l| l.range == range && l.access == access);
+        (0..n).all(|i| {
+            let target = if reverse {
+                i.checked_sub(1)
+            } else {
+                (i + 1 < n).then_some(i + 1)
+            };
+            slots.next()
+                == Some(&RawLink {
+                    source: ResourceName::Fresh(i),
+                    range,
+                    access,
+                    target: target.map_or(LinkTarget::Null, |i| {
+                        LinkTarget::Base(ResourceName::Fresh(i))
+                    }),
+                })
+        }) && slots.next().is_none()
+    };
+    n > 0
+        && covers(factory.link(), false)
+        && factory.back_link().is_none_or(|cell| covers(cell, true))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SegmentExit {
+    Created,
+    Inserted,
+    Returned,
+    Released,
+}
+
+impl FunctionSummary {
+    pub(super) fn insertion_worlds(&self) -> bool {
+        let Some(proof) = &self.insertion else {
+            return false;
+        };
+        let Knowledge::Known(alts) = &self.normal_returns else {
+            return false;
+        };
+        let [a] = alts.as_slice() else { return false };
+        let [root, item] = self.input_resources.as_slice() else {
+            return false;
+        };
+        let input = |parameter| ResourceName::Input {
+            parameter,
+            payload_offsets: vec![],
+        };
+        let live = |r: &ResourcePostState| {
+            r.storage == ResourceStorage::Input
+                && r.region == root.region
+                && r.size == root.size
+                && r.alignment == root.alignment
+                && r.ownership == OwnershipState::Owned
+                && r.liveness == LivenessState::Live
+                && r.object_precise
+                && r.payloads
+                    .iter()
+                    .all(|p| matches!(p.state, SummaryMovePath::Moved))
+        };
+        let Some(shape) = &self.insertion_shape else {
+            return false;
+        };
+        if !self.audit_complete
+            || self.parameters.len() != 4
+            || self.results.len() != 2
+            || self.inductive.is_some()
+            || self.extraction.is_some()
+            || self.factory.is_some()
+            || self.recursion.is_some()
+            || !self.dependencies.is_empty()
+            || !self.call_uses.is_empty()
+            || !self.link_requirements.is_empty()
+            || self.effects != proof.effects
+            || self.effects != self.effects_shape
+            || self.effects.may_free != Knowledge::Known(vec![])
+            || self.faults.requirements != self.evidence_shape
+            || self
+                .faults
+                .requirements
+                .iter()
+                .any(|r| !r.status.is_proven())
+            || shape.inputs != self.inputs
+            || shape.resources != self.input_resources
+            || shape.exits != proof.exits
+            || root.name != input(0)
+            || item.name != input(2)
+            || !live(root)
+            || !live(item)
+            || !a.guard.is_empty()
+            || self.return_count != 2
+            || a.worlds.len() != 2
+            || self.world_shapes != a.worlds
+        {
+            return false;
+        }
+        // The second owner stays live inside the first, not released or
+        // replaced with a fresh allocation. The return token names input 0.
+        for (index, world) in a.worlds.iter().enumerate() {
+            let [r, x] = world.resources.as_slice() else {
+                return false;
+            };
+            let [ptr, perm] = world.values.as_slice() else {
+                return false;
+            };
+            let (SummaryValue::Pointer(p), SummaryValue::Permission(t)) = (&ptr.value, &perm.value)
+            else {
+                return false;
+            };
+            if world.return_evidence != index
+                || !world.links.is_empty()
+                || world.effects != proof.effects
+                || r.name != root.name
+                || x.name != item.name
+                || !live(r)
+                || !live(x)
+                || p.resource != Knowledge::Known(input(0))
+                || p.domain != SummaryDomain::Allocation
+                || p.slice_range.is_some()
+                || p.offset != U64Interval::exact(0)
+                || t.resource != p.resource
+                || t.authority != SummaryAuthority::Owner
+                || t.availability != PermissionAvailability::Available
+                || t.free != FreeCapability::Yes
+                || t.access != AccessPermission::Write
+                || !matches!(t.range, SummaryRange::Exact(bytes) if bytes.start() == 0 && bytes.end() == root.size)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Only a verified creation, insertion, exact restoration or whole-segment
+    /// consumption can be sealed. An ordinary owner ABI is insufficient.
+    pub(crate) fn segment_exit(&self) -> Option<SegmentExit> {
+        if self.state != SummaryState::Closed
+            || !self.audit_complete
+            || self.recursion.is_some()
+            || self.effects != self.effects_shape
+            || !self.link_requirements.is_empty()
+        {
+            return None;
+        }
+        if self.insertion.is_some() {
+            return (self.closed && self.projected_state == self.state && self.insertion_worlds())
+                .then_some(SegmentExit::Inserted);
+        }
+        if let Some(factory) = &self.factory {
+            return self
+                .factory_world(factory.allocations().count())
+                .then_some(SegmentExit::Created);
+        }
+        let package = self.inductive.as_ref()?;
+        let input = package.inputs.first()?;
+        if input.pointer != 0 || input.permission != 1 || !callable_profile(self) {
+            return None;
+        }
+        if package.consumes_segment {
+            return matches!(self.parameters.len(), 3 | 4).then_some(SegmentExit::Released);
+        }
+        if package.in_place
+            || package.consumes_head
+            || self.parameters.len() != 5
+            || self.parameters.last() != Some(&VirType::U64)
+            || self.effects.may_write != Knowledge::Known(vec![])
+            || self.effects.may_free != Knowledge::Known(vec![])
+        {
+            return None;
+        }
+        let Knowledge::Known(returns) = &self.normal_returns else {
+            return None;
+        };
+        let [source] = self.input_resources.as_slice() else {
+            return None;
+        };
+        let expected = ResourceName::Input {
+            parameter: 0,
+            payload_offsets: vec![],
+        };
+        // callable_profile already pairs every disposition with a distinct
+        // exit and the same pointer/permission. Check the complete allocation
+        // and the frozen per-exit facts before abstracting any child reads.
+        if source.name != expected || self.world_shapes.len() != self.return_count {
+            return None;
+        }
+        for world in returns.iter().flat_map(|a| &a.worlds) {
+            let [r] = world.resources.as_slice() else {
+                return None;
+            };
+            let [pointer, permission] = world.values.as_slice() else {
+                return None;
+            };
+            let (SummaryValue::Pointer(p), SummaryValue::Permission(q)) =
+                (&pointer.value, &permission.value)
+            else {
+                return None;
+            };
+            if self.world_shapes.get(world.return_evidence) != Some(world)
+                || r.name != expected
+                || r.storage != ResourceStorage::Input
+                || r.size != source.size
+                || r.liveness != LivenessState::Live
+                || r.ownership != OwnershipState::Owned
+                || !r.object_precise
+                || p.domain != SummaryDomain::Allocation
+                || p.slice_range.is_some()
+                || q.free != FreeCapability::Yes
+                || q.access != AccessPermission::Write
+                || !matches!(q.range,SummaryRange::Exact(range) if range.start()==0 && range.end()==source.size)
+            {
+                return None;
+            }
+        }
+        Some(SegmentExit::Returned)
+    }
+
+    pub(super) fn factory_world(&self, n: usize) -> bool {
+        let Knowledge::Known(returns) = &self.normal_returns else {
+            return false;
+        };
+        let [alternative] = returns.as_slice() else {
+            return false;
+        };
+        let [world] = alternative.worlds.as_slice() else {
+            return false;
+        };
+        let [root, ..] = world.resources.as_slice() else {
+            return false;
+        };
+        let [pointer, permission] = world.values.as_slice() else {
+            return false;
+        };
+        let id = Knowledge::Known(ResourceName::Fresh(0));
+        let Knowledge::Known(writes) = &self.effects.may_write else {
+            return false;
+        };
+        let written = writes
+            .iter()
+            .map(|w| &w.resource)
+            .collect::<std::collections::BTreeSet<_>>();
+        self.factory
+            .as_ref()
+            .is_some_and(|factory| covers_chain(factory, &world.links))
+            && self.parameters.is_empty()
+            && self.inputs.is_empty()
+            && self.input_resources.is_empty()
+            && self.inductive.is_none()
+            && self.extraction.is_none()
+            && self.return_count == 1
+            && world.return_evidence == 0
+            && self.world_shapes.as_slice() == std::slice::from_ref(world)
+            && self.effects == self.effects_shape
+            && world.effects == self.effects
+            && self.effects.may_free == Knowledge::Known(vec![])
+            && world.resources.len() == n
+            && n > 0
+            && world.resources.iter().enumerate().all(|(i, r)| {
+                r.name == ResourceName::Fresh(i)
+                    && written.contains(&r.name)
+                    && r.liveness == LivenessState::Live
+                    && r.ownership == OwnershipState::Owned
+                    && r.storage == ResourceStorage::Heap
+                    && r.size == root.size
+                    && r.alignment == root.alignment
+                    && r.object_precise
+                    && r.payloads
+                        .iter()
+                        .all(|p| matches!(p.state, SummaryMovePath::Moved))
+            })
+            && matches!(&pointer.value,SummaryValue::Pointer(p) if p.resource==id && p.offset.exact_value()==Some(0) && p.domain==SummaryDomain::Allocation && p.slice_range.is_none())
+            && matches!(&permission.value,SummaryValue::Permission(p) if p.resource==id && p.authority==SummaryAuthority::Owner && p.free==FreeCapability::Yes && p.access==AccessPermission::Write && p.availability==PermissionAvailability::Available && matches!(p.range,SummaryRange::Exact(r) if r.start()==0 && r.end()==root.size))
+    }
+}
+
 fn consuming_callable(
     summary: &FunctionSummary,
     package: &InductiveSummary,

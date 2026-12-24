@@ -1,0 +1,106 @@
+module search;
+
+pub opaque struct List { key:u64, prev:ptr<List>, next:ptr<List>, }
+
+predicate Path(root:ptr<List>,end:ptr<List>,before:ptr<List>) {
+    if (root == end) { }
+    else {
+        exists step:ptr<List>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Path(step,end,root);
+    }
+}
+
+pub fn create()->Own<List> {
+    let nil=null<List>();
+    let head=alloc<List>(1);
+    let tail=alloc<List>(1);
+    let first=alloc<List>(1);
+    let second=alloc<List>(1);
+    let h=&raw mut *head;
+    let a=&raw mut *first;
+    let b=&raw mut *second;
+    let z=&raw mut *tail;
+    head.key=0; head.prev=nil; head.next=a;
+    first.key=11; first.prev=h; first.next=b;
+    second.key=42; second.prev=a; second.next=z;
+    tail.key=0; tail.prev=b; tail.next=nil;
+    fold Path(nil,nil,z);
+    fold Path(tail,nil,b);
+    fold Path(second,nil,a);
+    fold Path(first,nil,h);
+    fold Path(head,nil,nil);
+    attach_owner(second,tail);
+    attach_owner(first,second);
+    attach_owner(head,first);
+    return head;
+}
+
+// Only interior items are eligible. The key never supplies permission.
+pub fn take(root:Own<List>,key:u64)->Own<List> {
+    let end=null<List>();
+    let a=&raw mut *root;
+    let middle=root.next;
+    if middle==end { return root; }
+    let item=detach_owner(root,middle);
+    let right=item.next;
+    if right==end { attach_owner(root,item); return root; }
+    if item.key==key {
+        let next=detach_owner(item,right);
+        root.next=right; next.prev=a;
+        item.prev=end; item.next=end;
+        attach_owner(root,next);
+        attach_owner(item,root);
+        return item;
+    }
+    let answer=take(item,key);
+    let addr=&raw mut *answer;
+    if addr==middle { attach_owner(root,answer); return root; }
+    let rest=detach_owner(answer,middle);
+    attach_owner(root,rest);
+    attach_owner(answer,root);
+    return answer;
+}
+
+pub fn walk(root:Own<List>,end:ptr<List>,before:ptr<List>,limit:u64)->Own<List>
+    requires Path(root,end,before);
+    ensures Path(result,end,before);
+{
+    let mut current=&raw mut *root;
+    let mut prior=before;
+    let mut seen=0;
+    while current!=end {
+        invariant seen<=limit;
+        if seen>=limit { return root; }
+        let view=&*current;
+        assert view.prev==prior;
+        let next=view.next;
+        prior=current;
+        current=next;
+        seen=seen+1;
+    }
+    return root;
+}
+
+pub fn destroy(root:Own<List>,end:ptr<List>,before:ptr<List>)->u64
+    requires Path(root,end,before);
+{
+    let address=&raw mut *root;
+    if address!=end {
+        unfold Path(root,end,before);
+        let saved=root.next;
+        if saved!=end {
+            let rest=detach_owner(root,saved);
+            free(root);
+            return destroy(rest,end,address);
+        } else {
+            free(root);
+            return 42;
+        }
+    } else {
+        unfold Path(root,end,before);
+        free(root);
+        return 42;
+    }
+}

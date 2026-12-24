@@ -198,6 +198,11 @@ impl SummaryRegistry {
             == summary.link_requirements
             && summary.link_requirements == summary.link_shape
             && self.proposing.is_none()
+            && summary
+                .factory
+                .as_ref()
+                .is_none_or(|proof| summary.factory_world(proof.allocations().count()))
+            && (summary.insertion.is_none() || summary.insertion_worlds())
             && (summary.extraction.is_none()
                 || (super::extraction::profile(summary) && summary.recursion.is_some()))
             && (summary.inductive.is_none()

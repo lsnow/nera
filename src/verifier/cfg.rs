@@ -359,6 +359,7 @@ impl FunctionReturnState {
 /// Final CFG result for one structurally validated VIR function.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionCfgAnalysis {
+    pub(super) insertion: Option<super::inductive::extraction::Insertion>,
     pub(crate) extraction: Option<super::summary::ExtractionSummary>,
     closure_audited: bool,
     loop_candidate_attempts: Vec<LoopCandidateAttempt>,
@@ -978,6 +979,14 @@ pub(super) fn analyze_function_cfg_with_summaries(
     }
     supplied.seed_scalar_origins();
     if let Some(registry) = registry
+        && crate::vir::inductive_interface::insertion_predicate(program.as_unit(), function)
+            .is_some()
+        && let Some(proof) =
+            extraction::analyze(program, function, contracts, config, registry, &supplied)
+    {
+        return Ok(proof);
+    }
+    if let Some(registry) = registry
         && (registry.proposing.is_some() || registry.is_inductive(&function.name))
         && crate::vir::inductive_interface::extraction_candidate(program.as_unit(), function)
     {
@@ -1318,6 +1327,7 @@ fn analyze_function_cfg_attempt(
     }
 
     Ok(FunctionCfgAnalysis {
+        insertion: None,
         extraction: None,
         closure_audited,
         loop_candidate_attempts: Vec::new(),
@@ -2015,6 +2025,36 @@ fn evaluate_block_step(
                         ),
                     )?);
                 }
+                if let Some(predicate) = contract.factory {
+                    let exported = super::inductive::boundary::caller::factory::Factory::export(
+                        &return_view,
+                        predicate,
+                        values,
+                    )
+                    .map(|(factory, view)| {
+                        predicate_exports
+                            .attached
+                            .extend(factory.allocations().skip(1));
+                        return_view = view;
+                    });
+                    obligations.push(cfg_obligation(
+                        program,
+                        block.id,
+                        CfgObligationOrigin::Return,
+                        VirLocation::Terminator {
+                            function: function.id,
+                            block: block.id,
+                        },
+                        ResourceObligation::predicate(
+                            ResourceObligationKind::PredicateInterfaceValid {
+                                predicate,
+                                ensures: true,
+                            },
+                            exported,
+                            span,
+                        ),
+                    )?);
+                }
                 for interface in contract.predicates.iter().filter(|i| i.metadata.ensures) {
                     let exported = interface.export_post(
                         &mut return_view,
@@ -2102,7 +2142,9 @@ fn evaluate_block_step(
                     state: transfer.state,
                     observation_state: contracts
                         .and_then(|cs| cs.get(function.contract))
-                        .filter(|c| c.observes_memory() || c.inductive.is_some())
+                        .filter(|c| {
+                            c.observes_memory() || c.inductive.is_some() || c.factory.is_some()
+                        })
                         .map(|_| state.clone()),
                     field_exports,
                     values: transfer.values,

@@ -11,15 +11,30 @@ pub(super) enum Action {
     Consume,
     /// Consume the source owner and produce an owner of the indexed protocol.
     Replace(usize),
+    /// A private by-value group is one linear caller token, not a public owner.
+    PackageCreate,
+    PackageMove(usize),
+    PackageSplit(usize),
+    PackageMerge {
+        second: usize,
+        dest: usize,
+    },
+    PackageRelease,
+    SegmentRelease(usize),
+    SegmentReturn,
+    SegmentExtract,
+    SegmentInsert,
 }
 pub(super) struct Protocol {
     pub ty: String,
-    pub predicate: String,
-    pub predicate_key: Key,
+    pub predicate: Option<String>,
+    pub key: Key,
     nominal: Key,
 }
+type Product = (Key, [(String, usize); 2]);
 pub(super) struct Imports {
     pub protocols: Vec<Protocol>,
+    pub products: Vec<Product>,
     pub words: BTreeMap<String, Key>,
     pub actions: BTreeMap<String, (Key, usize, Action)>,
     pub capacity: u64,
@@ -34,6 +49,8 @@ impl Imports {
         let mut modules = BTreeSet::new();
         let mut types = BTreeMap::new();
         let mut predicates = vec![];
+        let mut protocols = vec![];
+        let mut pairs = vec![];
         let mut functions = vec![];
         for (import, span) in &ast.imports {
             let (path, local) = import
@@ -57,7 +74,20 @@ impl Imports {
                 name: local.into(),
             };
             if module.summary.opaque_types().contains(&key) {
-                types.insert(key, local);
+                if module.summary.contracts().packages.contains(&key)
+                    || module.summary.contracts().segments.contains(&key)
+                {
+                    protocols.push(Protocol {
+                        ty: local.into(),
+                        predicate: None,
+                        key: key.clone(),
+                        nominal: key,
+                    });
+                } else {
+                    types.insert(key, local);
+                }
+            } else if let Some(parts) = module.summary.contracts().products.get(&key) {
+                pairs.push((key, parts));
             } else if let Some(params) = module.summary.contracts().predicates.get(&key) {
                 let [Ty::Nominal(nominal)] = params.as_slice() else {
                     return Err(Error::Import(import.clone()));
@@ -82,20 +112,30 @@ impl Imports {
         }
         // Pair by qualified identity, never declaration order. Two predicates
         // for one type would make a local owner token ambiguous.
-        let mut protocols = vec![];
         for (predicate_key, predicate, nominal) in predicates {
             let ty = types
                 .remove(nominal)
                 .ok_or(reject("missing or ambiguous opaque type import"))?;
             protocols.push(Protocol {
                 ty: ty.into(),
-                predicate: predicate.into(),
-                predicate_key,
+                predicate: Some(predicate.into()),
+                key: predicate_key,
                 nominal: nominal.clone(),
             });
         }
         if !types.is_empty() {
             return Err(reject("missing predicate import"));
+        }
+        let mut products = vec![];
+        for (key, parts) in pairs {
+            let component = |(field, ty): &(String, Key)| {
+                let id = protocols
+                    .iter()
+                    .position(|p| p.predicate.is_none() && &p.nominal == ty)
+                    .ok_or(reject("missing product component import"))?;
+                Ok((field.clone(), id))
+            };
+            products.push((key, [component(&parts[0])?, component(&parts[1])?]));
         }
         let mut actions = BTreeMap::new();
         let mut words = BTreeMap::new();
@@ -105,7 +145,7 @@ impl Imports {
                 words.insert(local.into(), f.identity.clone());
                 continue;
             }
-            let (index, action) = classify(f, module, &protocols).ok_or_else(|| {
+            let (index, action) = classify(f, module, &protocols, &products).ok_or_else(|| {
                 d.target(&f.identity);
                 Error::Import(local.into())
             })?;
@@ -119,6 +159,7 @@ impl Imports {
         }
         Ok(Self {
             protocols,
+            products,
             words,
             actions,
             capacity,
@@ -188,20 +229,182 @@ pub(super) fn upper_bound(clause: &Clause) -> bool {
         Term::Observe(Observation::Entry(1) | Observation::Value(Parameter(1)))
     )
 }
+fn package_action(
+    f: &InterfaceFunction,
+    m: &ImportAssumption,
+    protocols: &[Protocol],
+    products: &[Product],
+    c: &FunctionContract,
+) -> Option<(usize, Action)> {
+    if !c.requires.is_empty()
+        || !c.ensures.is_empty()
+        || c.reads.is_some()
+        || c.writes.is_some()
+        || !c.entry_trust.is_empty()
+        || c.sealed_slice.is_some()
+        || f.calling_convention != crate::HirCallingConvention::Nera
+        || f.borrow_result.is_some()
+        || !f.borrow_result_alternatives.is_empty()
+    {
+        return None;
+    }
+    let e = m.effects.get(&f.identity)?;
+    let exit = m.exits.get(&f.identity)?;
+    let touched = e.may_read.union(&e.may_write);
+    use EffectTarget::{Fresh, Parameter as Input, ResultBuffer};
+    let resolve = |key: &Key| {
+        let index = protocols
+            .iter()
+            .position(|p| p.predicate.is_none() && &p.nominal == key)?;
+        (m.summary.opaque_types().contains(key) && m.summary.contracts().packages.contains(key))
+            .then_some(index)
+    };
+    if matches!(
+        exit,
+        SealedExit::SegmentCreated
+            | SealedExit::SegmentReleased
+            | SealedExit::SegmentReturned
+            | SealedExit::SegmentExtracted
+            | SealedExit::SegmentInserted
+    ) {
+        let (ty, op) = match (f.parameters.as_slice(), &f.result, exit) {
+            ([], Ty::Own(t), SealedExit::SegmentCreated)
+                if e.may_free.is_empty() && touched.clone().all(|t| *t == Fresh) =>
+            {
+                (t, Action::PackageCreate)
+            }
+            ([Ty::Own(t), Ty::Own(item)], Ty::Own(dest), SealedExit::SegmentInserted)
+                if t == dest
+                    && t == item
+                    && e.may_free.is_empty()
+                    && e.may_read == [Input(0)].into()
+                    && e.may_write == [Input(0), Input(1)].into() =>
+            {
+                (t, Action::SegmentInsert)
+            }
+            ([Ty::Own(t), Ty::Integer(I::U64)], Ty::Own(dest), SealedExit::SegmentExtracted)
+                if t == dest
+                    && e.may_free.is_empty()
+                    && e.may_read == [Input(0)].into()
+                    && e.may_write == [Input(0)].into() =>
+            {
+                (t, Action::SegmentExtract)
+            }
+            ([Ty::Own(t), coordinates @ ..], Ty::Integer(I::U64), SealedExit::SegmentReleased)
+                if matches!(coordinates.len(), 1 | 2)
+                    && coordinates
+                        .iter()
+                        .all(|ty| matches!(ty,Ty::RawPointer{pointee,..} if pointee==t))
+                    && e.may_free == [Input(0)].into()
+                    && touched.clone().all(|t| *t == Input(0)) =>
+            {
+                (t, Action::SegmentRelease(coordinates.len()))
+            }
+            (
+                [
+                    Ty::Own(t),
+                    Ty::RawPointer { pointee: end, .. },
+                    Ty::RawPointer {
+                        pointee: before, ..
+                    },
+                    Ty::Integer(I::U64),
+                ],
+                Ty::Own(dest),
+                SealedExit::SegmentReturned,
+            ) if t == end
+                && t == before
+                && t == dest
+                && e.may_free.is_empty()
+                && e.may_write.is_empty()
+                && e.may_read.iter().all(|x| *x == Input(0)) =>
+            {
+                (t, Action::SegmentReturn)
+            }
+            _ => return None,
+        };
+        let Ty::Nominal(key) = ty.as_ref() else {
+            return None;
+        };
+        let index = protocols
+            .iter()
+            .position(|p| p.predicate.is_none() && &p.nominal == key)?;
+        return (m.summary.opaque_types().contains(key)
+            && m.summary.contracts().segments.contains(key))
+        .then_some((index, op));
+    }
+    let (key, op) = match (f.parameters.as_slice(), &f.result, exit) {
+        ([], Ty::Nominal(key), SealedExit::PackageCreated)
+            if e.may_free.is_empty()
+                && touched
+                    .clone()
+                    .all(|t| matches!(t, Fresh | ResultBuffer(0))) =>
+        {
+            (key, Action::PackageCreate)
+        }
+        ([Ty::Nominal(key)], Ty::Nominal(dest), SealedExit::PackageReturned)
+            if e.may_free.is_empty()
+                && touched
+                    .clone()
+                    .all(|t| matches!(t, Input(0) | ResultBuffer(0))) =>
+        {
+            (key, Action::PackageMove(resolve(dest)?))
+        }
+        ([Ty::Nominal(key)], Ty::Nominal(dest), SealedExit::PackageSplit)
+            if e.may_free.is_empty()
+                && touched
+                    .clone()
+                    .all(|t| matches!(t, Input(0) | ResultBuffer(0))) =>
+        {
+            let parts = products.iter().position(|(k, _)| k == dest)?;
+            if !m.summary.contracts().products.contains_key(dest) {
+                return None;
+            }
+            (key, Action::PackageSplit(parts))
+        }
+        ([Ty::Nominal(key), Ty::Nominal(other)], Ty::Nominal(dest), SealedExit::PackageMerged)
+            if e.may_free.is_empty()
+                && touched
+                    .clone()
+                    .all(|t| matches!(t, Input(0 | 1) | ResultBuffer(0))) =>
+        {
+            (
+                key,
+                Action::PackageMerge {
+                    second: resolve(other)?,
+                    dest: resolve(dest)?,
+                },
+            )
+        }
+        ([Ty::Nominal(key)], Ty::Integer(I::U64), SealedExit::PackageReleased)
+            if e.may_free == [Input(0)].into() && touched.clone().all(|t| *t == Input(0)) =>
+        {
+            (key, Action::PackageRelease)
+        }
+        _ => return None,
+    };
+    Some((resolve(key)?, op))
+}
+
 fn classify(
     f: &InterfaceFunction,
     m: &ImportAssumption,
     protocols: &[Protocol],
+    products: &[Product],
 ) -> Option<(usize, Action)> {
     let c = m.summary.contracts().functions.get(&f.identity)?;
     let resolve = |key: &Key| {
-        let index = protocols.iter().position(|p| &p.predicate_key == key)?;
+        let index = protocols
+            .iter()
+            .position(|p| p.predicate.is_some() && &p.key == key)?;
         let protocol = &protocols[index];
         let ty = Ty::Nominal(protocol.nominal.clone());
         (m.summary.opaque_types().contains(&protocol.nominal)
             && m.summary.contracts().predicates.get(key)?.as_slice() == std::slice::from_ref(&ty))
         .then_some((index, ty))
     };
+    if c.predicates.is_empty() {
+        return package_action(f, m, protocols, products, c);
+    }
     let predicate = &c.predicates.first()?.predicate;
     let (index, ty) = resolve(predicate)?;
     let effects = m.effects.get(&f.identity)?;

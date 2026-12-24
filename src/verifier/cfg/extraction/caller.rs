@@ -33,7 +33,10 @@ pub(in crate::verifier::cfg) fn call(
         return None;
     }
     let callee = program.runtime().functions.iter().find(|f| f.id == id)?;
-    if !crate::vir::inductive_interface::extraction_candidate(program.as_unit(), callee) {
+    let insertion = crate::vir::inductive_interface::insertion_predicate(program.as_unit(), callee);
+    if insertion.is_none()
+        && !crate::vir::inductive_interface::extraction_candidate(program.as_unit(), callee)
+    {
         return None;
     }
     let span = op.source_span;
@@ -61,7 +64,15 @@ pub(in crate::verifier::cfg) fn call(
         .registry
         .filter(|r| !r.is_inductive(&target.symbol))
         .and_then(|r| r.get(target))
-        .filter(|s| summary::extraction::authorized(s));
+        .filter(|s| match insertion {
+            Some(predicate) => {
+                s.segment_exit() == Some(summary::SegmentExit::Inserted)
+                    && s.insertion
+                        .as_ref()
+                        .is_some_and(|proof| proof.predicate == predicate)
+            }
+            None => summary::extraction::authorized(s),
+        });
     let mut obligations = vec![ResourceObligation::new(
         ResourceObligationKind::CallContractAvailable {
             contract: target.contract,
@@ -76,10 +87,20 @@ pub(in crate::verifier::cfg) fn call(
     let mut outcome = CallSummaryOutcome::NotClosed;
     let mut states = Vec::new();
     if let Some(body) = body {
-        let interface = body.extraction.as_ref().unwrap();
         observation.dependency = Some(body.binding.clone());
         outcome = CallSummaryOutcome::Preconditions;
-        let prepared = extraction::begin(state, program, site, arguments, interface);
+        let (predicate, prepared) = if let Some(proof) = &body.insertion {
+            (
+                proof.predicate,
+                extraction::insert(state, program, site, proof, &mut Default::default()),
+            )
+        } else {
+            let interface = body.extraction.as_ref().unwrap();
+            (
+                interface.predicate,
+                extraction::begin(state, program, site, arguments, interface),
+            )
+        };
         let ok = prepared.as_ref().map(|_| ()).map_err(|e| {
             if matches!(e, extraction::ExtractionFailure::Budget) {
                 PredicateError::Budget
@@ -89,7 +110,7 @@ pub(in crate::verifier::cfg) fn call(
         });
         obligations.push(ResourceObligation::predicate(
             ResourceObligationKind::PredicateInterfaceValid {
-                predicate: interface.predicate,
+                predicate,
                 ensures: false,
             },
             ok,
@@ -111,10 +132,25 @@ pub(in crate::verifier::cfg) fn call(
                         span,
                     ));
                 }
-                let values = results
+                let mut values = results
                     .iter()
                     .map(|r| call.state.value(r.id).copied())
                     .collect::<Option<Vec<_>>>()?;
+                if call.item.is_some() {
+                    // The new root is already reserved in the installed package.
+                    // The actual ABI must return precisely the moved root token.
+                    let AbstractValue::Permission(root) = *call.before.value(arguments[1])? else {
+                        return None;
+                    };
+                    if values.get(1)
+                        != Some(&AbstractValue::Permission(
+                            root.with_availability(crate::PermissionAvailability::Consumed),
+                        ))
+                    {
+                        return None;
+                    }
+                    values[1] = AbstractValue::Permission(root);
+                }
                 if !obligations.iter().all(ResourceObligation::is_proven)
                     || !contract::check_postconditions(&call.state, &values, contract)
                         .iter()
@@ -122,12 +158,20 @@ pub(in crate::verifier::cfg) fn call(
                 {
                     return None;
                 }
-                let resources = call
+                let mut resources = call
                     .members
                     .iter()
                     .enumerate()
                     .map(|(i, &p)| substitution(state, AbstractValue::Pointer(p), i != 0))
                     .collect::<Option<Vec<_>>>()?;
+                if let Some(item) = call.item {
+                    let mut member = substitution(state, AbstractValue::Pointer(item), false)?;
+                    member.formal = ResourceName::Input {
+                        parameter: 2,
+                        payload_offsets: vec![],
+                    };
+                    resources.push(member);
+                }
                 let mut events = Vec::new();
                 for (footprint, kind) in [
                     (&body.effects.may_read, EffectKind::Read),
@@ -145,6 +189,12 @@ pub(in crate::verifier::cfg) fn call(
                                 parameter: 0,
                                 payload_offsets,
                             } if payload_offsets.is_empty() => &call.members[..1],
+                            ResourceName::Input {
+                                parameter: 2,
+                                payload_offsets,
+                            } if payload_offsets.is_empty() && call.item.is_some() => {
+                                call.item.as_slice()
+                            }
                             ResourceName::InductiveChild { parameter: 0 } => &call.members[1..],
                             _ => return None,
                         };
@@ -182,7 +232,7 @@ pub(in crate::verifier::cfg) fn call(
             })();
             obligations.push(ResourceObligation::predicate(
                 ResourceObligationKind::PredicateInterfaceValid {
-                    predicate: interface.predicate,
+                    predicate,
                     ensures: true,
                 },
                 installed.ok_or(PredicateError::UnprovedRepresentation),

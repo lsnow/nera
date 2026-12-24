@@ -75,6 +75,7 @@ fn state_with_logic(logic: PredicateLogic<VirMemoryAccess>) -> ResourceState {
                         initialized: vec![(0, 8)],
                     }],
                     bounds: vec![],
+                    links: vec![],
                     prefixes: vec![],
                     witnesses: vec![],
                 },

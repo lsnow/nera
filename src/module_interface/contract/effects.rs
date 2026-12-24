@@ -1,6 +1,7 @@
 //! Local observations, separate from the declared bounds. These come from
 //! one closed verification and cannot authorize an independent call.
 use super::*;
+mod package;
 use crate::verifier::summary::{
     Knowledge, ResourceName, SummaryEffects, SummaryFootprint, SummaryRange, SummaryState,
 };
@@ -49,6 +50,21 @@ pub enum SealedExit {
     ReleasedInput,
     LiveInput,
     InputView,
+    /// Complete by-value package transitions; never a claim about just the ABI buffer.
+    PackageCreated,
+    PackageReturned,
+    PackageSplit,
+    PackageMerged,
+    PackageReleased,
+    SegmentCreated,
+    /// Compare the returned address with the original root. Equality
+    /// restores the input; inequality requires unpacking that root from
+    /// the selected original member before it can be used independently.
+    SegmentExtracted,
+    /// The second input is an independent member, not another segment.
+    SegmentInserted,
+    SegmentReturned,
+    SegmentReleased,
 }
 type Effects = (BTreeMap<Key, ObservedEffects>, BTreeMap<Key, SealedExit>);
 
@@ -157,12 +173,106 @@ pub(crate) fn module_effects(
         {
             return Err(invalid("effects require a complete unspecialized summary"));
         }
+        if !summary.contracts().segments.is_empty() {
+            // Only the sealed, all-descendants disposition permits folding
+            // child effects into the owner's logical footprint.
+            use crate::verifier::summary::SegmentExit;
+            let (exit, members) = match body.segment_exit() {
+                Some(SegmentExit::Created) => (SealedExit::SegmentCreated, BTreeMap::new()),
+                Some(SegmentExit::Inserted) => (
+                    SealedExit::SegmentInserted,
+                    BTreeMap::from([(ResourceName::InductiveChild { parameter: 0 }, 0)]),
+                ),
+                Some(role @ (SegmentExit::Released | SegmentExit::Returned)) => (
+                    if role == SegmentExit::Released {
+                        SealedExit::SegmentReleased
+                    } else {
+                        SealedExit::SegmentReturned
+                    },
+                    BTreeMap::from([(ResourceName::InductiveChild { parameter: 0 }, 0)]),
+                ),
+                None if crate::verifier::summary::authorized_extraction(body)
+                    && body.extraction.as_ref().is_some_and(|proof| {
+                        let unit = analysis.frontend().vir().unwrap().as_unit();
+                        runtime
+                            .functions
+                            .iter()
+                            .find(|g| g.id == id)
+                            .is_some_and(|g| {
+                                crate::vir::inductive_interface::keyed_predicate(unit, g)
+                                    == Some(proof.predicate)
+                            })
+                    }) =>
+                {
+                    (
+                        SealedExit::SegmentExtracted,
+                        BTreeMap::from([(ResourceName::InductiveChild { parameter: 0 }, 0)]),
+                    )
+                }
+                None => return Err(invalid("incomplete segment exit or effects")),
+            };
+            exits.insert(key.clone(), exit);
+            result.insert(
+                key,
+                project_with_members(&body.effects, abi.parameters(), abi.results(), &members)?,
+            );
+            continue;
+        }
         // The physical ABI names only the head. Publishing that footprint
         // alone would silently omit the recursive release obligation.
-        if body.inductive.as_ref().is_some_and(|p| p.consumes_segment) {
+        if body.extraction.is_some()
+            || body.segment_exit().is_some()
+            || body.inductive.as_ref().is_some_and(|p| p.consumes_segment)
+        {
             return Err(invalid(
                 "recursive segment effects require a package interface",
             ));
+        }
+        let signature = summary
+            .module()
+            .functions
+            .iter()
+            .find(|s| s.identity == key)
+            .ok_or(invalid("missing public operation"))?;
+        let is_package = |ty: &InterfaceType| matches!(ty,InterfaceType::Nominal(n) if summary.contracts().packages.contains(n));
+        let takes = signature.parameters.iter().any(is_package);
+        let returns = is_package(&signature.result);
+        if takes || returns {
+            let layout = |ty| {
+                projector
+                    .hir
+                    .layout_of(ty)
+                    .ok_or(invalid("missing package layout"))
+            };
+            let inputs = f
+                .signature
+                .parameters
+                .iter()
+                .copied()
+                .map(layout)
+                .collect::<Result<Vec<_>>>()?;
+            let product = projector.product_fields(owner, f.signature.return_type);
+            let parts = product
+                .into_iter()
+                .flatten()
+                .map(|id| {
+                    layout(
+                        projector
+                            .hir
+                            .field(id)
+                            .ok_or(invalid("missing product field"))?
+                            .ty,
+                    )
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let output = (returns || product.is_some())
+                .then(|| layout(f.signature.return_type))
+                .transpose()?;
+            let (exit, effects) = package::audit(body, abi, &inputs, output, &parts)
+                .ok_or(invalid("incomplete package exit or effects"))?;
+            exits.insert(key.clone(), exit);
+            result.insert(key, effects);
+            continue;
         }
         if let Some(fact) = sealed_exit(body) {
             exits.insert(key.clone(), fact);
@@ -183,7 +293,17 @@ fn project(
     parameters: &[crate::VirAbiBinding],
     results: &[crate::VirAbiBinding],
 ) -> Result<ObservedEffects> {
+    project_with_members(effects, parameters, results, &BTreeMap::new())
+}
+
+fn project_with_members(
+    effects: &SummaryEffects,
+    parameters: &[crate::VirAbiBinding],
+    results: &[crate::VirAbiBinding],
+    members: &BTreeMap<ResourceName, u32>,
+) -> Result<ObservedEffects> {
     let target = |resource: &ResourceName| match resource {
+        id if members.contains_key(id) => Ok(EffectTarget::Parameter(members[id])),
         ResourceName::Fresh(_) => Ok(EffectTarget::Fresh),
         ResourceName::Input {
             parameter,

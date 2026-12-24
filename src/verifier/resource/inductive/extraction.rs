@@ -2,7 +2,7 @@
 //! is distinct from the atomic transfer on an existing caller package. Neither
 //! is a published summary; the segment equation alone never supplies slots.
 use super::*;
-use crate::predicate_logic::auxiliary::induction::segment_shape;
+use crate::predicate_logic::auxiliary::induction::{segment_shape, traversal_shape};
 use crate::{
     ResolvedVirUnit, VirAbiValue, VirBlockId, VirConstant, VirFieldId, VirFunction, VirFunctionId,
     VirInstruction as I, VirIntegerPredicate, VirInterfaceTransfer, VirLocation, VirPointerKind,
@@ -12,7 +12,10 @@ use crate::{
 mod caller;
 mod induction;
 pub use caller::{ExtractionBoundary, OutputSites, replay_extraction_boundary};
-pub(in crate::verifier) use induction::paths;
+pub(in crate::verifier) use induction::{
+    insert::{Insertion, insertion_paths},
+    paths,
+};
 mod step;
 use crate::verifier::summary::{
     Knowledge, ResourceName, SummaryEffects, SummaryFootprint, SummaryRange,
@@ -23,6 +26,8 @@ mod boundary;
 pub(in crate::verifier::resource) use boundary::Obligation;
 pub(in crate::verifier) use boundary::begin;
 mod transition;
+pub(super) use transition::Residual;
+pub(in crate::verifier) use transition::insert;
 pub use transition::{ExtractionTransfer, transfer_segment_extraction};
 
 #[cfg(test)]
@@ -50,25 +55,26 @@ pub enum ExtractionFailure {
 }
 use ExtractionFailure as Error;
 
+#[derive(Clone, Copy)]
 struct Layout {
     node: VirMemoryAccess,
     forward: VirFieldId,
     backward: VirFieldId,
     raw: VirMemoryAccess,
+    key: Option<(VirFieldId, VirMemoryAccess, ByteRange)>,
 }
 
 fn charge(budget: &mut LogicBudget, n: usize) -> Result<(), Error> {
     budget.charge(n).map_err(|_| Error::Budget)
 }
 
-fn layout(
+fn link_layout(
     unit: &ResolvedVirUnit<'_>,
-    f: &VirFunction,
     definition: &InductiveDefinition<VirMemoryAccess>,
     budget: &mut LogicBudget,
 ) -> Result<Layout, Error> {
     let memory = unit.runtime().memory;
-    let segment = segment_shape(definition).ok_or(Error::Profile)?;
+    let segment = traversal_shape(definition).ok_or(Error::Profile)?;
     let shape = definition
         .validate(&crate::vir::inductive_schema::Schema(memory), budget)
         .map_err(|e| {
@@ -110,6 +116,30 @@ fn layout(
     {
         return Err(Error::Profile);
     }
+    Ok(Layout {
+        node,
+        forward,
+        backward,
+        raw,
+        key: None,
+    })
+}
+
+fn layout(
+    unit: &ResolvedVirUnit<'_>,
+    f: &VirFunction,
+    definition: &InductiveDefinition<VirMemoryAccess>,
+    budget: &mut LogicBudget,
+) -> Result<Layout, Error> {
+    let Layout {
+        node,
+        forward,
+        backward,
+        raw,
+        ..
+    } = link_layout(unit, definition, budget)?;
+    let memory = unit.runtime().memory;
+    let segment = traversal_shape(definition).ok_or(Error::Profile)?;
     let abi = &unit
         .runtime()
         .abis
@@ -120,7 +150,72 @@ fn layout(
         return Err(Error::Profile);
     };
     let ptr = VirType::Pointer { access: node };
-    if f.signature.parameters != [ptr, VirType::Permission, ptr]
+    let key = if f.signature.parameters.last() == Some(&VirType::U64) {
+        let VirAbiValue::Scalar {
+            access,
+            ty: VirType::U64,
+        } = target.value()
+        else {
+            return Err(Error::Profile);
+        };
+        if !matches!(
+            memory.kind(access.ty),
+            Some(VirMemoryTypeKind::Integer(crate::VirIntegerType::U64))
+        ) || segment.last.is_some()
+            || segment.before.is_none()
+        {
+            return Err(Error::Profile);
+        }
+        // Identify the actual typed selector slot from the callee, not a
+        // preferred field, offset, or value seen at a particular call site.
+        let mut key = None;
+        for op in f.blocks.iter().flat_map(|b| &b.instructions) {
+            charge(budget, 1)?;
+            if let I::FieldAddress {
+                owner,
+                field,
+                field_access,
+                ..
+            } = op.instruction
+                && owner == node
+                && field_access == *access
+                && key.replace(field).is_some_and(|old| old != field)
+            {
+                return Err(Error::Profile);
+            }
+        }
+        let field = key.ok_or(Error::Profile)?;
+        let offset = memory
+            .layout(node.layout)
+            .ok_or(Error::Profile)?
+            .fields
+            .iter()
+            .find(|s| s.field == field)
+            .ok_or(Error::Profile)?
+            .offset_bytes;
+        let bytes = ByteRange::from_start_and_length(
+            offset,
+            memory
+                .layout(access.layout)
+                .ok_or(Error::Profile)?
+                .size_bytes,
+        )
+        .map_err(|_| Error::Profile)?;
+        Some((field, *access, bytes))
+    } else {
+        if segment.last.is_none()
+            || !matches!(target.value(),VirAbiValue::Scalar{access,..} if *access==raw)
+        {
+            return Err(Error::Profile);
+        }
+        None
+    };
+    if f.signature.parameters
+        != [
+            ptr,
+            VirType::Permission,
+            if key.is_some() { VirType::U64 } else { ptr },
+        ]
         || f.signature.results != [ptr, VirType::Permission]
         || root.parameter_slots() != [0, 1]
         || target.parameter_slots() != [2]
@@ -130,7 +225,6 @@ fn layout(
         || root.interface().transfer != VirInterfaceTransfer::Move
         || returned.interface().transfer != VirInterfaceTransfer::Move
         || !matches!(root.value(),VirAbiValue::Pointer{access,pointee} if *pointee==node && matches!(memory.kind(access.ty),Some(VirMemoryTypeKind::Pointer{kind:VirPointerKind::Own,..})))
-        || !matches!(target.value(),VirAbiValue::Scalar{access,..} if *access==raw)
     {
         return Err(Error::Profile);
     }
@@ -139,13 +233,15 @@ fn layout(
         forward,
         backward,
         raw,
+        key,
     })
 }
 
 /// Replay the *body* under a conditional structural premise: a nonempty,
 /// null-terminated, finite segment of initialized, disjoint whole heap owners,
 /// no loans, each nonempty direct child attached exactly once and the last
-/// slot empty. The raw selector is comparison-only. The definition is typed
+/// slot empty. The selector is comparison-only (a raw address or a word
+/// compared with the actual direct child's initialized field). The definition is typed
 /// syntax revalidated here, not an imported predicate instance.
 ///
 /// Miss returns the input. Hit returns the removed owner with both links null
@@ -296,8 +392,10 @@ fn replay(
                 .find(|f| f.field == field)
                 .ok_or(Error::Profile)?
                 .offset_bytes;
-            let range =
-                ByteRange::from_start_and_length(offset, size).map_err(|_| Error::Profile)?;
+            let range = match layout.key {
+                Some((key, _, bytes)) if field == key => bytes,
+                _ => ByteRange::from_start_and_length(offset, size).map_err(|_| Error::Profile)?,
+            };
             result.push(SummaryFootprint {
                 resource: if root {
                     ResourceName::Input {

@@ -1,0 +1,18 @@
+module held;
+use double::List;
+use double::create;
+use double::walk;
+use double::destroy;
+
+fn main()->u64 {
+    let left=create();
+    let right=create();
+    let limit=1;
+    let first=walk(left,null<List>(),null<List>(),limit);
+    let second=walk(right,null<List>(),null<List>(),0);
+    let moved=first;
+    let ignored=destroy(second,null<List>(),null<List>());
+    let again=walk(moved,null<List>(),null<List>(),8);
+    let value=destroy(again,null<List>(),null<List>());
+    return value;
+}

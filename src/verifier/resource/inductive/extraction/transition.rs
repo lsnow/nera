@@ -3,9 +3,35 @@
 //! root, or with the returned slot mistaken for an ordinary field, escapes.
 use super::*;
 use crate::VirBasicBlock;
-use decomposition::{DecompositionRequest, check_decomposition};
+use crate::verifier::inductive::boundary::caller::factory;
+use decomposition::{DecompositionRequest, check_path};
 use step::Node;
+mod insert;
 mod unpack;
+pub(in crate::verifier) use insert::insert;
+
+/// Issued only by rebuilding a checked imported chain. Bind every output
+/// physical allocation to its actual new constructor edge, including the
+/// terminal Base. This is not an alternative raw reachability predicate.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::verifier::resource::inductive) struct Residual(
+    Vec<(
+        InductiveInstanceId,
+        AbstractAllocationId,
+        InductiveInstanceId,
+    )>,
+);
+impl Residual {
+    pub(in crate::verifier::resource::inductive) fn matches(
+        &self,
+        depth: usize,
+        length: usize,
+        id: InductiveInstanceId,
+        step: &super::super::step::HeadTail,
+    ) -> bool {
+        self.0.len() == length && self.0.get(depth) == Some(&(id, step.allocation, step.tail))
+    }
+}
 
 #[derive(Debug)]
 pub struct ExtractionTransfer {
@@ -48,6 +74,10 @@ fn spine<'a>(
     let root = state
         .inductive_predicate_instance(request.holder)
         .ok_or(Error::Profile)?;
+    let imported = matches!(
+        step_of(root)?.allocation,
+        AbstractAllocationId::SummaryInstance { resource: 0, .. }
+    );
     let mut node = root;
     let mut parent = None;
     let mut ids = BTreeSet::new();
@@ -61,7 +91,11 @@ fn spine<'a>(
             || head.storage.is_some()
             || head.pointer.domain() != crate::VirPointerDomain::Allocation
             || head.pointer.slice_footprint().is_some()
-            || !matches!(head.allocation, AbstractAllocationId::VirAllocationSite(_))
+            || !matches!(
+                (imported, head.allocation),
+                (false, AbstractAllocationId::VirAllocationSite(_))
+                    | (true, AbstractAllocationId::SummaryInstance { .. })
+            )
         {
             return Err(Error::Profile);
         }
@@ -79,8 +113,11 @@ fn spine<'a>(
         return Err(Error::Profile);
     }
     request.cut = node.id;
-    let path = check_decomposition(state, request, budget).map_err(resource)?;
-    let shape = segment_shape(&root.definition.body).ok_or(Error::Profile)?;
+    let path = check_path(state, request, budget).map_err(resource)?;
+    let shape = traversal_shape(&root.definition.body).ok_or(Error::Profile)?;
+    if imported != shape.last.is_none() || shape.before.is_none() {
+        return Err(Error::Profile);
+    }
     let end = witness::value(&root.arguments[shape.end], budget).map_err(resource)?;
     if !matches!(end, BranchValue::Address{value,..} if value.is_exact_null()) {
         return Err(Error::Profile);
@@ -192,7 +229,6 @@ pub fn transfer_segment_extraction(
         || !input.predicates.finite.is_empty()
         || input.predicates.contains(&removed)
         || root.memory != *runtime.memory
-        || unit.application_entry() != Some(function)
         || !input.loans.is_empty()
     {
         return Err(Error::Profile);
@@ -203,6 +239,11 @@ pub fn transfer_segment_extraction(
         .iter()
         .find(|f| f.id == function)
         .ok_or(Error::Profile)?;
+    if unit.application_entry() != Some(function)
+        && !crate::vir::inductive_interface::segment_computation(unit.as_unit(), f)
+    {
+        return Err(Error::Profile);
+    }
     charge(budget, f.blocks.len())?;
     let blocks: BTreeMap<_, _> = f.blocks.iter().map(|b| (b.id, b)).collect();
     let b = *blocks.get(&block).ok_or(Error::Profile)?;
@@ -224,7 +265,37 @@ pub fn transfer_segment_extraction(
     let callee = runtime
         .call_target_id(target)
         .ok_or(Error::Instruction(call))?;
-    check_body(unit, root, callee, module, budget)?;
+    let imported = matches!(
+        step_of(root)?.allocation,
+        AbstractAllocationId::SummaryInstance { resource: 0, .. }
+    );
+    // Only a complete imported construction can cross this module boundary.
+    // Dispatch stays bound to the real callee and private declaration, never
+    // to a caller-supplied module ID or a diagnostic resource mapping.
+    let module = if imported {
+        if unit.application_entry() != Some(function) {
+            return Err(Error::Profile);
+        }
+        factory::check_frame(input).map_err(|e| resource(InductiveCheckError::Resource(e)))?;
+        root.definition.module
+    } else {
+        module
+    };
+    let body = check_body(unit, root, callee, module, budget)?;
+    let key = if imported {
+        if crate::vir::inductive_interface::keyed_predicate(unit.as_unit(), body)
+            != Some(root.declaration())
+        {
+            return Err(Error::Profile);
+        }
+        Some(
+            layout(unit, body, &root.definition.body, budget)?
+                .key
+                .ok_or(Error::Profile)?,
+        )
+    } else {
+        None
+    };
     let request = DecompositionRequest {
         holder,
         instance,
@@ -233,8 +304,30 @@ pub fn transfer_segment_extraction(
     };
     let path = audited_spine(input, request, None, budget)?;
     let head = step_of(root)?;
-    let Some(AbstractValue::Pointer(selector)) = input.value(*selector) else {
-        return Err(Error::Instruction(call));
+    let selector = input.value(*selector).ok_or(Error::Instruction(call))?;
+    let matches = |item: &InductiveInstance| -> Result<bool, Error> {
+        let step = step_of(item)?;
+        match (key, selector) {
+            (None, AbstractValue::Pointer(p)) => {
+                current_address_equality(input, step.pointer, *p).ok_or(Error::Instruction(call))
+            }
+            (Some((_, access, range)), AbstractValue::U64(word)) => {
+                let Some(AbstractValue::U64(value)) = input
+                    .allocation(step.allocation)
+                    .and_then(|a| a.scalar_content(range, access))
+                else {
+                    return Err(Error::Instruction(call));
+                };
+                if value.upper() < word.lower() || word.upper() < value.lower() {
+                    Ok(false)
+                } else if value.exact_value().is_some() && value == *word {
+                    Ok(true)
+                } else {
+                    Err(Error::Instruction(call))
+                }
+            }
+            _ => Err(Error::Instruction(call)),
+        }
     };
     if head.binding
         != Some(PredicateBinding {
@@ -259,9 +352,7 @@ pub fn transfer_segment_extraction(
     let mut selected = None;
     for (left, window) in path.windows(3).enumerate() {
         charge(budget, 1)?;
-        if current_address_equality(input, step_of(window[1])?.pointer, *selector)
-            .ok_or(Error::Instruction(call))?
-        {
+        if matches(window[1])? {
             selected = Some(left + 1);
             break;
         }
@@ -442,13 +533,13 @@ fn check_suspension(
     Ok(())
 }
 
-fn check_body(
-    unit: &ResolvedVirUnit<'_>,
+fn check_body<'u>(
+    unit: &'u ResolvedVirUnit<'_>,
     root: &InductiveInstance,
     callee: VirFunctionId,
     module: u32,
     budget: &mut LogicBudget,
-) -> Result<(), Error> {
+) -> Result<&'u VirFunction, Error> {
     let vir = unit.as_unit();
     let body = unit
         .runtime()
@@ -475,7 +566,7 @@ fn check_body(
         || !vir.specs.proves().is_empty()
         || !vir.specs.trust_entries().is_empty()
         || !vir.specs.helper_applications.is_empty()
-        || !vir.specs.loop_invariants().is_empty()
+        || !crate::vir::inductive_interface::isolated_extraction(vir, body)
     {
         return Err(Error::Profile);
     }
@@ -496,7 +587,7 @@ fn check_body(
             }
         }
     }
-    Ok(())
+    Ok(body)
 }
 
 // The body checker established the linear token and field roles. Run each
@@ -532,7 +623,7 @@ fn apply_write(
     let owner = |n| match n {
         Node::Root => step_of(window[0]),
         Node::Child => step_of(window[1]),
-        Node::Rest => step_of(window[2]),
+        Node::Rest => step_of(window.get(2).ok_or(Error::Profile)?),
         Node::Selected => Err(Error::Profile),
     };
     let h = owner(node)?;
@@ -572,8 +663,8 @@ fn rebuild(
     removed: PredicateHolder,
     budget: &mut LogicBudget,
 ) -> Result<(), Error> {
-    let profile = segment_shape(&path[0].definition.body).ok_or(Error::Profile)?;
-    let (before, _) = profile.predecessor.ok_or(Error::Profile)?;
+    let profile = traversal_shape(&path[0].definition.body).ok_or(Error::Profile)?;
+    let before = profile.before.ok_or(Error::Profile)?;
     let mut parent = None;
     let mut previous = None;
     let mut chain = Vec::new();
@@ -612,6 +703,40 @@ fn rebuild(
         }
     }
     chain.push(previous.ok_or(Error::Profile)?);
+    if let Some(index) = selected
+        && matches!(
+            step_of(path[0])?.allocation,
+            AbstractAllocationId::SummaryInstance { .. }
+        )
+    {
+        // Issue the residual order from the authenticated *old* spine minus
+        // exactly the selected item. No fresh or reassigned physical IDs.
+        if chain.len() + 1 != path.len() {
+            return Err(Error::Profile);
+        }
+        let order = path
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != index)
+            .zip(&chain)
+            .map(|((_, r), new)| {
+                let old = step_of(r)?;
+                let actual = step_of(new)?;
+                if old.allocation != actual.allocation
+                    || old.pointer != actual.pointer
+                    || old.permission != actual.permission
+                {
+                    return Err(Error::Profile);
+                }
+                Ok((new.id, old.allocation, actual.tail))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        chain[0]
+            .construction
+            .step_mut()
+            .ok_or(Error::Profile)?
+            .residual = Some(std::sync::Arc::new(Residual(order)));
+    }
     for (i, record) in chain.into_iter().enumerate() {
         let existing = if i == 0 {
             out.predicates.inductive.insert(holder, record)

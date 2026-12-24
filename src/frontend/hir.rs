@@ -2524,10 +2524,11 @@ impl Elaborator {
                 } else {
                     (None, incoming.clone())
                 };
-                // A returning guard has no continuation to merge into the
-                // unpack arm. Keep only the untrusted call-result coordinates.
+                // A returning arm contributes no candidates to fallthrough.
+                // Keep the unopened groups or conditional result from before
+                // the guard. Neither grants authority at the later CFG site.
                 self.scopes.last_mut().unwrap().inductive_bindings = if incoming
-                    .conditional_result()
+                    .preserves_fallthrough()
                     && else_block.is_none()
                     && matches!(
                         then_block.statements.last().map(|s| &s.kind),

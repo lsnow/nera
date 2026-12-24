@@ -15,7 +15,7 @@ impl ResourceState {
         let head = &view.carrier;
         let binding = head.binding.ok_or(invalid)?;
         let profile =
-            crate::predicate_logic::auxiliary::induction::segment_shape(&parent.definition.body)
+            crate::predicate_logic::auxiliary::induction::traversal_shape(&parent.definition.body)
                 .ok_or(invalid)?;
         if check_node_owner(
             self,
@@ -66,7 +66,7 @@ impl ResourceState {
         };
         let body = &parent.definition.body;
         let segment =
-            crate::predicate_logic::auxiliary::induction::segment_shape(body).ok_or(invalid)?;
+            crate::predicate_logic::auxiliary::induction::traversal_shape(body).ok_or(invalid)?;
         let returned = instance::snapshot_value(
             BranchValue::Address {
                 pointee: segment.ty,
@@ -112,7 +112,7 @@ impl ResourceState {
                 // becomes the historical predecessor of the shorter segment.
                 let mut remaining = parent.arguments.clone();
                 remaining[segment.root] = returned;
-                if let Some((before, _)) = segment.predecessor {
+                if let Some(before) = segment.before {
                     remaining[before] = parent.arguments[segment.root].clone();
                 }
                 if remaining != child.arguments {

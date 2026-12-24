@@ -1,4 +1,4 @@
-//! The inferred, closed-unit interface for a conditional single-owner result.
+//! The verified, implementation-side interface for a conditional single-owner result.
 //! Input 0/1 owns a nonempty null-terminated attached predicate; 2 is only a
 //! selector. Hits return the original selected member with the shortened input
 //! in its slot. Misses return the entire unchanged input. No fresh resources.
@@ -133,7 +133,7 @@ pub(super) fn profile(s: &FunctionSummary) -> bool {
     })
 }
 
-pub(in crate::verifier) fn authorized(s: &FunctionSummary) -> bool {
+pub(crate) fn authorized(s: &FunctionSummary) -> bool {
     let Some(r) = s.recursion.as_ref() else {
         return false;
     };

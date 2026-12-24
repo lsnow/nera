@@ -469,6 +469,7 @@ impl VirSourceMap {
                         | VirUnitVersion::V69
                         | VirUnitVersion::V70
                         | VirUnitVersion::V71
+                        | VirUnitVersion::V72
                 )
             {
                 return Err(VirSourceMapErrorKind::GeneratedReasonRequiresV6 {

@@ -459,6 +459,7 @@ fn lower_hir_specs(
                             })
                             .collect::<Result<Vec<_>, FrontendFailure>>()?,
                         bounds: body.bounds.clone(),
+                        links: body.links.iter().map(|l| Ok(crate::PredicateLink { source:l.source,offset:l.offset,access:memory.access(l.access,predicate.span)?,target:l.target })).collect::<Result<Vec<_>, FrontendFailure>>()?,
                         prefixes: body
                             .prefixes
                             .iter()

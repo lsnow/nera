@@ -1,0 +1,119 @@
+module relocate;
+
+pub opaque struct List { prev:ptr<List>, next:ptr<List>, key:u64, }
+
+predicate Chain(root:ptr<List>,end:ptr<List>,prior:ptr<List>) {
+    if (root == end) { }
+    else {
+        exists step:ptr<List>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == prior;
+        Chain(step,end,root);
+    }
+}
+
+pub fn create()->Own<List> {
+    let nil=null<List>();
+    let head=alloc<List>(1);
+    let tail=alloc<List>(1);
+    let first=alloc<List>(1);
+    let second=alloc<List>(1);
+    let h=&raw mut *head;
+    let a=&raw mut *first;
+    let b=&raw mut *second;
+    let z=&raw mut *tail;
+    head.key=0; head.prev=nil; head.next=a;
+    first.key=11; first.prev=h; first.next=b;
+    second.key=42; second.prev=a; second.next=z;
+    tail.key=0; tail.prev=b; tail.next=nil;
+    fold Chain(nil,nil,z);
+    fold Chain(tail,nil,b);
+    fold Chain(second,nil,a);
+    fold Chain(first,nil,h);
+    fold Chain(head,nil,nil);
+    attach_owner(second,tail);
+    attach_owner(first,second);
+    attach_owner(head,first);
+    return head;
+}
+
+pub fn empty()->Own<List> {
+    let nil=null<List>();
+    let head=alloc<List>(1);
+    let tail=alloc<List>(1);
+    let h=&raw mut *head;
+    let z=&raw mut *tail;
+    head.key=0; head.prev=nil; head.next=z;
+    tail.key=0; tail.prev=h; tail.next=nil;
+    fold Chain(nil,nil,z);
+    fold Chain(tail,nil,h);
+    fold Chain(head,nil,nil);
+    attach_owner(head,tail);
+    return head;
+}
+
+pub fn take(root:Own<List>,key:u64)->Own<List> {
+    let end=null<List>();
+    let a=&raw mut *root;
+    let middle=root.next;
+    if middle==end { return root; }
+    let item=detach_owner(root,middle);
+    let right=item.next;
+    if right==end { attach_owner(root,item); return root; }
+    if item.key==key {
+        let next=detach_owner(item,right);
+        root.next=right; next.prev=a;
+        item.prev=end; item.next=end;
+        attach_owner(root,next);
+        attach_owner(item,root);
+        return item;
+    }
+    let answer=take(item,key);
+    let addr=&raw mut *answer;
+    if addr==middle { attach_owner(root,answer); return root; }
+    let rest=detach_owner(answer,middle);
+    attach_owner(root,rest);
+    attach_owner(answer,root);
+    return answer;
+}
+
+// The second input must be a detached member, not another list.
+pub fn insert(root:Own<List>,item:Own<List>)->Own<List> {
+    let nil=null<List>();
+    let a=&raw mut *root;
+    let x=&raw mut *item;
+    let b=root.next;
+    if b==nil {
+        root.next=x; item.prev=a;
+        attach_owner(root,item);
+        return root;
+    }
+    let next=detach_owner(root,b);
+    root.next=x; item.prev=a;
+    item.next=b; next.prev=x;
+    attach_owner(item,next);
+    attach_owner(root,item);
+    return root;
+}
+
+pub fn destroy(root:Own<List>,end:ptr<List>,prior:ptr<List>)->u64
+    requires Chain(root,end,prior);
+{
+    let address=&raw mut *root;
+    if address!=end {
+        unfold Chain(root,end,prior);
+        let saved=root.next;
+        if saved!=end {
+            let rest=detach_owner(root,saved);
+            free(root);
+            return destroy(rest,end,address);
+        } else {
+            free(root);
+            return 42;
+        }
+    } else {
+        unfold Chain(root,end,prior);
+        free(root);
+        return 42;
+    }
+}

@@ -121,7 +121,11 @@ impl TransferBuilder<'_> {
                 let root = prepared.root();
                 let forwarded = prepared.forwarded_owner();
                 let witness = prepared.concatenation().cloned();
-                let descendants = if interface.consumes_segment {
+                let descendants = if interface.consumes_segment
+                    || matches!(
+                        root,
+                        crate::verifier::AbstractAllocationId::SummaryInstance { .. }
+                    ) {
                     prepared.attached_descendants()
                 } else {
                     Vec::new()

@@ -1,0 +1,27 @@
+module exchange;
+use splice::List;
+use splice::Short;
+use splice::Item;
+use splice::Parts;
+use splice::create;
+use splice::remove;
+use splice::insert;
+use splice::destroy;
+use splice::discard;
+use splice::release;
+
+fn main()->u64 {
+    let left=create();
+    let right=create();
+    let x=remove(left);
+    let first=x.item;
+    let y=remove(right);
+    let other=y.rest;
+    let changed=insert(other,first);
+    let rest=x.rest;
+    let tail=discard(rest);
+    let second=y.item;
+    let value=release(second);
+    let sum=destroy(changed);
+    return sum;
+}

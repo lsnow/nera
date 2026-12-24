@@ -275,6 +275,37 @@ The segment examples use a different representation:
 These proofs use the full source and concrete insertion sites. The recursive
 search requires a sealed segment with attached permissions, not just raw links.
 
+## Opaque lists across modules
+
+The [rehome client](../spec/cases/modules/intrusive/rehome.nera) uses
+[relocate](../spec/cases/modules/intrusive/relocate.nera) to move a node
+between two live lists. Run the closed application from the repository root:
+
+```sh
+d=spec/cases/modules/intrusive
+cargo run --bin nera -- verify --module relocate=$d/relocate.nera --module rehome=$d/rehome.nera --entry rehome::main
+cargo run --bin nera -- run --module relocate=$d/relocate.nera --module rehome=$d/rehome.nera --entry rehome::main
+```
+
+The example removes the node with key `42` from the left list and inserts it
+immediately after the right root. Searching the left list now misses; searching
+the right list finds the original node. The program releases all six nodes and
+returns `42`. If two nodes have that key, the left list can still contain a
+match. The client handles that case separately.
+
+Other provider/client pairs in the same directory illustrate the protocol:
+
+- `chain` / `client`: move a fixed group of owners as one opaque package.
+- `splice` / `exchange`: move a shortened list and a detached node separately.
+- `enclosed` / `probe`: keep recursive edits behind a scalar interface.
+- `stream` / `keep`: retain two segments and destroy each from one root.
+- `double` / `held`: check backward links during a bounded forward walk.
+- `search` / `found`: distinguish a miss from a hit and recover the remaining list.
+
+The CLI commands above use both sources. The [session tests](../tests/intrusive/relocate.rs)
+verify the client without the provider's source, then link and replay the
+application against the verified implementation.
+
 ## Dynamic regions
 
 The [page operations](../spec/cases/modules/regions/regions.nera) borrow

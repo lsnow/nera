@@ -4,6 +4,15 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Added independent caller verification for opaque lists, including splitting
+  and merging finite owner groups, traversing linked segments and destroying
+  a whole segment from one root.
+- Added conditional removal by key and reinsertion of the original member
+  into the same or another list. On a miss, the caller can pass the intact
+  list directly to a read-only traversal.
+- Updated HIR to V66, VIR to V72 and resource summaries to v201. The runtime
+  dump remains v28 and the relation kernel remains v173.
+
 - Added examples of lists held across calls, invalidated membership tokens,
   and temporary edits that must restore every borrowed link.
 - Added verification of recursive removal from a sealed segment and reinsertion

@@ -324,6 +324,14 @@ impl ResourceState {
             && self.loan_precision_losses == other.loan_precision_losses
     }
 
+    // No open or hidden predicate, pending extraction, or loan (including
+    // imprecise loans) may remain behind a scalar-only resource boundary.
+    pub(crate) fn local_responsibilities_empty(&self) -> bool {
+        self.predicates == PredicateLedger::new()
+            && self.loans.is_empty()
+            && self.loan_precision_losses.is_empty()
+    }
+
     #[must_use]
     pub const fn allocations(&self) -> &BTreeMap<AbstractAllocationId, AbstractAllocation> {
         &self.allocations

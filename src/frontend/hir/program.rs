@@ -143,11 +143,13 @@ pub enum HirVersion {
     V64,
     /// Whole-owner transport through an independently checked permission slot.
     V65,
+    /// Finite resource groups can constrain initialized raw fields.
+    V66,
 }
 
 impl HirVersion {
     /// The only supported in-memory schema. Older tags are not compatibility modes.
-    pub const CURRENT: Self = Self::V65;
+    pub const CURRENT: Self = Self::V66;
 
     /// Manifest numbering starts at 1. Tags are contiguous and append-only;
     /// keep their historical zero-based Rust discriminants unchanged.

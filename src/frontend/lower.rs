@@ -124,15 +124,60 @@ fn lower_sources(
             .functions
             .iter()
             .any(|f| crate::vir::inductive_interface::extraction_candidate(&unit, f));
+    // Module-local raw owner protocols may be reached from a public word
+    // operation, but never exported themselves. Check the HIR visibility
+    // here; the verifier separately binds the declaration and call sites.
+    let enclosed = modules
+        && unit
+            .runtime
+            .functions
+            .iter()
+            .any(|f| crate::vir::inductive_interface::segment_computation(&unit, f))
+        && unit.runtime.functions.iter().all(|f| {
+            !(crate::vir::inductive_interface::extraction_candidate(&unit, f)
+                || crate::vir::inductive_interface::consumes_segment(&unit, f.id))
+                || hir
+                    .function_by_id(crate::HirFunctionId::new(f.id.get()))
+                    .is_some_and(|h| h.visibility == crate::HirVisibility::Private)
+        });
+    // A keyed extraction may cross modules only through an opaque owner.
+    // This admits syntax, not a call: the CFG requires the exact discriminator
+    // and real slot transport before any use of the result.
+    let keyed = |f: &crate::VirFunction| {
+        modules
+            && ((crate::vir::inductive_interface::keyed_predicate(&unit, f).is_some()
+                && crate::vir::inductive_interface::extraction_candidate(&unit, f))
+                || crate::vir::inductive_interface::insertion_predicate(&unit, f).is_some())
+            && hir
+                .function_by_id(crate::HirFunctionId::new(f.id.get()))
+                .is_some_and(|h| {
+                    let Some(crate::HirTypeKind::Own { pointee }) =
+                        hir.type_kind(h.signature.return_type)
+                    else {
+                        return false;
+                    };
+                    h.visibility == crate::HirVisibility::Public
+                        && hir
+                            .type_definition(*pointee)
+                            .is_some_and(|ty| ty.opaque == Some(h.module))
+                })
+    };
+    let consumer = unit.runtime.functions.iter().any(keyed);
     for function in &unit.runtime.functions {
-        if function
+        if let Some(detach) = function
             .blocks
             .iter()
             .flat_map(|b| &b.instructions)
-            .any(|i| matches!(i.instruction, VirInstruction::PermissionDetach { .. }))
+            .find(|i| matches!(i.instruction, VirInstruction::PermissionDetach { .. }))
             && !runtime_slots
-            && !(local_extraction
+            && !keyed(function)
+            && !(consumer
+                && function.id == unit.runtime.entry
+                && function.signature.parameters.is_empty()
+                && function.signature.results == [VirType::U64])
+            && !((local_extraction || enclosed)
                 && crate::vir::inductive_interface::extraction_candidate(&unit, function))
+            && !(enclosed && crate::vir::inductive_interface::segment_computation(&unit, function))
             && !crate::vir::inductive_interface::consumes_segment(&unit, function.id)
             && !(function.id == unit.runtime.entry
                 && function.signature.parameters.is_empty()
@@ -142,10 +187,22 @@ fn lower_sources(
                         && matches!(a.kind, crate::VirPredicateActionKind::Inductive(_))
                 }))
         {
-            return Err(FrontendFailure::unsupported(
-                function.source_span,
+            let mut failure = FrontendFailure::unsupported(
+                if modules {
+                    detach.source_span
+                } else {
+                    function.source_span
+                },
                 "owner detach requires a consuming segment tail jump or a straight-line local inductive computation",
-            ));
+            );
+            if modules {
+                // The unsupported operation may belong to the provider, not
+                // the application. Byte offsets are local to that HIR input.
+                failure.source = hir
+                    .function_by_id(crate::HirFunctionId::new(function.id.get()))
+                    .map(|f| crate::VirSourceId::new(f.module.get()));
+            }
+            return Err(failure);
         }
     }
     let invariant_sources: Vec<_> = unit

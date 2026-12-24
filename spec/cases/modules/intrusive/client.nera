@@ -1,0 +1,20 @@
+module client;
+use chain::List;
+use chain::Split;
+use chain::take_front;
+use chain::append;
+use chain::create;
+use chain::rotate;
+use chain::destroy;
+
+fn main()->u64 {
+    let left=create();
+    let right=create();
+    let cut=take_front(left);
+    let reversed=rotate(right);
+    let changed=append(cut);
+    let restored=rotate(changed);
+    let other=destroy(reversed);
+    let value=destroy(restored);
+    return value;
+}

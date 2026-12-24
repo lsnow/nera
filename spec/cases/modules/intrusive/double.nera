@@ -1,0 +1,76 @@
+module double;
+
+pub opaque struct List { value:u64, prev:ptr<List>, next:ptr<List>, }
+
+// No client-supplied last node. Every nonempty step checks its actual predecessor.
+predicate Chain(root:ptr<List>,end:ptr<List>,before:ptr<List>) {
+    if (root == end) { }
+    else {
+        exists step:ptr<List>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        root.prev == before;
+        Chain(step,end,root);
+    }
+}
+
+pub fn create()->Own<List> {
+    let nil=null<List>();
+    let first=alloc<List>(1);
+    let last=alloc<List>(1);
+    let middle=alloc<List>(1);
+    let a=&raw mut *first;
+    let b=&raw mut *middle;
+    let c=&raw mut *last;
+    first.value=10; first.prev=nil; first.next=b;
+    middle.value=12; middle.prev=a; middle.next=c;
+    last.value=20; last.prev=b; last.next=nil;
+    fold Chain(nil,nil,c);
+    fold Chain(last,nil,b);
+    fold Chain(middle,nil,a);
+    fold Chain(first,nil,nil);
+    attach_owner(middle,last);
+    attach_owner(first,middle);
+    return first;
+}
+
+pub fn walk(root:Own<List>,end:ptr<List>,before:ptr<List>,limit:u64)->Own<List>
+    requires Chain(root,end,before);
+    ensures Chain(result,end,before);
+{
+    let mut current=&raw mut *root;
+    let mut prior=before;
+    let mut seen=0;
+    while current!=end {
+        invariant seen<=limit;
+        if seen>=limit { return root; }
+        let view=&*current;
+        assert view.prev==prior;
+        let next=view.next;
+        prior=current;
+        current=next;
+        seen=seen+1;
+    }
+    return root;
+}
+
+pub fn destroy(root:Own<List>,end:ptr<List>,before:ptr<List>)->u64
+    requires Chain(root,end,before);
+{
+    let address=&raw mut *root;
+    if address!=end {
+        unfold Chain(root,end,before);
+        let saved=root.next;
+        if saved!=end {
+            let rest=detach_owner(root,saved);
+            free(root);
+            return destroy(rest,end,address);
+        } else {
+            free(root);
+            return 42;
+        }
+    } else {
+        unfold Chain(root,end,before);
+        free(root);
+        return 42;
+    }
+}

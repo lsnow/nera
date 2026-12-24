@@ -1,0 +1,106 @@
+module splice;
+
+opaque struct Node { value:u64, prev:ptr<Node>, next:ptr<Node>, }
+pub opaque struct List { head:Own<Node>, first:Own<Node>, last:Own<Node>, }
+pub opaque struct Short { head:Own<Node>, last:Own<Node>, }
+pub opaque struct Item { node:Own<Node>, }
+pub struct Parts { rest:Short, item:Item, }
+
+predicate Linked(h:ptr<Node>,a:ptr<Node>,b:ptr<Node>) {
+    owns(h); owns(a); owns(b);
+    initialized(h,0usize..1usize);
+    initialized(a,0usize..1usize);
+    initialized(b,0usize..1usize);
+    h.prev==null<Node>(); h.next==a;
+    a.prev==h; a.next==b;
+    b.prev==a; b.next==null<Node>();
+}
+predicate Pair(h:ptr<Node>,b:ptr<Node>) {
+    owns(h); owns(b);
+    initialized(h,0usize..1usize);
+    initialized(b,0usize..1usize);
+    h.prev==null<Node>(); h.next==b;
+    b.prev==h; b.next==null<Node>();
+}
+predicate Detached(a:ptr<Node>) {
+    owns(a); initialized(a,0usize..1usize);
+    a.prev==null<Node>(); a.next==null<Node>();
+}
+
+pub fn create()->List
+ensures Linked(result.head,result.first,result.last);
+{
+    let h=alloc<Node>(1); let a=alloc<Node>(1); let b=alloc<Node>(1);
+    h.value=0; h.prev=null<Node>(); h.next=&raw mut *a;
+    a.value=12; a.prev=&raw mut *h; a.next=&raw mut *b;
+    b.value=30; b.prev=&raw mut *a; b.next=null<Node>();
+    fold Linked(h,a,b);
+    return List{head:h,first:a,last:b};
+}
+
+pub fn remove(q:List)->Parts
+requires Linked(q.head,q.first,q.last);
+ensures Pair(result.rest.head,result.rest.last);
+ensures Detached(result.item.node);
+{
+    let h=q.head; let a=q.first; let b=q.last;
+    unfold Linked(h,a,b);
+    assert h.next==&raw mut *a; assert b.prev==&raw mut *a;
+    h.next=&raw mut *b; b.prev=&raw mut *h;
+    a.prev=null<Node>(); a.next=null<Node>();
+    fold Pair(h,b);
+    fold Detached(a);
+    let rest=Short{head:h,last:b};
+    let item=Item{node:a};
+    return Parts{rest:rest,item:item};
+}
+
+pub fn insert(q:Short,item:Item)->List
+requires Pair(q.head,q.last);
+requires Detached(item.node);
+ensures Linked(result.head,result.first,result.last);
+{
+    let h=q.head; let b=q.last; let a=item.node;
+    unfold Pair(h,b);
+    unfold Detached(a);
+    assert h.next==&raw mut *b; assert b.prev==&raw mut *h;
+    assert a.prev==null<Node>(); assert a.next==null<Node>();
+    h.next=&raw mut *a; b.prev=&raw mut *a;
+    a.prev=&raw mut *h; a.next=&raw mut *b;
+    fold Linked(h,a,b);
+    return List{head:h,first:a,last:b};
+}
+
+pub fn destroy(q:List)->u64
+requires Linked(q.head,q.first,q.last);
+{
+    let h=q.head; let a=q.first; let b=q.last;
+    unfold Linked(h,a,b);
+    assert h.next==&raw mut *a; assert a.prev==&raw mut *h;
+    assert a.next==&raw mut *b; assert b.prev==&raw mut *a;
+    let sum=a.value+b.value;
+    free(a); free(b); free(h); finish Linked(h,a,b);
+    return sum;
+}
+
+pub fn discard(q:Short)->u64
+requires Pair(q.head,q.last);
+{
+    let h=q.head; let b=q.last;
+    unfold Pair(h,b);
+    assert h.next==&raw mut *b; assert b.prev==&raw mut *h;
+    let value=b.value;
+    free(b); free(h); finish Pair(h,b);
+    return value;
+}
+
+pub fn release(item:Item)->u64
+requires Detached(item.node);
+{
+    let a=item.node;
+    unfold Detached(a);
+    assert a.prev==null<Node>(); assert a.next==null<Node>();
+    let value=a.value;
+    free(a); finish Detached(a);
+    return value;
+}

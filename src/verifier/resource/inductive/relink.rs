@@ -200,7 +200,9 @@ pub(super) fn check_detached_frame(
     let binding = head.binding.ok_or_else(invalid)?;
     carrier::check_open_carrier(state, holder, record, binding).map_err(Error::Resource)?;
     check_node_initialized(state, head.allocation).map_err(Error::Resource)?;
-    let profile = segment_shape(&record.definition.body).ok_or_else(invalid)?;
+    let profile =
+        crate::predicate_logic::auxiliary::induction::traversal_shape(&record.definition.body)
+            .ok_or_else(invalid)?;
     if record.arguments.get(profile.root)
         != Some(&instance::snapshot_value(
             BranchValue::Address {

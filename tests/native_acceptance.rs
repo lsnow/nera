@@ -363,6 +363,148 @@ fn runtime_permission_chain_destroys_nodes_in_forward_order() {
 }
 
 #[test]
+fn intrusive_relocate_preserves_the_original_member_through_public_reinsertion() {
+    use intrusive::{
+        REHOME, RELOCATE, rehome_back, rehome_direct, rehome_same, rehome_walk, relocate_with_walk,
+        singleton_destination,
+    };
+    let walking = relocate_with_walk();
+    let direct = rehome_direct();
+    let same = direct
+        .replace("insert(right,item)", "insert(rest,item)")
+        .replace("destroy(rest,", "destroy(right,");
+    let reverse = REHOME.replace(
+        "let left=create();\n    let right=empty();",
+        "let right=empty();\n    let left=create();",
+    );
+    for (lib, app, count, order) in [
+        (RELOCATE, REHOME, 6, 132456),
+        (RELOCATE, &reverse, 6, 354612),
+        (RELOCATE, &rehome_same(), 6, 564132),
+        (RELOCATE, &rehome_back(), 6, 561432),
+        (RELOCATE, &direct, 6, 132546),
+        (RELOCATE, &same, 6, 561432),
+        (RELOCATE, &REHOME.replace("left,42", "left,99"), 6, 134256),
+        (
+            &RELOCATE.replace("first.key=11", "first.key=42"),
+            REHOME,
+            6,
+            412536,
+        ),
+        (&singleton_destination(), REHOME, 5, 13254),
+        // The extra live chain (1,2) survives both edits and is freed last.
+        (&walking, &rehome_walk(REHOME, 1), 8, 35467812),
+        (
+            &walking,
+            &rehome_walk(&rehome_back(), u64::MAX),
+            8,
+            78365412,
+        ),
+    ] {
+        let compiler = intrusive::rehome(lib, app);
+        let analysis = compiler.analyze("rehome").unwrap();
+        assert_program_resource_ledger(analysis.frontend().vir().unwrap(), count, Some(order));
+    }
+}
+
+#[test]
+fn intrusive_search_releases_only_actual_hits_before_the_remaining_spines() {
+    use intrusive::{FOUND, SEARCH, again};
+    for (lib, app, order) in [
+        (SEARCH, FOUND, 45786132),
+        (SEARCH, &FOUND.replace("left,42", "left,11"), 35786142),
+        (SEARCH, &FOUND.replace("left,42", "left,0"), 13425786),
+        (SEARCH, &again(42), 41325786),
+        (SEARCH, &again(11), 43125786),
+        (
+            SEARCH.replace("first.key=11", "first.key=42").as_str(),
+            &again(42),
+            34125786,
+        ),
+    ] {
+        let compiler = intrusive::search(lib, app);
+        let analysis = compiler.analyze("found").unwrap();
+        assert_program_resource_ledger(analysis.frontend().vir().unwrap(), 8, Some(order));
+    }
+}
+
+#[test]
+fn intrusive_double_returns_the_original_spines_after_both_walk_exits() {
+    for (source, allocations, order) in [
+        (intrusive::DOUBLE, 6, 465132),
+        (intrusive::longer_double().as_str(), 8, 57861342),
+    ] {
+        let compiler = intrusive::held(source, intrusive::HELD);
+        let analysis = compiler.analyze("held").unwrap();
+        assert_program_resource_ledger(
+            analysis.frontend().vir().unwrap(),
+            allocations,
+            Some(order),
+        );
+    }
+}
+
+#[test]
+fn intrusive_stream_preserves_attachment_order_across_public_owner_calls() {
+    for (source, allocations, order) in [
+        (intrusive::STREAM, 6, 456123),
+        (intrusive::longer_stream().as_str(), 8, 58671423),
+    ] {
+        let compiler = intrusive::keep(source, intrusive::KEEP);
+        let analysis = compiler.analyze("keep").unwrap();
+        assert_program_resource_ledger(
+            analysis.frontend().vir().unwrap(),
+            allocations,
+            Some(order),
+        );
+    }
+}
+
+#[test]
+fn intrusive_enclosed_recursion_releases_the_original_nodes_on_each_public_path() {
+    for (mode, answer, order) in [(0, 0, 1234567), (1, 43, 1245367)] {
+        let app = intrusive::PROBE.replace("transfer(1)", &format!("transfer({mode})"));
+        let c = intrusive::enclosed(intrusive::ENCLOSED, &app);
+        let a = c.analyze("probe").unwrap();
+        let unit = a.frontend().vir().unwrap();
+        assert_eq!(
+            interpret(unit.resolve().unwrap().runtime())
+                .unwrap()
+                .values(),
+            [VirRuntimeValue::U64(answer)]
+        );
+        assert_program_resource_ledger(unit, 7, Some(order));
+    }
+}
+
+#[test]
+fn intrusive_splice_transfers_the_original_member_without_releasing_it() {
+    // H/A/B=1/2/3, U/V/W=4/5/6. Drop B,H and V independently, then
+    // destroy A,W,U. Alternatively swap A and V and destroy both lists.
+    for (client, order) in [
+        (intrusive::EXCHANGE, 315264),
+        (intrusive::reciprocal().as_str(), 531264),
+    ] {
+        let c = intrusive::exchange(intrusive::SPLICE, client);
+        let a = c.analyze("exchange").unwrap();
+        assert_program_resource_ledger(a.frontend().vir().unwrap(), 6, Some(order));
+    }
+}
+
+#[test]
+fn intrusive_packages_keep_both_owner_groups_across_moves() {
+    let compiler = intrusive::package(intrusive::CHAIN, intrusive::CLIENT);
+    let analysis = compiler.analyze("client").unwrap();
+    let program = analysis.frontend().vir().unwrap();
+    // The right list is rotated once, the left twice. Neither rotation
+    // allocates replacement nodes or releases the aggregate's owner fields.
+    assert_program_resource_ledger(program, 6, Some(654231));
+    let extra = intrusive::package(&intrusive::guarded_chain(), intrusive::CLIENT);
+    let analysis = extra.analyze("client").unwrap();
+    assert_program_resource_ledger(analysis.frontend().vir().unwrap(), 8, Some(87653421));
+}
+
+#[test]
 fn intrusive_members_survive_moves_and_tokens_retire_in_order() {
     let compiler = intrusive::members(intrusive::LIST, intrusive::MEMBERS);
     let analysis = compiler.analyze("members").unwrap();

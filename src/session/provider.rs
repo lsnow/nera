@@ -1,6 +1,7 @@
 //! Source-only provider verification. The private result retains the complete
 //! implementation; consumers can borrow only separately allocated public data.
 use super::*;
+mod segment;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -148,8 +149,14 @@ impl CompilerSession {
             .vir()
             .ok_or_else(|| E::Frontend(frontend.issues().to_vec()))?;
         let program = provider_program(unit)?;
-        if components(&program).iter().any(|c| c.recursive) {
-            return Err(E::Unsupported("provider requires an acyclic call graph"));
+        if components(&program).iter().any(|c| {
+            c.recursive
+                && !segment::private_component(&program, frontend.hir(), &c.members)
+                && !segment::keyed_component(&program, frontend.hir(), &c.members)
+        }) {
+            return Err(E::Unsupported(
+                "provider recursion requires a private segment computation",
+            ));
         }
         let config = self.effective().analysis();
         let report = crate::verify_program(&program, config).map_err(E::Verification)?;
@@ -203,11 +210,16 @@ fn check_closure(
         .collect();
     for f in runtime.functions {
         let failure = || ProviderError::Unclosed(f.name.clone());
-        let summary = functions.get(&f.id).ok_or_else(failure)?.summary();
+        let verified = functions.get(&f.id).ok_or_else(failure)?;
+        let summary = verified.summary();
+        let induction = crate::verifier::summary::authorized_extraction(summary);
         if summary.state != SummaryState::Closed
             || !summary.audit_complete
             || !summary.link_requirements.is_empty()
-            || summary.recursion.is_some()
+            || summary.recursion.is_some() != induction
+            || summary.extraction.is_some() != induction
+            || (crate::vir::inductive_interface::segment_computation(program.as_unit(), f)
+                && !segment::discharged(f, verified))
             || summary.validate_structure(program, f.id, config).is_err()
             || summary
                 .dependencies
@@ -219,7 +231,12 @@ fn check_closure(
         for call in &summary.call_uses {
             let target = targets.get(call.symbol.as_str()).ok_or_else(failure)?;
             let binding = &functions.get(target).ok_or_else(failure)?.summary().binding;
-            if call.outcome != CallSummaryOutcome::Applied
+            let expected = if induction && *target == f.id {
+                CallSummaryOutcome::Inductive
+            } else {
+                CallSummaryOutcome::Applied
+            };
+            if call.outcome != expected
                 || call.observation.dependency.as_ref() != Some(binding)
                 || !summary.dependencies.iter().any(|d| &d.binding == binding)
             {

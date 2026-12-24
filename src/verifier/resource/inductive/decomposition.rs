@@ -84,6 +84,24 @@ pub fn check_decomposition<'state>(
     request: DecompositionRequest,
     budget: &mut LogicBudget,
 ) -> Result<CheckedDecomposition<'state>, InductiveCheckError> {
+    let whole = state
+        .inductive_predicate_instance(request.holder)
+        .ok_or_else(invalid)?;
+    if segment_shape(&whole.definition.body).is_none() {
+        return Err(InductiveCheckError::Resource(
+            PredicateError::InvalidDefinition,
+        ));
+    }
+    check_path(state, request, budget)
+}
+
+/// Authenticate actual edges without manufacturing the terminal equality
+/// required by splitting, concatenation or the public decomposition API.
+pub(super) fn check_path<'s>(
+    state: &'s ResourceState,
+    request: DecompositionRequest,
+    budget: &mut LogicBudget,
+) -> Result<CheckedDecomposition<'s>, InductiveCheckError> {
     #[cfg(test)]
     let _cost = crate::verification::scale_tests::resource::Span::decomposition();
     if !state.path_condition().is_reachable() {
@@ -104,9 +122,11 @@ pub fn check_decomposition<'state>(
         .memory
         .validate()
         .map_err(|_| InductiveCheckError::Resource(PredicateError::InvalidDefinition))?;
-    let profile = segment_shape(&whole.definition.body).ok_or(InductiveCheckError::Resource(
-        PredicateError::InvalidDefinition,
-    ))?;
+    let profile =
+        crate::predicate_logic::auxiliary::induction::traversal_shape(&whole.definition.body)
+            .ok_or(InductiveCheckError::Resource(
+                PredicateError::InvalidDefinition,
+            ))?;
     // Audit once; repeatedly auditing every suffix would make this quadratic.
     closed::check(state, whole, budget)?;
     let shape = whole

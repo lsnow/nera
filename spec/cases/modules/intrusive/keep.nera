@@ -1,0 +1,13 @@
+module keep;
+use stream::Chain;
+use stream::create;
+use stream::destroy;
+
+fn main()->u64 {
+    let left=create();
+    let moved=left;
+    let right=create();
+    let ignored=destroy(right,null<Chain>());
+    let value=destroy(moved,null<Chain>());
+    return value;
+}

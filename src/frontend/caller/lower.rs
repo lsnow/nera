@@ -3,6 +3,7 @@
 //! one outstanding view, not a representation of the provider's object.
 use super::*;
 use AstPlaceProjection as P;
+mod extraction;
 
 const VIEW: &str = "$view";
 type Params = BTreeMap<String, Vec<T>>;
@@ -30,16 +31,15 @@ pub(super) fn application(
         }
         let mut retained = vec![];
         for c in std::mem::take(&mut f.clauses) {
-            if let Some((index, n)) = imports
-                .protocols
-                .iter()
-                .enumerate()
-                .find_map(|(i, p)| predicate_argument(&c, &p.predicate).map(|n| (i, n)))
+            if let Some((index, n)) =
+                imports.protocols.iter().enumerate().find_map(|(i, p)| {
+                    predicate_argument(&c, p.predicate.as_deref()?).map(|n| (i, n))
+                })
             {
                 if !required.remove(&(index, c.ensures, n.into())) {
                     d.reason = ModuleReason::PredicateResponsibility;
                     d.primary = Some(c.span);
-                    d.target(&imports.protocols[index].predicate_key);
+                    d.target(&imports.protocols[index].key);
                     return Err(reject("unmatched sealed predicate"));
                 }
             } else {
@@ -52,7 +52,7 @@ pub(super) fn application(
         if let Some((index, _, _)) = required.first() {
             d.reason = ModuleReason::PredicateResponsibility;
             d.primary = Some(f.span);
-            d.target(&imports.protocols[*index].predicate_key);
+            d.target(&imports.protocols[*index].key);
             return Err(reject("missing sealed precondition or restoration"));
         }
         f.clauses = retained;
@@ -89,6 +89,7 @@ pub(super) fn application(
                 d,
                 owned: BTreeSet::new(),
                 tokens: BTreeMap::new(),
+                products: BTreeMap::new(),
                 names: BTreeSet::new(),
             };
             for p in &f.parameters {
@@ -146,7 +147,9 @@ fn sealed(t: &T, i: &Imports) -> Option<usize> {
     let T::Named(ty) = &**pointee else {
         return None;
     };
-    i.protocols.iter().position(|p| p.ty == *ty)
+    i.protocols
+        .iter()
+        .position(|p| p.predicate.is_some() && p.ty == *ty)
 }
 fn ready(block: &AstBlock, locals: &Params, done: &Params) -> bool {
     block.statements.iter().all(|s|match &s.kind {
@@ -166,6 +169,9 @@ struct Context<'a> {
     // Tokens retain their protocol even after consumption: plain expressions
     // must never regain access to private storage through a spent name.
     tokens: BTreeMap<String, usize>,
+    // A returned product owns no third token. Each field names a distinct
+    // non-source-spellable local which is moved independently exactly once.
+    products: BTreeMap<String, usize>,
     owned: BTreeSet<String>,
     // A length is a scalar in VIR, but observing it through an old view
     // after reusing the sealed source is not an authorized source operation.
@@ -249,7 +255,7 @@ impl Context<'_> {
     fn plain(&mut self, e: &AstExpression) -> Result<()> {
         match &e.kind {
             X::Name(n) if self.expired.contains_key(n) => return Err(self.expired_use(n, e.span)),
-            X::Name(n) if !self.tokens.contains_key(n) => (),
+            X::Name(n) if !self.tokens.contains_key(n) && !self.products.contains_key(n) => (),
             X::Bool(_) | X::Integer { .. } | X::Unit => (),
             X::Call { callee, arguments } if callee == "len" && arguments.len() == 1 => {
                 self.plain(&arguments[0])?
@@ -272,7 +278,7 @@ impl Context<'_> {
         if self.expired.contains_key(&p.base) {
             return Err(self.expired_use(&p.base, p.span));
         }
-        if self.tokens.contains_key(&p.base) {
+        if self.tokens.contains_key(&p.base) || self.products.contains_key(&p.base) {
             return Err(reject("private sealed storage"));
         }
         for part in &p.projections {
@@ -299,10 +305,51 @@ impl Context<'_> {
             .last()
             .is_some_and(|&p| capture.start() <= p && p < capture.end())
     }
+    fn package_move(&mut self, value: &mut AstExpression, dest: &str) -> Result<bool> {
+        let source = match &value.kind {
+            X::Place(p) if self.products.contains_key(&p.base) => {
+                let [P::Field { name, .. }] = p.projections.as_slice() else {
+                    return Err(reject("expected a package field"));
+                };
+                let (_, parts) = &self.imports.products[self.products[&p.base]];
+                let idx = parts
+                    .iter()
+                    .position(|(field, _)| field == name)
+                    .ok_or(reject("unknown package field"))?;
+                format!("$part{idx}${}", p.base)
+            }
+            X::Name(n)
+                if self
+                    .tokens
+                    .get(n)
+                    .is_some_and(|&i| self.imports.protocols[i].predicate.is_none()) =>
+            {
+                n.clone()
+            }
+            _ => return Ok(false),
+        };
+        self.move_token(&source, dest, value.span)?;
+        value.kind = X::Name(source);
+        Ok(true)
+    }
+    fn move_token(&mut self, source: &str, dest: &str, span: ByteSpan) -> Result<()> {
+        if !self.owned.remove(source) {
+            self.d.primary = Some(span);
+            return Err(reject("package already moved"));
+        }
+        self.tokens.insert(dest.into(), self.tokens[source]);
+        self.created.insert(dest.into(), self.created[source]);
+        self.owned.insert(dest.into());
+        Ok(())
+    }
     fn block(&mut self, b: &mut AstBlock) -> Result<()> {
         let mut pending = std::mem::take(&mut b.statements).into_iter().peekable();
         while let Some(mut s) = pending.next() {
             let span = s.span;
+            if matches!(&s.kind,S::Let{value,..} if matches!(value.kind,X::RawAddress{..})) {
+                self.extraction(s, &mut pending, &mut b.statements)?;
+                continue;
+            }
             if let S::Let { name, .. } = &s.kind
                 && !self.names.insert(name.clone())
             {
@@ -442,6 +489,12 @@ impl Context<'_> {
                             arguments.push(self.witness(ty.clone(), value.span)?);
                         }
                     } else {
+                        if let Some(dest) = &binding
+                            && self.package_move(value, dest)?
+                        {
+                            b.statements.push(s);
+                            continue;
+                        }
                         self.plain(value)?;
                         let source = match &value.kind {
                             X::Name(n) => Some(n),
@@ -554,7 +607,116 @@ impl Context<'_> {
             return self.action(dest, Action::Create, &[], binding, span, out);
         }
         match (op, args, binding) {
-            (Action::Create, [], Some(n)) => {
+            (Action::SegmentRelease(_) | Action::SegmentReturn, [arg, rest @ ..], Some(n)) => {
+                let (coordinates, action) = match (op, rest) {
+                    (Action::SegmentRelease(count), coordinates) if coordinates.len() == count => {
+                        (coordinates, Action::PackageRelease)
+                    }
+                    (Action::SegmentReturn, [ends @ .., limit]) if ends.len() == 2 => {
+                        // Evaluate the word under its actual type before moving
+                        // the token. It is not an erased proof argument.
+                        self.plain(limit)?;
+                        out.push(AstStatement {
+                            span: limit.span,
+                            kind: S::Let {
+                                name: format!("$limit${idx}"),
+                                mutable: false,
+                                value: limit.clone(),
+                                annotation: Some(T::U64),
+                            },
+                        });
+                        (ends, Action::PackageMove(protocol))
+                    }
+                    _ => return Err(reject("wrong segment argument count")),
+                };
+                for end in coordinates {
+                    if !matches!(&end.kind,X::NullPointer{pointee:T::Named(ty)} if ty==&self.imports.protocols[protocol].ty)
+                    {
+                        self.d.target(&self.calls[idx].target);
+                        self.d.primary = Some(end.span);
+                        return Err(reject("expected the segment's typed null endpoint"));
+                    }
+                }
+                self.action(
+                    protocol,
+                    action,
+                    std::slice::from_ref(arg),
+                    Some(n),
+                    span,
+                    out,
+                )?;
+            }
+            (Action::PackageSplit(product), [arg], Some(n)) => {
+                let [(_, base), (_, extra)] = &self.imports.products[product].1;
+                self.products.insert(n.clone(), product);
+                self.action(
+                    protocol,
+                    Action::PackageMove(*base),
+                    std::slice::from_ref(arg),
+                    Some(format!("$part0${n}")),
+                    span,
+                    out,
+                )?;
+                // The extra *proof token* represents an existing part of the
+                // input; its carrier is not a fresh provider allocation.
+                self.action(
+                    *extra,
+                    Action::PackageCreate,
+                    &[],
+                    Some(format!("$part1${n}")),
+                    span,
+                    out,
+                )?;
+            }
+            (Action::PackageMerge { second, dest }, [arg, other], Some(n)) => {
+                // Neither source argument can refer to the new result binding.
+                if name(other) == Some(&n) {
+                    return Err(reject("unbound package argument"));
+                }
+                self.action(
+                    protocol,
+                    Action::PackageMove(dest),
+                    std::slice::from_ref(arg),
+                    Some(n),
+                    span,
+                    out,
+                )?;
+                let owner = name(other).ok_or(reject("expected a named package"))?;
+                if self.tokens.get(owner) != Some(&second) || !self.owned.remove(owner) {
+                    self.d.target(&self.calls[idx].target);
+                    self.d.primary = Some(other.span);
+                    return Err(reject("expected a live package of the declared type"));
+                }
+                // Retire only the redundant proof token: the provider exit
+                // transports both groups into the result and frees neither.
+                out.push(statement(S::Free {
+                    pointer: owner.into(),
+                }));
+            }
+            (Action::PackageMove(_) | Action::PackageRelease, [arg], Some(n)) => {
+                let owner = name(arg).ok_or(reject("expected a named package"))?;
+                if self.tokens.get(owner) != Some(&protocol) || !self.owned.remove(owner) {
+                    self.d.target(&self.calls[idx].target);
+                    self.d.primary = Some(arg.span);
+                    return Err(reject("expected a live package of the declared type"));
+                }
+                if let Action::PackageMove(dest) = op {
+                    // Preserve the actual linear proof token across a checked
+                    // permutation. Never model a relay as a fresh allocation.
+                    self.tokens.insert(n.clone(), dest);
+                    self.owned.insert(n.clone());
+                    self.created.insert(n.clone(), idx);
+                    out.push(init(n, arg.clone(), false));
+                } else {
+                    out.push(statement(S::Free {
+                        pointer: owner.into(),
+                    }));
+                    // No private payload value or equality between invocations
+                    // follows from the release proof.
+                    out.push(init(n, self.witness(T::U64, span)?, false));
+                }
+            }
+            (Action::Create | Action::PackageCreate, [], Some(n)) => {
                 self.tokens.insert(n.clone(), protocol);
                 self.owned.insert(n.clone());
                 self.created.insert(n.clone(), idx);
@@ -654,6 +816,9 @@ impl Context<'_> {
                     }),
                     false,
                 ));
+            }
+            (Action::SegmentInsert, _, _) => {
+                return Err(reject("insertion requires a detached member"));
             }
             _ => return Err(reject("sealed operation signature mismatch")),
         }

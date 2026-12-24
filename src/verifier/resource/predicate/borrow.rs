@@ -170,7 +170,7 @@ impl ResourceState {
         instance: &PredicateInstance,
         releasing: bool,
     ) -> bool {
-        if instance.dropping {
+        if instance.dropping || !self.group_links_hold(&instance.definition, &instance.resources) {
             return false;
         }
         for (index, (resource, shape)) in instance

@@ -5,7 +5,7 @@
 //! even a changed link must not select the snapshot used to close that view.
 use super::super::address_contents::StoredAddress;
 use super::*;
-use crate::predicate_logic::auxiliary::induction::segment_shape;
+use crate::predicate_logic::auxiliary::induction::traversal_shape;
 use crate::{VirBlockId, VirLoanId};
 
 #[cfg(test)]
@@ -56,7 +56,7 @@ struct BackLink {
     range: ByteRange,
     cell: VirMemoryAccess,
     before: AbstractPointer,
-    last: AbstractPointer,
+    last: Option<AbstractPointer>,
 }
 
 impl ResourceState {
@@ -93,7 +93,7 @@ impl ResourceState {
         }
         closed::check_ledger(self, record, budget).ok()?;
         let definition = &record.definition.body;
-        let segment = segment_shape(definition)?;
+        let segment = traversal_shape(definition)?;
         let shape = definition
             .validate(
                 &crate::vir::inductive_schema::Schema(&record.memory),
@@ -113,7 +113,7 @@ impl ResourceState {
             head: None,
         };
         let (ty, link, cell) = observations.address_cell(segment.field).ok()?;
-        let back = if let Some((before, last)) = segment.predecessor {
+        let back = if let Some(before) = segment.before {
             let (pointee, range, cell) = observations.address_cell(segment.back_field?).ok()?;
             let mut address =
                 |index: usize| match witness::value(record.arguments.get(index)?, budget).ok()? {
@@ -127,7 +127,10 @@ impl ResourceState {
                 range,
                 cell,
                 before: address(before)?,
-                last: address(last)?,
+                last: match segment.last {
+                    Some(index) => Some(address(index)?),
+                    None => None,
+                },
             })
         } else {
             None
@@ -244,7 +247,7 @@ impl ResourceState {
         {
             return None;
         }
-        self.observed_address_equality(segment.back?.last, other)
+        self.observed_address_equality(segment.back?.last?, other)
     }
 
     pub(in crate::verifier) fn segment_advanced(

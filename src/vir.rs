@@ -84,19 +84,19 @@ pub(crate) use spec::validate_predicate_logic;
 pub use spec::{
     InductiveOpenedInput, InductivePredicateAction, InductivePredicateActionKind,
     InductivePredicateCarrier, PredicateBody, PredicateInitializedPrefix, PredicateInterface,
-    PredicatePrefixCount, PredicateRepresentation, PredicateStorage, PredicateWitness,
-    PredicateWordBound, VirContract, VirContractAccess, VirContractBinder, VirContractBinderId,
-    VirContractFree, VirContractInitialization, VirContractLiveness, VirContractOwnership,
-    VirContractPermission, VirContractPointer, VirContractPosition, VirContractResource,
-    VirContractResourceId, VirContractResourceSummary, VirLoopBinding, VirLoopBoundary,
-    VirLoopEdge, VirPredicate, VirPredicateAction, VirPredicateActionKind, VirPredicateBinding,
-    VirPredicateId, VirPredicateInterface, VirPredicateRepresentation, VirSpecAssertion,
-    VirSpecAssertionId, VirSpecAssertionKind, VirSpecBinder, VirSpecBinderId, VirSpecBinderOwner,
-    VirSpecClause, VirSpecClauseId, VirSpecClauseKind, VirSpecClauseOrigin, VirSpecClauseOwner,
-    VirSpecEnvironment, VirSpecLocation, VirSpecLoopInvariant, VirSpecLoopInvariantId,
-    VirSpecProve, VirSpecProveId, VirSpecSnapshot, VirSpecTables, VirSpecTerm, VirSpecTermId,
-    VirSpecTermKind, VirSpecType, VirTrustEntry, VirTrustEntryId, VirTrustPolicyKind,
-    VirTrustScope,
+    PredicateLink, PredicatePrefixCount, PredicateRepresentation, PredicateStorage,
+    PredicateWitness, PredicateWordBound, VirContract, VirContractAccess, VirContractBinder,
+    VirContractBinderId, VirContractFree, VirContractInitialization, VirContractLiveness,
+    VirContractOwnership, VirContractPermission, VirContractPointer, VirContractPosition,
+    VirContractResource, VirContractResourceId, VirContractResourceSummary, VirLoopBinding,
+    VirLoopBoundary, VirLoopEdge, VirPredicate, VirPredicateAction, VirPredicateActionKind,
+    VirPredicateBinding, VirPredicateId, VirPredicateInterface, VirPredicateRepresentation,
+    VirSpecAssertion, VirSpecAssertionId, VirSpecAssertionKind, VirSpecBinder, VirSpecBinderId,
+    VirSpecBinderOwner, VirSpecClause, VirSpecClauseId, VirSpecClauseKind, VirSpecClauseOrigin,
+    VirSpecClauseOwner, VirSpecEnvironment, VirSpecLocation, VirSpecLoopInvariant,
+    VirSpecLoopInvariantId, VirSpecProve, VirSpecProveId, VirSpecSnapshot, VirSpecTables,
+    VirSpecTerm, VirSpecTermId, VirSpecTermKind, VirSpecType, VirTrustEntry, VirTrustEntryId,
+    VirTrustPolicyKind, VirTrustScope,
 };
 pub(crate) use spec::{
     PredicateResourceField, ResourceLoopAtom, ScalarLoopAtom, ScalarOperand,
@@ -242,11 +242,13 @@ pub enum VirUnitVersion {
     V70,
     /// Linear attachment and detachment of an independent owner permission.
     V71,
+    /// Typed links within finite predicate groups.
+    V72,
 }
 
 impl VirUnitVersion {
     /// Only this unit schema is admitted, even for identical runtime semantics.
-    pub const CURRENT: Self = Self::V71;
+    pub const CURRENT: Self = Self::V72;
 
     /// Persisted tags start at 1. Keep the zero-based enum append-only.
     pub const fn schema_number(self) -> u32 {

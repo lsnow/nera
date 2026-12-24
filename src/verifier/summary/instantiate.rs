@@ -55,7 +55,7 @@ pub(crate) fn instantiate(
     summary: &FunctionSummary,
     cx: CallInstantiation<'_>,
 ) -> Result<Option<Vec<Instantiation>>, TransferError> {
-    if summary.inductive.is_some() || summary.extraction.is_some() {
+    if summary.inductive.is_some() || summary.extraction.is_some() || summary.insertion.is_some() {
         cx.loss.set(Some(audit::MappingLoss::AbiOrResource));
         return Ok(None);
     }
@@ -626,6 +626,36 @@ fn instantiate_world_mode(
         || !super::borrow::restore_field_group(memory, input, &mut state, &field_exports)
     {
         return Ok(None);
+    }
+    // Complete the linear export *before* recording Applied or emitting an
+    // observation. Only the actual private substitution supplies identities.
+    if let Some(factory) = &summary.factory {
+        if summary.segment_exit() != Some(SegmentExit::Created) || cx.results.len() != values.len()
+        {
+            return Ok(None);
+        }
+        let Some(mapped) = sub
+            .names
+            .iter()
+            .enumerate()
+            .map(|(index, (formal, m))| {
+                (*formal == ResourceName::Fresh(index)
+                    && m.base == 0
+                    && m.anchor.is_none()
+                    && !m.relational_initialization)
+                    .then_some((m.id, m.size))
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        for (slot, &value) in cx.results.iter().zip(&values) {
+            state.define_value(slot.id, value)?;
+        }
+        let Ok(complete) = factory.import(&state, &mapped, cx.results, site) else {
+            return Ok(None);
+        };
+        state = complete;
     }
     Ok(Some(WorldResult::Applied(Box::new(Instantiation {
         audit: audit::WorldInstantiation {

@@ -156,6 +156,15 @@ fn matches_contract(f: &AstFunction, protocol: usize, action: Action, imports: &
         mutable: true,
     };
     let (params, result) = match action {
+        Action::PackageCreate
+        | Action::PackageMove(_)
+        | Action::PackageSplit(_)
+        | Action::PackageMerge { .. }
+        | Action::SegmentRelease(_)
+        | Action::SegmentReturn
+        | Action::SegmentInsert
+        | Action::SegmentExtract
+        | Action::PackageRelease => return false,
         Action::Create => (vec![], owner),
         Action::Consume => (vec![owner], T::Unit),
         Action::Replace(dest) => (
@@ -186,6 +195,9 @@ fn matches_contract(f: &AstFunction, protocol: usize, action: Action, imports: &
         let predicate = match action {
             Action::Replace(dest) if clause.ensures => &imports.protocols[dest].predicate,
             _ => &source.predicate,
+        };
+        let Some(predicate) = predicate else {
+            return false;
         };
         if let Some(actual) = predicate_argument(clause, predicate) {
             let expected = if action == Action::Create

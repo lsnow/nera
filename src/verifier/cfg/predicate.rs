@@ -36,7 +36,23 @@ fn apply_unit(
         .collect();
     let mut remaining = actions.as_slice();
     while let Some(&action) = remaining.first() {
-        let (group, rest) = remaining.split_at(inductive::group_len(state, remaining));
+        let partition = match &action.kind {
+            Action::Fold { holder, bindings } => {
+                state.link_partition_width(PredicateHolder(*holder), bindings.len())
+            }
+            _ => None,
+        };
+        let width = match partition {
+            Some(2)
+                if remaining
+                    .get(1)
+                    .is_some_and(|a| matches!(a.kind, Action::Fold { .. })) =>
+            {
+                2
+            }
+            _ => inductive::group_len(state, remaining),
+        };
+        let (group, rest) = remaining.split_at(width);
         remaining = rest;
         let invalid = || CfgAnalysisError::InvalidFinding { location };
         let predicate = unit
@@ -66,6 +82,7 @@ fn apply_unit(
                 &mut Default::default(),
             ),
             Action::Inductive(_) => inductive::transfer(unit, action, predicate, module, input),
+            Action::Fold { .. } if partition.is_some() => repartition(unit, group, module, input),
             _ => finite_transfer(unit, action, predicate, module, input),
         });
         let result = match result {
@@ -104,6 +121,43 @@ impl From<PredicateError> for ActionFailure {
 }
 
 type ActionResult = Result<ResourceState, ActionFailure>;
+
+fn repartition(
+    unit: &crate::VirUnit,
+    group: &[&crate::VirPredicateAction],
+    module: u32,
+    state: &ResourceState,
+) -> ActionResult {
+    let mut folds = Vec::new();
+    for action in group {
+        let Action::Fold { holder, bindings } = &action.kind else {
+            return Err(ActionFailure::Invalid);
+        };
+        let predicate = unit
+            .specs
+            .predicates()
+            .get(action.predicate.get() as usize)
+            .ok_or(ActionFailure::Invalid)?;
+        if action.witnesses != Default::default()
+            || unit
+                .source_map
+                .source_span_for_origin(predicate.origin)
+                .is_none_or(|s| s.source.get() != module)
+        {
+            return Err(PredicateError::InvalidBinding.into());
+        }
+        let definition = PredicateDefinition::from_vir(&unit.memory, predicate, module)?;
+        let actual = bindings
+            .iter()
+            .map(|b| PredicateBinding {
+                pointer: b.pointer,
+                permission: b.permission,
+            })
+            .collect::<Vec<_>>();
+        folds.push((PredicateHolder(*holder), definition, actual));
+    }
+    Ok(state.repartition_links(&folds)?)
+}
 
 fn finite_transfer(
     unit: &crate::VirUnit,

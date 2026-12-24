@@ -12,9 +12,11 @@ mod effects;
 pub(super) mod extraction;
 mod guards;
 pub use extraction::ExtractionSummary;
+pub(crate) use extraction::authorized as authorized_extraction;
 pub(super) mod inductive;
 mod instantiate;
 pub(super) mod links;
+pub(crate) use inductive::SegmentExit;
 pub use inductive::{InductiveInput, InductiveReturn, InductiveSummary};
 pub use links::{LinkTarget, RawLink};
 mod projection;
@@ -43,8 +45,8 @@ use std::{fmt, sync::Arc};
 pub(crate) use projection::project;
 pub use validate::SummaryValidationError;
 
-pub const SUMMARY_SCHEMA_VERSION: u32 = 194;
-pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v194";
+pub const SUMMARY_SCHEMA_VERSION: u32 = 201;
+pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v201";
 
 /// One typed implementation snapshot per report. Formatting is lazy and
 /// diagnostic only: neither a Debug string nor its checksum defines identity.
@@ -431,7 +433,17 @@ pub struct SummaryFaults {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct InsertionShape {
+    inputs: Vec<ValueMapping>,
+    resources: Vec<ResourcePostState>,
+    exits: [crate::VirBlockId; 2],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionSummary {
+    pub(super) factory: Option<super::inductive::boundary::caller::factory::Factory>,
+    pub(super) insertion: Option<super::inductive::extraction::Insertion>,
+    insertion_shape: Option<Box<InsertionShape>>,
     pub extraction: Option<ExtractionSummary>,
     extraction_shape: Option<Box<extraction::Shape>>,
     pub inductive: Option<InductiveSummary>,

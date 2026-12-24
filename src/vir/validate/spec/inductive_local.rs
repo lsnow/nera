@@ -15,11 +15,49 @@ pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
     };
     // A provider without an application entry can designate a word-only
     // computation as the root. Executable entry checks remain separate.
-    let local_root = local_computation(unit, entry);
-    if (!entry.signature.parameters.is_empty() && !local_root)
-        || entry.signature.results != [crate::VirType::U64]
+    let local_root = local_computation(unit, entry)
+        || crate::vir::inductive_interface::segment_computation(unit, entry);
+    let factory = |f| crate::vir::inductive_interface::segment_factory(unit, f);
+    // Independent exports have no artificial main. The only additional
+    // roots admitted here are leaves paired by their real predicate, with
+    // no calls except the already checked destructive tail jump.
+    let constructors: std::collections::BTreeSet<_> =
+        unit.runtime.functions.iter().filter_map(factory).collect();
+    let library = !constructors.is_empty()
+        && unit.runtime.functions.iter().all(|f| {
+            let interfaces = unit
+                .specs
+                .predicate_interfaces()
+                .iter()
+                .filter(|i| i.function == f.id)
+                .collect::<Vec<_>>();
+            factory(f).is_some()
+                || crate::vir::inductive_interface::insertion_predicate(unit, f).is_some()
+                || crate::vir::inductive_interface::consumes_segment(unit, f.id)
+                || (crate::vir::inductive_interface::keyed_predicate(unit, f).is_some()
+                    && crate::vir::inductive_interface::extraction_candidate(unit, f))
+                || (unchanged_interface(unit, f, &interfaces)
+                    && interfaces
+                        .iter()
+                        .all(|i| !i.in_place && constructors.contains(&i.predicate))
+                    && f.blocks
+                        .iter()
+                        .flat_map(|b| &b.instructions)
+                        .all(|op| !matches!(op.instruction, I::Call { .. })))
+        })
+        && unit
+            .specs
+            .predicate_interfaces()
+            .iter()
+            .filter(|i| crate::vir::inductive_interface::consumes_segment(unit, i.function))
+            .map(|i| i.predicate)
+            .collect::<std::collections::BTreeSet<_>>()
+            == constructors;
+    if (!library
+        && ((!entry.signature.parameters.is_empty() && !local_root)
+            || entry.signature.results != [crate::VirType::U64]
+            || !rooted_calls(unit)))
         || unit.specs.predicate_actions().is_empty()
-        || !rooted_calls(unit)
     {
         return false;
     }
@@ -36,16 +74,20 @@ pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
             .iter()
             .filter(|i| i.function == function.id)
             .collect();
-        let extracting = crate::vir::inductive_interface::extraction_candidate(unit, function);
-        if function.id == entry.id {
+        let editing = crate::vir::inductive_interface::extraction_candidate(unit, function)
+            || crate::vir::inductive_interface::insertion_predicate(unit, function).is_some();
+        let enclosed = crate::vir::inductive_interface::segment_computation(unit, function);
+        if function.id == entry.id && !library {
             if !interfaces.is_empty() || (!block.parameters.is_empty() && !local_root) {
                 return false;
             }
-        } else if !(interfaces.is_empty() && local_computation(unit, function))
+        } else if !enclosed
+            && factory(function).is_none()
+            && !(interfaces.is_empty() && local_computation(unit, function))
             && !unchanged_interface(unit, function, &interfaces)
             && !crate::vir::inductive_interface::consumes_head(unit, function.id)
             && !crate::vir::inductive_interface::consumes_segment(unit, function.id)
-            && !extracting
+            && !editing
         {
             return false;
         }
@@ -77,10 +119,16 @@ pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
                         );
                     }
                     I::Call { .. } => return true, // checked by rooted_calls
-                    I::PermissionAttach { .. } => return function.id == entry.id || extracting,
+                    I::PermissionAttach { .. } => {
+                        return (function.id == entry.id && !library)
+                            || editing
+                            || enclosed
+                            || factory(function).is_some();
+                    }
                     I::PermissionDetach { .. } => {
-                        return extracting
-                            || function.id == entry.id
+                        return editing
+                            || enclosed
+                            || (function.id == entry.id && !library)
                             || crate::vir::inductive_interface::consumes_segment(
                                 unit,
                                 function.id,
@@ -174,6 +222,7 @@ fn rooted_calls(unit: &crate::VirUnit) -> bool {
     let mut edges = BTreeMap::new();
     for f in functions {
         let mut children = Vec::new();
+        let enclosed = crate::vir::inductive_interface::segment_computation(unit, f);
         for i in f.blocks.iter().flat_map(|b| &b.instructions) {
             let I::Call { target, .. } = &i.instruction else {
                 continue;
@@ -190,7 +239,9 @@ fn rooted_calls(unit: &crate::VirUnit) -> bool {
             if f.id == callee.id && crate::vir::inductive_interface::extraction_candidate(unit, f) {
                 continue;
             }
-            if f.id != unit.runtime.entry && (!children.is_empty() || !owner_relay(unit, f, callee))
+            if f.id != unit.runtime.entry
+                && !enclosed
+                && (!children.is_empty() || !owner_relay(unit, f, callee))
             {
                 return false;
             }

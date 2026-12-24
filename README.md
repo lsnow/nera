@@ -162,6 +162,12 @@ between two lists. Searching for its unchanged address then misses in the old
 list and returns the original owner in the new one. Verification requires the
 complete program, not just an imported list interface.
 
+The [opaque list examples](examples/README.md#opaque-lists-across-modules)
+use a separate public protocol. A client can hold two lists, remove an
+interior node by key and insert that same node into the other list. The
+session API can verify the client without the provider's source. Linking
+then checks the actual implementation and the identity of each moved node.
+
 The [cyclic graph examples](examples/README.md#cyclic-graphs) separate raw
 edges from ownership. The verifier checks any number of laps around a fixed
 three-node graph, then checks both incoming edge updates before deletion.

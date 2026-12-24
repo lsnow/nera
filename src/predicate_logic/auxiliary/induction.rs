@@ -94,8 +94,42 @@ fn equal<T: Eq>(r: &AddressRelation<T>, a: &InductiveTerm<T>, b: &InductiveTerm<
 /// layout schema; this inspection neither validates fields nor grants authority.
 /// Additional scalar facts are not silently erased.
 pub fn segment_shape<T: Copy + Eq>(d: &InductiveDefinition<T>) -> Option<SegmentShape<T>> {
+    let shape = traversal_shape(d)?;
+    // Splitting, concatenation and relinking need an explicit right-hand
+    // predecessor coordinate. Never treat a three-coordinate chain as a
+    // forward-only segment or invent a last address for it.
+    let predecessor = match (shape.before, shape.last) {
+        (Some(before), Some(last)) => Some((before, last)),
+        (None, None) => None,
+        _ => return None,
+    };
+    Some(SegmentShape {
+        ty: shape.ty,
+        root: shape.root,
+        end: shape.end,
+        predecessor,
+        back_field: shape.back_field,
+        field: shape.field,
+    })
+}
+
+/// A cursor and a destructive tail jump only need the incoming predecessor.
+/// A terminal equality is available iff it was part of the actual Base.
+pub(crate) struct TraversalShape<T> {
+    pub ty: T,
+    pub root: usize,
+    pub end: usize,
+    pub before: Option<usize>,
+    pub last: Option<usize>,
+    pub back_field: Option<u32>,
+    pub field: u32,
+}
+
+pub(crate) fn traversal_shape<T: Copy + Eq>(
+    d: &InductiveDefinition<T>,
+) -> Option<TraversalShape<T>> {
     use InductiveTerm as Term;
-    if !matches!(d.parameters.len(), 2 | 4)
+    if !matches!(d.parameters.len(), 2..=4)
         || !d.base.witnesses.is_empty()
         || !d.base.constraints.is_empty()
         || !d.base.owns.is_empty()
@@ -153,11 +187,11 @@ pub fn segment_shape<T: Copy + Eq>(d: &InductiveDefinition<T>) -> Option<Segment
     if *field_root as usize != root {
         return None;
     }
-    let (predecessor, back_field) = if d.parameters.len() == 2 {
+    let (before, last, back_field) = if d.parameters.len() == 2 {
         if !d.base.relations.is_empty() || !d.step.relations.is_empty() {
             return None;
         }
-        (None, None)
+        (None, None, None)
     } else {
         let [relation] = d.step.relations.as_slice() else {
             return None;
@@ -174,27 +208,29 @@ pub fn segment_shape<T: Copy + Eq>(d: &InductiveDefinition<T>) -> Option<Segment
         if before >= d.parameters.len() || before == root || before == end || back_field == *field {
             return None;
         }
-        let last = (0..d.parameters.len()).find(|i| ![root, end, before].contains(i))?;
-        let [base] = d.base.relations.as_slice() else {
-            return None;
-        };
-        if !equal(
-            base,
-            &Term::Parameter(before as u32),
-            &Term::Parameter(last as u32),
-        ) || child[before] != root_term
-            || child[last] != Term::Parameter(last as u32)
-        {
+        if child[before] != root_term {
             return None;
         }
-        (Some((before, last)), Some(back_field))
+        let last = (0..d.parameters.len()).find(|i| ![root, end, before].contains(i));
+        match (last, d.base.relations.as_slice()) {
+            (None, []) => {}
+            (Some(last), [base])
+                if equal(
+                    base,
+                    &Term::Parameter(before as u32),
+                    &Term::Parameter(last as u32),
+                ) && child[last] == Term::Parameter(last as u32) => {}
+            _ => return None,
+        }
+        (Some(before), last, Some(back_field))
     };
-    Some(SegmentShape {
+    Some(TraversalShape {
         back_field,
         ty,
         root,
         end,
-        predecessor,
+        before,
+        last,
         field: *field,
     })
 }

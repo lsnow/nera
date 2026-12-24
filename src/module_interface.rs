@@ -438,7 +438,9 @@ impl<'a> Projector<'a> {
                         .hir
                         .type_definition(*id)
                         .ok_or(InterfaceArtifactError::Inconsistent("missing public type"))?;
-                    if self.is_public_type(module, definition)? {
+                    if self.is_public_type(module, definition)?
+                        && self.product_fields(module, *id).is_none()
+                    {
                         declarations.push(definition);
                     }
                 }
@@ -710,13 +712,50 @@ impl<'a> Projector<'a> {
                 "explicit interface contracts are not part of artifact v1",
             ));
         }
+        // Only top-level V2 signatures can carry a private group by value.
+        // contracts() must subsequently validate every occurrence. Nested
+        // raw pointers and public fields still use the stricter ty() path.
+        let output = function.signature.return_type;
+        let product = self.product_fields(module, output).is_some();
+        let endpoint = self.segment_endpoint(function);
+        let mut signature_type = |ty| {
+            if endpoint == Some(ty)
+                && let Some(HirTypeKind::RawPointer {
+                    pointee,
+                    mutability,
+                }) = self.hir.type_kind(ty)
+            {
+                Ok(InterfaceType::RawPointer {
+                    pointee: Box::new(self.referent(*pointee)?),
+                    mutability: *mutability,
+                })
+            } else if self.version == InterfaceArtifactVersion::V2
+                && self.package_fields(module, ty).is_some()
+            {
+                self.referent(ty)
+            } else {
+                self.ty(ty)
+            }
+        };
         let parameters = function
             .signature
             .parameters
             .iter()
-            .map(|ty| self.ty(*ty))
+            .copied()
+            .map(&mut signature_type)
             .collect::<Result<Vec<_>, _>>()?;
-        let result = self.ty(function.signature.return_type)?;
+        let result = if product {
+            let name = self
+                .hir
+                .type_definition(output)
+                .and_then(|d| d.name.as_deref())
+                .ok_or(InterfaceArtifactError::Inconsistent(
+                    "unnamed package product",
+                ))?;
+            InterfaceType::Nominal(self.identity(module, name))
+        } else {
+            signature_type(output)?
+        };
         let mut parameter_effects = Vec::new();
         let mut preconditions = Vec::new();
         for (index, ty) in function.signature.parameters.iter().copied().enumerate() {
@@ -814,6 +853,11 @@ impl<'a> Projector<'a> {
                 .ok_or(InterfaceArtifactError::Inconsistent(
                     "missing nominal module",
                 ))?;
+            if self.product_fields(module, id).is_some() {
+                return Err(InterfaceArtifactError::Inconsistent(
+                    "package products are result-only",
+                ));
+            }
             return Ok(InterfaceType::Nominal(self.identity(module, name)));
         }
         Ok(match &definition.kind {

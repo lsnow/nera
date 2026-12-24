@@ -29,11 +29,47 @@ pub struct PredicateRepresentation<T> {
     pub logic: crate::predicate_logic::PredicateLogic<T>,
     pub resources: Vec<PredicateStorage<T>>,
     pub bounds: Vec<PredicateWordBound>,
+    pub links: Vec<PredicateLink<T>>,
     pub prefixes: Vec<PredicateInitializedPrefix<T>>,
     pub witnesses: Vec<PredicateWitness<T>>,
 }
 
+/// Equality of an initialized raw cell to null or a resource base in this
+/// group. No address observation conveys authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PredicateLink<T> {
+    pub source: u32,
+    pub offset: u64,
+    pub access: T,
+    pub target: Option<u32>,
+}
+
 impl<T: Copy + Eq> PredicateRepresentation<T> {
+    pub(crate) fn valid_links(&self, mut cell: impl FnMut(T, u64, T) -> Option<T>) -> bool {
+        let mut seen = std::collections::BTreeSet::new();
+        self.links.len() <= 32
+            && self.links.iter().all(|link| {
+                let Some(source) = self.resources.get(link.source as usize) else {
+                    return false;
+                };
+                let Some(target) = cell(source.pointee, link.offset, link.access) else {
+                    return false;
+                };
+                seen.insert((link.source, link.offset))
+                    && link.target.is_none_or(|i| {
+                        self.resources
+                            .get(i as usize)
+                            .is_some_and(|r| r.pointee == target)
+                    })
+                    && link.offset.checked_add(8).is_some_and(|end| {
+                        source
+                            .initialized
+                            .iter()
+                            .any(|&(lo, hi)| lo <= link.offset && end <= hi)
+                    })
+            })
+    }
+
     pub(crate) fn has_valid_projected_witnesses(&self) -> bool {
         use crate::predicate_logic::{LogicNodeKind, ObservationTime};
         self.witnesses.iter().all(|field| {
@@ -372,7 +408,18 @@ pub(crate) fn validate_predicate_logic(
     memory: &crate::VirMemorySchema,
     body: &VirPredicateRepresentation,
 ) -> Result<(), crate::predicate_logic::LogicError> {
-    if !body.has_valid_projected_witnesses() {
+    if !body.has_valid_projected_witnesses()
+        || !body.valid_links(|root, offset, access| {
+            let shape = memory.object_shape(root).ok()?;
+            let leaf = shape.resource_leaves().iter().find(|l| {
+                l.bytes().start_bytes() == offset
+                    && l.access() == access
+                    && l.kind() == crate::VirPointerKind::Raw
+            })?;
+            (leaf.bytes().end_bytes().checked_sub(offset) == Some(8))
+                .then_some(leaf.pointee_access())
+        })
+    {
         return Err(crate::predicate_logic::LogicError::InvalidNode);
     }
     body.logic.validate(

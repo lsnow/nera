@@ -166,6 +166,26 @@ pub(crate) fn project(
     if !effects_fit {
         projector.losses.insert(SummaryLoss::ResourceProjection);
     }
+    let mut factory = None;
+    if let Some(predicate) =
+        crate::vir::inductive_interface::segment_factory(program.as_unit(), function)
+    {
+        // A rejected exit can be absent. Keep its original failed obligations
+        // rather than obscuring them with an internal projection error.
+        if let [exit] = cfg.returns()
+            && let VirTerminator::Return { values } = &entry_block.terminator.terminator
+            && let Ok((proof, _)) =
+                crate::verifier::inductive::boundary::caller::factory::Factory::export(
+                    exit.observation_state(),
+                    predicate,
+                    values,
+                )
+        {
+            factory = Some(proof);
+        } else {
+            projector.losses.insert(SummaryLoss::ResourceProjection);
+        }
+    }
     let mut alternatives: Vec<ReturnAlternative> = Vec::new();
     for (return_evidence, returned) in cfg.returns().iter().enumerate() {
         projector.names = input_names.clone();
@@ -187,6 +207,18 @@ pub(crate) fn project(
                 provenance(*value),
                 ResourceName::Fresh(next),
             );
+        }
+        if let Some(proof) = &factory {
+            for (index, id) in proof.allocations().enumerate() {
+                if *projector
+                    .names
+                    .entry(id)
+                    .or_insert(ResourceName::Fresh(index))
+                    != ResourceName::Fresh(index)
+                {
+                    return Err(SummaryValidationError::Resource);
+                }
+            }
         }
         // Input objects may acquire new escaping payloads during the body.
         let roots = projector.names.clone();
@@ -359,7 +391,7 @@ pub(crate) fn project(
                 exit,
             });
         }
-        let links = if inductive.is_none() && cfg.extraction.is_none() {
+        let links = if inductive.is_none() && cfg.extraction.is_none() && cfg.insertion.is_none() {
             links::observe(
                 state,
                 program.runtime().memory,
@@ -369,6 +401,12 @@ pub(crate) fn project(
         } else {
             Vec::new()
         };
+        if factory
+            .as_ref()
+            .is_some_and(|proof| !super::inductive::covers_chain(proof, &links))
+        {
+            projector.losses.insert(SummaryLoss::ResourceProjection);
+        }
         let world = ReturnWorld {
             links,
             effects: if effects_fit {
@@ -507,6 +545,18 @@ pub(crate) fn project(
         }
     }
     let summary = FunctionSummary {
+        factory,
+        insertion: cfg.insertion.clone(),
+        insertion_shape: cfg.insertion.as_ref().and_then(|_| {
+            let [empty, nonempty] = cfg.returns() else {
+                return None;
+            };
+            Some(Box::new(InsertionShape {
+                inputs: inputs.clone(),
+                resources: input_resources.clone(),
+                exits: [empty.block(), nonempty.block()],
+            }))
+        }),
         extraction: cfg.extraction.clone(),
         extraction_shape: cfg.extraction.as_ref().map(|interface| {
             Box::new(extraction::Shape {
@@ -1370,8 +1420,12 @@ impl Projector<'_> {
                         })
                     }),
                 (Some(a), Some(b)) if a != b && bound.bound == 0 => {
+                    // Distinct SSA aliases can project to the same formal.
+                    // x <= x carries no restriction; do not split identical
+                    // input guards (and reorder constructor exit evidence).
                     input(a)
                         .zip(input(b))
+                        .filter(|(left, right)| left != right)
                         .map(|(left, right)| SummaryGuard::Compare {
                             predicate: VirIntegerPredicate::LessOrEqual,
                             left,

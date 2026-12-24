@@ -6,7 +6,7 @@ use crate::VirBasicBlock;
 use crate::verifier::summary::ExtractionSummary;
 
 pub(in crate::verifier) struct Path {
-    pub case: Case,
+    pub case: Option<Case>,
     pub blocks: Vec<VirBlockId>,
     pub state: ResourceState,
     // Only exposed slots. The unobserved suffix remains inside the Rest
@@ -30,12 +30,12 @@ pub(in crate::verifier) fn paths(
     entry: &ResourceState,
 ) -> Option<(ExtractionSummary, Vec<Path>)> {
     let vir = unit.as_unit();
-    let main = unit.application_entry()?;
+    let main = unit.application_entry();
     if !crate::vir::inductive_interface::extraction_candidate(vir, f)
         || !vir.specs.proves().is_empty()
         || !vir.specs.trust_entries().is_empty()
         || !vir.specs.helper_applications.is_empty()
-        || !vir.specs.loop_invariants().is_empty()
+        || !crate::vir::inductive_interface::isolated_extraction(vir, f)
         || !entry.loans.is_empty()
         || entry.allocations.len() != 1
     {
@@ -48,7 +48,9 @@ pub(in crate::verifier) fn paths(
         return None;
     };
     let module = vir.source_map.source_span_for_origin(decl.origin)?.source;
-    // No open-world exports or non-package relays of an inferred premise.
+    let keyed = crate::vir::inductive_interface::keyed_predicate(vir, f) == Some(decl.id);
+    // The keyed carrier is checked on the caller side by the atomic package
+    // rule. The legacy address protocol stays local to the declaring source.
     let mut external = 0;
     for caller in unit.runtime().functions {
         for block in &caller.blocks {
@@ -65,7 +67,11 @@ pub(in crate::verifier) fn paths(
                     && unit.runtime().call_target_id(target) == Some(f.id)
                     && caller.id != f.id
                 {
-                    if caller.id != main || vir.source_map.source_span(site)?.source != module {
+                    if (Some(caller.id) != main
+                        && !crate::vir::inductive_interface::segment_computation(vir, caller))
+                        || (vir.source_map.source_span(site)?.source != module
+                            && !(keyed && Some(caller.id) == main))
+                    {
                         return None;
                     }
                     external += 1;
@@ -73,7 +79,7 @@ pub(in crate::verifier) fn paths(
             }
         }
     }
-    if external == 0 {
+    if external == 0 && !(keyed && main.is_none()) {
         return None;
     }
     let mut budget = LogicBudget::default();
@@ -121,7 +127,7 @@ pub(in crate::verifier) fn paths(
                 .ok()
         };
         let mut path = Path {
-            case,
+            case: Some(case),
             blocks,
             state: entry.clone(),
             slots: BTreeMap::new(),
@@ -169,11 +175,13 @@ pub(in crate::verifier) fn paths(
         effects: checked.effects,
         exits: paths
             .iter()
-            .map(|p| (p.case, *p.blocks.last().unwrap()))
+            .map(|p| (p.case.unwrap(), *p.blocks.last().unwrap()))
             .collect(),
     };
     Some((summary, paths))
 }
+
+pub(super) mod insert;
 
 fn id(provenance: AbstractProvenance) -> Option<AbstractAllocationId> {
     if let AbstractProvenance::Known(id) = provenance {
@@ -265,7 +273,7 @@ impl Path {
         {
             return None;
         }
-        let returned = match self.case {
+        let returned = match self.case? {
             Case::ThereMiss => token,
             Case::ThereHit => {
                 // Eliminate the opaque pre-suffix, including all its old aliases.
@@ -344,8 +352,8 @@ impl Path {
         let [a, p] = values else { return None };
         let mut node = id(self.permission(*p)?.provenance())?;
         let expected = match self.case {
-            Case::Here => CHILD,
-            Case::ThereHit => SELECTED,
+            Some(Case::Here) => CHILD,
+            Some(Case::ThereHit) => SELECTED,
             _ => self.root,
         };
         let AbstractValue::Pointer(pointer) = *self.state.value(*a)? else {
@@ -382,7 +390,8 @@ impl Path {
                 return None;
             }
         }
-        if matches!(self.case, Case::Singleton | Case::LastChild)
+        if (matches!(self.case, Some(Case::Singleton | Case::LastChild))
+            || (self.case.is_none() && !hidden.contains(&REST)))
             && !self
                 .state
                 .allocation(node)?

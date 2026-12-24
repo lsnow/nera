@@ -203,6 +203,82 @@ pub(super) fn before(unit: &VirUnit, target: VirLocation) -> ResourceState {
 }
 
 #[test]
+fn repartition_rolls_back_the_first_fold_if_the_second_owner_has_no_permission() {
+    let src = include_str!("../../../../spec/cases/modules/intrusive/splice.nera");
+    let (defs, body) = src.split_once("pub fn create").unwrap();
+    let defs = defs.split_once("predicate Linked").unwrap().1;
+    let init = body
+        .split_once("{\n")
+        .unwrap()
+        .1
+        .split_once("    return List")
+        .unwrap()
+        .0;
+    let remove = body
+        .split_once("    unfold Linked(h,a,b);")
+        .unwrap()
+        .1
+        .split_once("    let rest=")
+        .unwrap()
+        .0;
+    let text = format!(
+        "struct Node {{ value:u64, prev:ptr<Node>, next:ptr<Node>, }}\npredicate Linked{defs}fn main()->u64 {{\n{init}\n    unfold Linked(h,a,b);{remove}\n    assert true;\n    unfold Detached(a); free(a); finish Detached(a);\n    unfold Pair(h,b); free(b); free(h); finish Pair(h,b); return 0; }}"
+    );
+    let source = crate::SourceFile::from_text("parts.nera", &text);
+    let output = crate::analyze(&source);
+    let unit = output.vir().unwrap().as_unit();
+    let actions = unit.specs.predicate_actions();
+    let at = actions[2].location;
+    assert_eq!(at, actions[3].location);
+    let Action::Fold { bindings, .. } = &actions[3].kind else {
+        panic!()
+    };
+    let owner = bindings[0].permission;
+    let input = before(unit, at);
+    let mut complete = input.clone();
+    let observations = apply_unit(unit, at, &mut complete).unwrap();
+    assert_eq!(observations.len(), 2);
+    assert!(
+        observations
+            .iter()
+            .all(|o| o.obligation.status() == ObligationStatus::Proven)
+    );
+    assert_eq!(complete.predicate_instances().len(), 2);
+    let mut replay = complete.clone();
+    let duplicate = apply_unit(unit, at, &mut replay).unwrap();
+    assert!(
+        duplicate
+            .iter()
+            .all(|o| o.obligation.status() != ObligationStatus::Proven)
+    );
+    assert_eq!(replay, complete);
+    let mut broken = input;
+    let Some(AbstractValue::Permission(p)) = broken.value(owner).copied() else {
+        panic!()
+    };
+    *broken.value_mut(owner).unwrap() =
+        AbstractValue::Permission(p.with_availability(crate::PermissionAvailability::Consumed));
+    let snapshot = broken.clone();
+    let rejected = apply_unit(unit, at, &mut broken).unwrap();
+    assert_eq!(rejected.len(), 2);
+    assert!(
+        rejected
+            .iter()
+            .all(|o| o.obligation.status() == ObligationStatus::Unknown)
+    );
+    assert_eq!(broken, snapshot);
+    assert_eq!(broken.predicate_instances().len(), 1);
+    assert!(
+        !broken
+            .predicate_instances()
+            .values()
+            .next()
+            .unwrap()
+            .is_folded()
+    );
+}
+
+#[test]
 fn located_recursive_actions_follow_real_instruction_order_and_replay_exactly() {
     let unit = fixture();
     let run = || {

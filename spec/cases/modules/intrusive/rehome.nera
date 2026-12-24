@@ -1,0 +1,49 @@
+module rehome;
+use relocate::List;
+use relocate::create;
+use relocate::empty;
+use relocate::insert;
+use relocate::take;
+use relocate::destroy;
+
+fn main()->u64 {
+    let left=create();
+    let right=empty();
+    let h=&raw mut *left;
+    let answer=take(left,42);
+    let addr=&raw mut *answer;
+    if addr==h {
+        let entire=destroy(answer,null<List>(),null<List>());
+        let unused=destroy(right,null<List>(),null<List>());
+        return 0;
+    } else {
+        let rest=detach_owner(answer,h);
+        let item=answer;
+        let changed=insert(right,item);
+        let old=&raw mut *rest;
+        let previous=take(rest,42);
+        let probe=&raw mut *previous;
+        if probe==old {
+            let done=destroy(previous,null<List>(),null<List>());
+            let u=&raw mut *changed;
+            let again=take(changed,42);
+            let current=&raw mut *again;
+            if current==u {
+                let missing=destroy(again,null<List>(),null<List>());
+                return 1;
+            } else {
+                let final=detach_owner(again,u);
+                free(again);
+                let value=destroy(final,null<List>(),null<List>());
+                return value;
+            }
+        } else {
+            // A key need not be unique. A second hit is a different owner.
+            let remaining=detach_owner(previous,old);
+            free(previous);
+            let more=destroy(remaining,null<List>(),null<List>());
+            let moved=destroy(changed,null<List>(),null<List>());
+            return 2;
+        }
+    }
+}

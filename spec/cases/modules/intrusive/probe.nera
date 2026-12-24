@@ -1,0 +1,7 @@
+module probe;
+use enclosed::transfer;
+
+fn main()->u64 {
+    let changed=transfer(1);
+    return changed;
+}

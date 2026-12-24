@@ -29,6 +29,7 @@ pub(super) enum Term {
     Address(Node),
     Null,
     Target,
+    ChildKey,
     Owner(Node),
     Field(Node, VirFieldId),
     Guard(bool),
@@ -59,7 +60,9 @@ impl Case {
 }
 
 pub(super) struct Frame {
-    case: Case,
+    // None: inverse step. Child is the independent input; Rest is the
+    // previous direct successor, whose own slot remains opaque.
+    case: Option<Case>,
     values: BTreeMap<VirValueId, Term>,
     slots: Slots,
     called: bool,
@@ -71,9 +74,23 @@ pub(super) struct Frame {
 impl Frame {
     pub(super) fn new(case: Case) -> Self {
         Self {
-            case,
+            case: Some(case),
             values: BTreeMap::new(),
             slots: case.input(),
+            called: false,
+            writes: BTreeSet::new(),
+        }
+    }
+    pub(super) fn insertion(suffix: bool) -> Self {
+        let mut slots = Slots::from([(Root, Empty), (Child, Empty)]);
+        if suffix {
+            slots.insert(Root, Attached(Rest));
+            slots.insert(Rest, Opaque);
+        }
+        Self {
+            case: None,
+            values: BTreeMap::new(),
+            slots,
             called: false,
             writes: BTreeSet::new(),
         }
@@ -127,11 +144,13 @@ impl Frame {
             {
                 Some(a == b)
             }
-            (Address(Child), Target) | (Target, Address(Child)) => match self.case {
-                Case::Here => Some(true),
-                Case::ThereHit | Case::ThereMiss => Some(false),
-                _ => None,
-            },
+            (Address(Child) | ChildKey, Target) | (Target, Address(Child) | ChildKey) => {
+                match self.case? {
+                    Case::Here => Some(true),
+                    Case::ThereHit | Case::ThereMiss => Some(false),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -141,14 +160,31 @@ impl Frame {
         }
         // Read the constructor field, not the current (possibly empty)
         // permission slot. Detach never changes a byte in the object.
-        match self.case.input().get(&node)? {
+        let Some(case) = self.case else {
+            return (node == Root).then_some(if self.slots.contains_key(&Rest) {
+                Address(Rest)
+            } else {
+                Null
+            });
+        };
+        match case.input().get(&node)? {
             Empty => Some(Null),
             Attached(child) => Some(Address(*child)),
             Opaque => None,
         }
     }
     fn write(&mut self, layout: &Layout, node: Node, field: VirFieldId, value: Term) -> Option<()> {
-        if self.case != Case::Here {
+        if self.case.is_none() {
+            let expected = match node {
+                Root if field == layout.forward => Address(Child),
+                Child if field == layout.backward => Address(Root),
+                Child if field == layout.forward && self.slots.contains_key(&Rest) => Address(Rest),
+                Rest if field == layout.backward => Address(Child),
+                _ => return None,
+            };
+            return (expected == value && self.writes.insert((node, field))).then_some(());
+        }
+        if self.case != Some(Case::Here) {
             return None;
         }
         let expected = match node {
@@ -179,7 +215,7 @@ impl Frame {
             return None;
         }
         self.called = true;
-        let result = match self.case {
+        let result = match self.case? {
             Case::ThereMiss => Child,
             Case::ThereHit => {
                 // The returned child root and last node are unchanged. Its
@@ -216,6 +252,56 @@ impl Frame {
                 let node = self.owner(source_permission)?;
                 (self.get(base)? == Address(node)).then_some(())?;
                 self.define(result, Address(node))
+            }
+            I::FieldAddress {
+                result,
+                base,
+                field,
+                owner,
+                field_access,
+                ..
+            } if owner == layout.node
+                && layout
+                    .key
+                    .is_some_and(|(k, ty, _)| k == field && ty == field_access) =>
+            {
+                (self.get(base)? == Address(Child) && !self.called && self.writes.is_empty())
+                    .then_some(())?;
+                self.define(result, Field(Child, field))
+            }
+            I::Load {
+                result,
+                pointer,
+                permission,
+                access,
+            } if layout.key.is_some_and(|(_, ty, _)| ty == access) => {
+                let (k, _, _) = layout.key?;
+                (self.owner(permission)? == Child
+                    && self.get(pointer)? == Field(Child, k)
+                    && !self.called
+                    && self.writes.is_empty())
+                .then_some(())?;
+                self.define(result, ChildKey)
+            }
+            I::Compare {
+                result,
+                predicate,
+                left,
+                right,
+            } if layout.key.is_some() => {
+                let pair = (self.get(left)?, self.get(right)?);
+                if !matches!(pair, (ChildKey, Target) | (Target, ChildKey)) {
+                    return None;
+                }
+                let same = self.equal(pair.0, pair.1)?;
+                self.define(
+                    result,
+                    Guard(match predicate {
+                        VirIntegerPredicate::Equal => same,
+                        VirIntegerPredicate::NotEqual => !same,
+                        _ => return None,
+                    }),
+                )
             }
             I::FieldAddress {
                 result,
@@ -305,8 +391,22 @@ impl Frame {
         let [pointer, permission] = values else {
             return false;
         };
-        let (result, expected, descent, writes) = match self.case {
-            Case::Singleton | Case::LastChild => (Root, self.case.input(), false, 0),
+        let Some(case) = self.case else {
+            let suffix = self.slots.contains_key(&Rest);
+            let mut expected = Slots::from([(Root, Attached(Child)), (Child, Empty)]);
+            if suffix {
+                expected.insert(Child, Attached(Rest));
+                expected.insert(Rest, Opaque);
+            }
+            return self.get(*pointer) == Some(Address(Root))
+                && self.take(*permission) == Some(Root)
+                && self.no_owners()
+                && !self.called
+                && self.slots == expected
+                && self.writes.len() == if suffix { 4 } else { 2 };
+        };
+        let (result, expected, descent, writes) = match case {
+            Case::Singleton | Case::LastChild => (Root, case.input(), false, 0),
             Case::Here => (
                 Child,
                 Slots::from([
@@ -317,7 +417,7 @@ impl Frame {
                 false,
                 4,
             ),
-            Case::ThereMiss => (Root, self.case.input(), true, 0),
+            Case::ThereMiss => (Root, case.input(), true, 0),
             Case::ThereHit => (
                 Selected,
                 Slots::from([

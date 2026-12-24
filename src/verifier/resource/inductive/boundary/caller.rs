@@ -4,6 +4,7 @@
 use super::*;
 
 mod drain;
+pub(in crate::verifier) mod factory;
 #[cfg(test)]
 mod tests;
 
@@ -554,6 +555,13 @@ impl PreparedCall {
         {
             return Err(invalid());
         }
+        let imported = matches!(
+            self.head.allocation,
+            AbstractAllocationId::SummaryInstance { .. }
+        );
+        if imported {
+            factory::check_selection(&self).map_err(InductiveCheckError::Resource)?;
+        }
         let mut output = self.resume.map_or(self.caller, |(state, _)| state);
         let empty = matches!(
             output.predicates.inductive[&self.holder].construction,
@@ -593,6 +601,9 @@ impl PreparedCall {
             carrier.binding = Some(result);
         }
         closed::check(&output, &output.predicates.inductive[&self.holder], budget)?;
+        if imported {
+            factory::check_frame(&output).map_err(InductiveCheckError::Resource)?;
+        }
         if let Some(holder) = self.detached {
             relink::check_detached_frame(&output, holder, budget)?;
         }

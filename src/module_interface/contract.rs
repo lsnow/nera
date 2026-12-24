@@ -7,6 +7,8 @@ use crate::{
 };
 mod clause;
 mod effects;
+mod package;
+mod segment;
 #[cfg(test)]
 mod tests;
 pub use clause::*;
@@ -19,6 +21,14 @@ use InterfaceArtifactError::Inconsistent as invalid;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModuleContracts {
+    /// Opaque by-value types with a single, private whole-group invariant.
+    /// No field, representation predicate or number of allocations escapes.
+    pub packages: BTreeSet<Key>,
+    /// A moved owner includes every attached descendant. Its endpoint
+    /// and optional incoming predecessor are typed nulls, not permissions.
+    pub segments: BTreeSet<Key>,
+    /// Public component names and nominal obligations, without private ABI layout.
+    pub products: BTreeMap<Key, [(String, Key); 2]>,
     /// Resource pointees in declaration order. Includes referenced external
     /// predicates, qualified by their defining module, not by an import alias.
     pub predicates: BTreeMap<Key, Vec<InterfaceType>>,
@@ -82,6 +92,9 @@ impl Projector<'_> {
         }
         // Assign abstract observations in semantic function order, not HIR order.
         let mut observations = Observations::default();
+        let mut private_groups = BTreeMap::new();
+        let mut segments = segment::Segments::default();
+        let mut other = 0;
         for signature in &mut module.functions {
             let f = exports[&signature.identity];
             let mut contract = FunctionContract {
@@ -122,6 +135,27 @@ impl Projector<'_> {
                     self.clause(f, &specs.clauses[entry.clause.index()], &mut observations)?,
                 ));
             }
+            let segment = self.segment_contract(root, f, signature, &mut segments)?;
+            other += usize::from(!segment);
+            let packages =
+                self.package_contract(root, f, signature, &mut private_groups, &mut result)?;
+            if segment || !packages.is_empty() {
+                if !packages.is_subset(&self.opaque)
+                    || !contract.requires.is_empty()
+                    || !contract.ensures.is_empty()
+                    || contract.reads.is_some()
+                    || contract.writes.is_some()
+                    || !contract.entry_trust.is_empty()
+                    || contract.sealed_slice.is_some()
+                {
+                    return Err(invalid("unsupported package contract"));
+                }
+                result.packages.extend(packages);
+                result
+                    .functions
+                    .insert(signature.identity.clone(), contract);
+                continue;
+            }
             for usage in specs
                 .predicate_interfaces
                 .iter()
@@ -159,6 +193,7 @@ impl Projector<'_> {
                 .functions
                 .insert(signature.identity.clone(), contract);
         }
+        result.segments = segments.finish(other)?;
         Ok(result)
     }
 

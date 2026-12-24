@@ -26,6 +26,7 @@ pub(in crate::verifier) struct Call {
     pub state: ResourceState,
     pub before: ResourceState,
     pub members: Vec<AbstractPointer>,
+    pub item: Option<AbstractPointer>,
     pub evidence: usize,
 }
 
@@ -99,6 +100,7 @@ pub(in crate::verifier) fn begin(
         state: t.suspended,
         before,
         members: t.members,
+        item: None,
         evidence,
     })
 }

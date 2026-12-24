@@ -20,6 +20,7 @@ mod matching;
 mod memory_observation;
 mod observation_frame;
 mod parameter_join;
+mod repartition;
 mod representation;
 mod storage;
 pub use call::{
@@ -72,6 +73,8 @@ pub struct PredicateDefinition {
     module: u32,
     resources: Vec<PredicateResourceShape>,
     scalar_constraints: Vec<PredicateScalarConstraint>,
+    links: Vec<crate::PredicateLink<VirMemoryAccess>>,
+    linked_types: Vec<VirMemoryAccess>,
     initialized_prefixes: Vec<(usize, HeapInitializationPrefix)>,
     logical_prefixes: Vec<crate::PredicateInitializedPrefix<VirMemoryAccess>>,
     logic: crate::predicate_logic::PredicateLogic<VirMemoryAccess>,
@@ -252,6 +255,10 @@ impl PredicateDefinition {
             .filter(|(_, w)| body.witnesses.iter().any(|p| p.name == w.name))
             .map(|(i, _)| i as u32)
             .collect();
+        definition.links = body.links.clone();
+        if !body.links.is_empty() {
+            definition.linked_types = body.resources.iter().map(|r| r.pointee).collect();
+        }
         definition.logic = body.logic.clone();
         definition.resource_fields = body
             .resources
@@ -303,6 +310,8 @@ impl PredicateDefinition {
             module,
             resources,
             scalar_constraints: Vec::new(),
+            links: Vec::new(),
+            linked_types: Vec::new(),
             initialized_prefixes: Vec::new(),
             logical_prefixes: Vec::new(),
             logic: Default::default(),
@@ -862,6 +871,9 @@ impl ResourceState {
                 .map_err(|_| PredicateError::UnprovedRepresentation)?;
         }
         candidate.assume_predicate_scalar_bounds(definition, &allocations)?;
+        if entry {
+            candidate.install_group_links(definition, &allocations)?;
+        }
         for (index, prefix) in &definition.initialized_prefixes {
             candidate
                 .allocations
@@ -1025,7 +1037,7 @@ impl ResourceState {
             return Err(PredicateError::HolderOccupied);
         }
         if let Some(old) = self.predicates.finite.get(&holder) {
-            if old.definition != *definition {
+            if old.definition != *definition && !old.can_relink_to(definition) {
                 return Err(PredicateError::WrongDeclaration);
             }
             if old.dropping {
@@ -1152,6 +1164,9 @@ impl ResourceState {
                 permission,
             });
         }
+        if !self.group_links_hold(definition, &resources) {
+            return Err(PredicateError::UnprovedRepresentation);
+        }
         for constraint in &definition.scalar_constraints {
             let resource = &resources[constraint.resource];
             let range = ByteRange::from_start_and_length(constraint.offset_bytes, 8)
@@ -1175,12 +1190,13 @@ impl ResourceState {
             }
         }
         if let Some(old) = self.predicates.finite.get(&holder)
-            && old
-                .resources
-                .iter()
-                .map(|r| r.allocation)
-                .collect::<Vec<_>>()
-                != resources.iter().map(|r| r.allocation).collect::<Vec<_>>()
+            && (old.definition != *definition
+                || !old
+                    .resources
+                    .iter()
+                    .map(|r| r.allocation)
+                    .eq(resources.iter().map(|r| r.allocation)))
+            && !(old.can_relink_to(definition) && old.same_owner_group(&resources))
         {
             return Err(PredicateError::OutstandingCleanup);
         }

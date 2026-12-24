@@ -52,7 +52,8 @@ pub(super) fn validate(
         return Err(E::Binding);
     }
     super::inductive::validate(summary, program, function)?;
-    if summary.extraction.is_some() != summary.extraction_shape.is_some()
+    if summary.insertion.is_some() != summary.insertion_shape.is_some()
+        || summary.extraction.is_some() != summary.extraction_shape.is_some()
         || (summary.extraction.is_some() && !super::extraction::profile(summary))
     {
         return Err(E::Evidence);
@@ -63,6 +64,24 @@ pub(super) fn validate(
         .iter()
         .find(|f| f.id == function)
         .ok_or(E::Binding)?;
+    if !matches!(summary.state, SummaryState::Unknown(_))
+        && (summary.insertion.as_ref().map(|p| p.predicate)
+            != crate::vir::inductive_interface::insertion_predicate(program.as_unit(), function)
+            || (summary.insertion.is_some() && !summary.insertion_worlds()))
+    {
+        return Err(E::Evidence);
+    }
+    let expected_factory =
+        crate::vir::inductive_interface::segment_factory(program.as_unit(), function);
+    if !matches!(summary.state, SummaryState::Unknown(_))
+        && (summary.factory.as_ref().map(|proof| proof.predicate()) != expected_factory
+            || summary
+                .factory
+                .as_ref()
+                .is_some_and(|proof| !summary.factory_world(proof.allocations().count())))
+    {
+        return Err(E::Resource);
+    }
     if summary.parameters != function.signature.parameters
         || summary.results != function.signature.results
     {

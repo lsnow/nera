@@ -79,6 +79,13 @@ impl SummaryTransferContext<'_> {
         input_pointer: usize,
         effects: &SummaryEffects,
     ) {
+        self.forward_package_effects(&[(input_pointer, root)], effects)
+    }
+    pub(crate) fn forward_package_effects(
+        self,
+        owners: &[(usize, AbstractPointer)],
+        effects: &SummaryEffects,
+    ) {
         for (effects, direct, child) in [
             (&effects.may_read, EffectKind::Read, EffectKind::ChildRead),
             (
@@ -92,18 +99,20 @@ impl SummaryTransferContext<'_> {
                 return;
             };
             for footprint in ranges {
-                let kind = match &footprint.resource {
+                let (parameter, kind) = match &footprint.resource {
                     ResourceName::Input {
                         parameter,
                         payload_offsets,
-                    } if *parameter == input_pointer && payload_offsets.is_empty() => direct,
-                    ResourceName::InductiveChild { parameter } if *parameter == input_pointer => {
-                        child
-                    }
+                    } if payload_offsets.is_empty() => (*parameter, direct),
+                    ResourceName::InductiveChild { parameter } => (*parameter, child),
                     _ => {
                         self.journal.borrow_mut().incomplete = true;
                         return;
                     }
+                };
+                let Some(&(_, root)) = owners.iter().find(|(p, _)| *p == parameter) else {
+                    self.journal.borrow_mut().incomplete = true;
+                    return;
                 };
                 let SummaryRange::Exact(range) = footprint.range else {
                     self.journal.borrow_mut().incomplete = true;

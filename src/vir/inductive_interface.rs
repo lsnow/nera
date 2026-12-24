@@ -15,6 +15,129 @@ pub(crate) fn result_receipt_holder(root: u32) -> u32 {
     }
 }
 
+/// A closed construction returning one owner. No pointer argument can
+/// supply an external suffix. This selects a proof obligation, not a proof.
+pub(crate) fn segment_factory(
+    unit: &crate::VirUnit,
+    f: &crate::VirFunction,
+) -> Option<crate::VirPredicateId> {
+    use crate::{VirInstruction as I, VirType};
+    let [VirType::Pointer { access }, VirType::Permission] = f.signature.results.as_slice() else {
+        return None;
+    };
+    let [block] = f.blocks.as_slice() else {
+        return None;
+    };
+    let [result] = unit.runtime.abis.function(f.id)?.signature.results() else {
+        return None;
+    };
+    if !f.signature.parameters.is_empty()
+        || result.interface().transfer != VirInterfaceTransfer::Move
+        || !matches!(
+            block.terminator.terminator,
+            crate::VirTerminator::Return { .. }
+        )
+        || !unit.specs.contract(f.contract)?.clauses.iter().all(|id| {
+            unit.specs.clause(*id).is_some_and(|c| {
+                matches!(c.origin, crate::VirSpecClauseOrigin::InferredType { .. })
+            })
+        })
+        || !matches!(result.value(), VirAbiValue::Pointer{pointee,access:ty} if pointee==access && matches!(unit.memory.kind(ty.ty),Some(VirMemoryTypeKind::Pointer{kind:VirPointerKind::Own,..})))
+        || unit
+            .specs
+            .predicate_interfaces()
+            .iter()
+            .any(|i| i.function == f.id)
+        || !block.instructions.iter().all(|i| {
+            matches!(
+                i.instruction,
+                I::Allocate { .. }
+                    | I::Constant { .. }
+                    | I::RawAddress { .. }
+                    | I::FieldAddress { .. }
+                    | I::Initialize { .. }
+                    | I::Write { .. }
+                    | I::Store { .. }
+                    | I::PermissionMove { .. }
+                    | I::PermissionAttach { .. }
+                    | I::DropOwn { .. }
+                    | I::ObjectDrop { .. }
+                    | I::Free { .. }
+            )
+        })
+    {
+        return None;
+    }
+    let mut actions = unit
+        .specs
+        .predicate_actions()
+        .iter()
+        .filter(|a| a.location.function() == f.id);
+    let predicate = actions.next()?.predicate;
+    if actions.any(|a| a.predicate != predicate) {
+        return None;
+    }
+    let crate::PredicateBody::Inductive(body) = unit
+        .specs
+        .predicates()
+        .get(predicate.get() as usize)?
+        .representation
+        .as_ref()?
+    else {
+        return None;
+    };
+    let segment = crate::predicate_logic::auxiliary::induction::traversal_shape(body)?;
+    (segment.ty == *access && segment.root == 0 && segment.end == 1 && segment.last.is_none())
+        .then_some(predicate)
+}
+
+/// A word boundary around local segment construction and disposal. This is
+/// only a call-graph/ABI check: the recursive proof, actual attachment chain,
+/// mandatory unpack and discharge at *each* exit are separate obligations.
+pub(crate) fn segment_computation(unit: &crate::VirUnit, f: &crate::VirFunction) -> bool {
+    use crate::{VirInstruction as I, VirType};
+    if f.signature.parameters != [VirType::U64]
+        || f.signature.results != [VirType::U64]
+        || unit
+            .specs
+            .predicate_interfaces()
+            .iter()
+            .any(|i| i.function == f.id)
+        || !unit.specs.predicate_actions().iter().any(|a| {
+            a.location.function() == f.id
+                && matches!(a.kind, crate::VirPredicateActionKind::Inductive(_))
+        })
+    {
+        return false;
+    }
+    let mut drain = false;
+    for i in f.blocks.iter().flat_map(|b| &b.instructions) {
+        let I::Call { target, .. } = &i.instruction else {
+            continue;
+        };
+        let Some(child) = unit
+            .runtime
+            .functions
+            .iter()
+            .find(|g| g.name == target.symbol)
+        else {
+            return false;
+        };
+        if f.id == child.id
+            || child.signature != target.signature
+            || child.contract != target.contract
+        {
+            return false;
+        }
+        if consumes_segment(unit, child.id) {
+            drain = true;
+        } else if !extraction_candidate(unit, child) {
+            return false;
+        }
+    }
+    drain
+}
+
 /// Runtime admission only. A self edge with this ABI does not establish a
 /// segment premise, strict descent, result relation or callable summary.
 pub(crate) fn extraction_candidate(unit: &crate::VirUnit, f: &crate::VirFunction) -> bool {
@@ -31,10 +154,14 @@ pub(crate) fn extraction_candidate(unit: &crate::VirUnit, f: &crate::VirFunction
         let Some(crate::PredicateBody::Inductive(d)) = &p.representation else {
             return false;
         };
-        crate::predicate_logic::auxiliary::induction::segment_shape(d)
-            .is_some_and(|s| s.ty == *access && s.predecessor.is_some())
+        if *target == VirType::U64 {
+            keyed_predicate(unit, f) == Some(p.id)
+        } else {
+            crate::predicate_logic::auxiliary::induction::segment_shape(d)
+                .is_some_and(|s| s.ty == *access && s.predecessor.is_some())
+        }
     };
-    if ptr != target
+    if (ptr != target && *target != VirType::U64)
         || f.signature.results != [*ptr, VirType::Permission]
         || f.id == unit.runtime.entry
         || unit
@@ -70,6 +197,7 @@ pub(crate) fn extraction_candidate(unit: &crate::VirUnit, f: &crate::VirFunction
             {
                 cut = true
             }
+            I::Compare { .. } if *target == VirType::U64 => (),
             I::PermissionAttach { .. } => attach = true,
             I::PermissionDetach { .. } => detach = true,
             I::Constant { .. }
@@ -85,8 +213,173 @@ pub(crate) fn extraction_candidate(unit: &crate::VirUnit, f: &crate::VirFunction
     cut && attach && detach
 }
 
-// Only the two ordinary inferred whole-owner clauses. Neither one describes
-// the attachment chain or the identity of a conditional result.
+/// A scalar selector is not an address. This candidate must have an
+/// unambiguous three-coordinate representation, constructor and drain.
+/// The actual selector load, comparison and descent are proved separately.
+pub(crate) fn keyed_predicate(
+    unit: &crate::VirUnit,
+    f: &crate::VirFunction,
+) -> Option<crate::VirPredicateId> {
+    use crate::VirType;
+    let [
+        ptr @ VirType::Pointer { access },
+        VirType::Permission,
+        VirType::U64,
+    ] = f.signature.parameters.as_slice()
+    else {
+        return None;
+    };
+    if f.signature.results != [*ptr, VirType::Permission] {
+        return None;
+    }
+    let [decl] = unit.specs.predicates() else {
+        return None;
+    };
+    let Some(crate::PredicateBody::Inductive(d)) = &decl.representation else {
+        return None;
+    };
+    let shape = crate::predicate_logic::auxiliary::induction::traversal_shape(d)?;
+    (shape.ty == *access
+        && shape.root == 0
+        && shape.end == 1
+        && shape.before == Some(2)
+        && shape.last.is_none()
+        && unit
+            .runtime
+            .functions
+            .iter()
+            .any(|factory| segment_factory(unit, factory) == Some(decl.id))
+        && unit
+            .runtime
+            .functions
+            .iter()
+            .any(|drain| consumes_segment(unit, drain.id)))
+    .then_some(decl.id)
+}
+
+/// An insertion candidate consumes two equally typed owners, but the second
+/// must be an independent, cleared receipt of the matching extraction. This
+/// only admits the ABI. Neither the slot rewrite nor any call is proved here.
+pub(crate) fn insertion_predicate(
+    unit: &crate::VirUnit,
+    f: &crate::VirFunction,
+) -> Option<crate::VirPredicateId> {
+    use crate::{VirAbiValue, VirInstruction as I, VirInterfaceTransfer, VirType as V};
+    let [p @ V::Pointer { access }, V::Permission, q, V::Permission] =
+        f.signature.parameters.as_slice()
+    else {
+        return None;
+    };
+    if p != q
+        || f.signature.results != [*p, V::Permission]
+        || unit
+            .specs
+            .predicate_interfaces()
+            .iter()
+            .any(|i| i.function == f.id)
+        || unit
+            .specs
+            .predicate_actions()
+            .iter()
+            .any(|a| a.location.function() == f.id)
+        || unit
+            .specs
+            .loop_invariants()
+            .iter()
+            .any(|i| i.function == f.id)
+        || !extraction_abi(unit, f, *access)
+    {
+        return None;
+    }
+    let abi = &unit.runtime.abis.function(f.id)?.signature;
+    let ([a, b], [out]) = (abi.parameters(), abi.results()) else {
+        return None;
+    };
+    if a.value() != b.value()
+        || a.value() != out.value()
+        || a.parameter_slots() != [0, 1]
+        || b.parameter_slots() != [2, 3]
+        || out.result_slots() != [0, 1]
+        || [
+            a.interface().transfer,
+            b.interface().transfer,
+            out.interface().transfer,
+        ] != [VirInterfaceTransfer::Move; 3]
+        || !matches!(a.value(),VirAbiValue::Pointer{access:ty,pointee} if pointee==access && matches!(unit.memory.kind(ty.ty),Some(crate::VirMemoryTypeKind::Pointer{kind:crate::VirPointerKind::Own,..})))
+    {
+        return None;
+    }
+    let mut detach = false;
+    for op in f.blocks.iter().flat_map(|b| &b.instructions) {
+        match op.instruction {
+            I::PermissionDetach { .. } => detach = true,
+            I::PermissionAttach { .. }
+            | I::Constant { .. }
+            | I::RawAddress { .. }
+            | I::PointerCompare { .. }
+            | I::FieldAddress { .. }
+            | I::Load { .. }
+            | I::Write { .. }
+            | I::PermissionMove { .. } => (),
+            _ => return None,
+        }
+    }
+    if !detach {
+        return None;
+    }
+    unit.runtime.functions.iter().find_map(|g| {
+        let predicate = keyed_predicate(unit, g)?;
+        (g.signature.results == f.signature.results && extraction_candidate(unit, g))
+            .then_some(predicate)
+    })
+}
+
+/// An invariant elsewhere in the unit cannot justify a recursive step.
+/// The only permitted companion is a separately checked, call-free leaf
+/// returning the very same sealed predicate.
+pub(crate) fn segment_reader(
+    unit: &crate::VirUnit,
+    id: crate::VirFunctionId,
+    predicate: crate::VirPredicateId,
+) -> bool {
+    let mut interfaces = unit
+        .specs
+        .predicate_interfaces()
+        .iter()
+        .filter(|i| i.function == id);
+    let (Some(a), Some(b), None) = (interfaces.next(), interfaces.next(), interfaces.next()) else {
+        return false;
+    };
+    a.predicate == predicate
+        && b.predicate == predicate
+        && a.ensures != b.ensures
+        && !a.in_place
+        && !b.in_place
+        && unit
+            .runtime
+            .functions
+            .iter()
+            .find(|f| f.id == id)
+            .is_some_and(|f| {
+                f.blocks
+                    .iter()
+                    .flat_map(|b| &b.instructions)
+                    .all(|op| !matches!(op.instruction, crate::VirInstruction::Call { .. }))
+            })
+}
+
+pub(crate) fn isolated_extraction(unit: &crate::VirUnit, f: &crate::VirFunction) -> bool {
+    unit.specs.loop_invariants().is_empty()
+        || keyed_predicate(unit, f).is_some_and(|predicate| {
+            unit.specs
+                .loop_invariants()
+                .iter()
+                .all(|i| i.function != f.id && segment_reader(unit, i.function, predicate))
+        })
+}
+
+// Only inferred whole-owner clauses, one per owner slot. They do not
+// describe the attachment chain or the disposition of either input.
 fn extraction_abi(unit: &crate::VirUnit, f: &crate::VirFunction, node: VirMemoryAccess) -> bool {
     use crate::{
         VirContractPosition as Position, VirSpecClauseKind, VirSpecClauseOrigin, VirSpecClauseOwner,
@@ -95,9 +388,6 @@ fn extraction_abi(unit: &crate::VirUnit, f: &crate::VirFunction, node: VirMemory
         return false;
     };
     let Some(layout) = unit.memory.layout(node.layout) else {
-        return false;
-    };
-    let [input, output] = contract.clauses.as_slice() else {
         return false;
     };
     let check = |id, position, pointer, permission| {
@@ -122,7 +412,17 @@ fn extraction_abi(unit: &crate::VirUnit, f: &crate::VirFunction, node: VirMemory
             && matches!(r.pointers.as_slice(),[p] if p.binder.get()==pointer && p.offset_lower==0 && p.offset_upper==0 && p.alignment==layout.alignment)
             && matches!(r.permissions.as_slice(),[p] if p.binder.get()==permission && p.start_byte==0 && p.end_byte==layout.size_bytes && p.access==crate::VirContractAccess::Write && p.free==crate::VirContractFree::Yes)
     };
-    check(*input, Position::Requires, 0, 1) && check(*output, Position::Ensures, 3, 4)
+    match (f.signature.parameters.len(), contract.clauses.as_slice()) {
+        (3, [input, output]) => {
+            check(*input, Position::Requires, 0, 1) && check(*output, Position::Ensures, 3, 4)
+        }
+        (4, [root, member, output]) => {
+            check(*root, Position::Requires, 0, 1)
+                && check(*member, Position::Requires, 2, 3)
+                && check(*output, Position::Ensures, 4, 5)
+        }
+        _ => false,
+    }
 }
 
 /// A lone precondition is not a general disposal contract. A destructive
@@ -160,9 +460,12 @@ fn consuming_leaf(unit: &crate::VirUnit, id: crate::VirFunctionId, drain: bool) 
     let Some(abi) = unit.runtime.abis.function(id) else {
         return false;
     };
-    let Some(segment) = crate::predicate_logic::auxiliary::induction::segment_shape(body) else {
+    let Some(segment) = crate::predicate_logic::auxiliary::induction::traversal_shape(body) else {
         return false;
     };
+    if !drain && segment.before.is_some() && segment.last.is_none() {
+        return false;
+    }
     let result = match f.signature.results.as_slice() {
         [VirType::U64] => true,
         [VirType::Pointer { access }] if *access == segment.ty => {

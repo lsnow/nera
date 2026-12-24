@@ -194,6 +194,7 @@ pub(super) struct InstantiatedContract {
     pub(super) predicates: Vec<predicate::Interface>,
     pub(super) helper_address_preconditions: Vec<(u32, u32)>,
     pub(super) inductive: Option<inductive::Interface>,
+    pub(super) factory: Option<crate::VirPredicateId>,
     pub(super) pure: Option<pure::PureContract>,
     pub(super) resources: Option<resources::ResourceContract>,
     has_frame: bool,
@@ -237,6 +238,7 @@ impl InstantiatedContract {
             predicates: Vec::new(),
             helper_address_preconditions: Vec::new(),
             inductive: None,
+            factory: None,
             pure: None,
             resources: None,
             has_frame: false,
@@ -336,6 +338,12 @@ pub(super) fn instantiate_contracts(
         abi::install_value_ranges(program, contract, &mut requires, &mut ensures)?;
         let mut instantiated =
             InstantiatedContract::new(contract.id, contract.signature.clone(), requires, ensures)?;
+        instantiated.factory = program
+            .runtime()
+            .functions
+            .iter()
+            .find(|f| f.id == contract.function)
+            .and_then(|f| crate::vir::inductive_interface::segment_factory(program.as_unit(), f));
         instantiated.inductive =
             inductive::Interface::instantiate(program.as_unit(), contract.function)?;
         instantiated.predicates = program

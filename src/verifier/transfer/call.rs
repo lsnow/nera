@@ -171,7 +171,60 @@ impl TransferBuilder<'_> {
         let pre = self.check_call_preconditions(site);
         let plan = self.plan_call_abi(site, &exports)?;
         let transfers = self.consume_call_inputs(site, plan)?;
-        match self.apply_call_summary(site, &before)? {
+        let applied = self.apply_call_summary(site, &before)?;
+        if let Some(predicate) = contract.and_then(|c| c.factory) {
+            let ready = self
+                .contract_context
+                .and_then(|c| c.summary)
+                .and_then(|c| c.registry)
+                .and_then(|r| r.get(target))
+                .and_then(|s| s.factory.as_ref())
+                .is_some_and(|factory| factory.predicate() == predicate);
+            self.require(
+                ResourceObligationKind::CallContractAvailable {
+                    contract: target.contract,
+                },
+                if ready {
+                    ObligationStatus::Proven
+                } else {
+                    ObligationStatus::Unknown
+                },
+            );
+            let complete = ready && matches!(&applied,BodyApplication::Worlds(w) if w.len()==1);
+            self.require_predicate(
+                ResourceObligationKind::PredicateInterfaceValid {
+                    predicate,
+                    ensures: true,
+                },
+                if complete {
+                    Ok(())
+                } else {
+                    Err(crate::verifier::PredicateError::UnprovedRepresentation)
+                },
+            );
+            if complete && let BodyApplication::Worlds(mut worlds) = applied {
+                // This no-input factory already installed and reserved the
+                // whole result in the private substitution transaction.
+                self.state = worlds.remove(0).state;
+                for result in results {
+                    ensure_fact_type(&self.state, result.id, result.ty)?;
+                }
+            } else {
+                // There is no root-only fallback: it would lose a hidden debt.
+                self.state = before;
+                for result in results {
+                    let value = match unknown_value(result.ty) {
+                        AbstractValue::Permission(p) => AbstractValue::Permission(
+                            p.with_availability(crate::verifier::PermissionAvailability::Consumed),
+                        ),
+                        other => other,
+                    };
+                    self.define(*result, value)?;
+                }
+            }
+            return Ok(());
+        }
+        match applied {
             BodyApplication::Worlds(worlds) => {
                 self.install_call_worlds(site, &before, &transfers, worlds)
             }
@@ -189,13 +242,21 @@ impl TransferBuilder<'_> {
             ..
         } = site;
         let original = self.state.clone();
+        let factory_frame = site.contract.is_some_and(|c| c.factory.is_some())
+            && arguments.is_empty()
+            && crate::verifier::inductive::boundary::caller::factory::check_frame(&original)
+                .is_ok();
         for holder in original.inductive_predicate_holders() {
             self.require(
                 ResourceObligationKind::PredicateBoundaryRestored {
                     holder: holder.0,
                     function_exit: false,
                 },
-                ObligationStatus::Refuted,
+                if factory_frame {
+                    ObligationStatus::Proven
+                } else {
+                    ObligationStatus::Refuted
+                },
             );
         }
         for (holder, instance) in original.predicate_instances() {

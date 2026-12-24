@@ -969,8 +969,8 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v194 and the relation
-kernel is v173. HIR is V65, VIR is V71, and the runtime dump is `runtime-vir-v28`.
+execution alone is not a resource proof. Summary schema/profile is v201 and the relation
+kernel is v173. HIR is V66, VIR is V72, and the runtime dump is `runtime-vir-v28`.
 
 A resource transition publishes its new state only after all required checks
 succeed. A failed transition does not undo earlier program writes, refund proof
@@ -1068,6 +1068,30 @@ neighbors to the original suffix. A saved address or previous membership is
 not sufficient. Recursive search is checked by descent on the segment, but
 insertion still requires a concrete local window. These rules apply only in a
 closed program and do not authorize independent imports.
+
+A separate [opaque list protocol](../examples/README.md#opaque-lists-across-modules)
+supports independent caller verification. A finite package can carry several
+owners as a unit or split into two independently movable components. A recursive
+segment instead carries a root and its attached descendants. A read-only walk
+returns the original segment on both early exit and completion. The two typed
+null arguments denote the end and the predecessor of the root, not the tail.
+
+[Removal by key](../spec/cases/modules/intrusive/search.nera) compares a `u64`
+field of interior nodes only. The caller compares the result address with the
+saved root address and must handle both outcomes. On a miss, the first use must
+move the intact result to a local or pass it as the first argument to a matching
+walk or destroy operation. On a hit, the caller must first recover the shortened
+list with `detach_owner`. The detached member may be moved and then freed or
+passed to a matching insertion operation before any unrelated call. A key is
+neither a membership token nor a guarantee of uniqueness.
+
+[Insertion](../spec/cases/modules/intrusive/relocate.nera) accepts two `Own<T>`
+arguments with different roles: a complete nonempty destination and the current
+detached member. It returns the destination root with that member immediately
+after it, preserving the original suffix. If the destination had only one node,
+the inserted node becomes the tail. No node is allocated or freed. Linking
+checks the actual permissions and the new membership, not just the node address
+or the public type. The provider's private predicate and layout stay hidden.
 
 The [three-module example](../spec/cases/modules/relink/app.nera) passes typed
 raw-address equalities through owner and aggregate calls. In each return world,
