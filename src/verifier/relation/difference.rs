@@ -431,9 +431,7 @@ pub fn solve_difference(
     goal: DifferenceGoal,
     limits: DifferenceLimits,
 ) -> DifferenceEvidence {
-    let evidence = solve_inner(premises, goal, limits);
-    crate::verifier::work::difference(&evidence);
-    evidence
+    crate::verifier::work::difference(|| solve_inner(premises, goal, limits))
 }
 fn solve_inner(
     premises: &[DifferencePremise],

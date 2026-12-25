@@ -5,6 +5,15 @@ use std::collections::BTreeSet;
 
 #[test]
 fn persistent_list_transfers_each_original_owner_and_consumes_only_the_cursor() {
+    // Closed-world link refinements do not become provider preconditions.
+    // Without a client there is no evidence for even the first empty head.
+    let issuer =
+        nera::session::CompilerSession::new(db(&[("list", LIST)]), Default::default()).unwrap();
+    let Err(nera::session::ProviderError::Unproved(errors)) = issuer.verify_provider("list") else {
+        panic!("expected a missing link at the first push")
+    };
+    let at = LIST.find("assert h.first==null<Node>();").unwrap();
+    assert!(errors.iter().any(|d| d.source_span().start()==at && matches!(d.check(), nera::verification::DiagnosticCheck::Resource(o) if matches!(o.kind(), ResourceObligationKind::CheckTrue{..}) && o.status()==ObligationStatus::Unknown)));
     let compiler = members(LIST, MEMBERS);
     let analysis = compiler.analyze("members").unwrap();
     let (preview, measurement) = measure(|| compiler.verify("members").unwrap());
@@ -48,6 +57,9 @@ fn persistent_list_transfers_each_original_owner_and_consumes_only_the_cursor() 
             if matches!(r.formal, ResourceName::Fresh(_)) {
                 assert!(heap.insert(r.allocation));
             }
+        }
+        if c.symbol == "list::push_empty" {
+            assert!(!world.entry_links.is_empty());
         }
         if c.symbol == "list::push_two" {
             assert_eq!(world.entry_links.len(), 11);

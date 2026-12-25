@@ -36,6 +36,9 @@ pub struct Work {
 pub struct Measurement {
     pub work: Work,
     pub elapsed: Duration,
+    /// Wall time inside the bounded difference solver on this thread only.
+    /// Included in `elapsed`; not a cost of all relation queries or evidence replay.
+    pub difference_elapsed: Duration,
     pub programs: u64,
     pub layers: std::collections::BTreeMap<(u64, crate::VirSourceId), Work>,
     /// Global phases, unmapped bodies, or work after the layer limit.
@@ -131,7 +134,25 @@ pub(super) fn count(mut observe: impl FnMut(&mut Work)) {
         }
     });
 }
-pub(super) fn difference(e: &DifferenceEvidence) {
+// Keep clocks out of ordinary verification and out of deterministic Work.
+#[inline]
+pub(super) fn difference(run: impl FnOnce() -> DifferenceEvidence) -> DifferenceEvidence {
+    let mut start = None;
+    with_frames(|_| start = Some(Instant::now()));
+    let evidence = run();
+    if let Some(start) = start {
+        let elapsed = start.elapsed();
+        with_frames(|frames| {
+            for frame in frames {
+                frame.sample.difference_elapsed =
+                    frame.sample.difference_elapsed.saturating_add(elapsed);
+            }
+        });
+        record_difference(&evidence);
+    }
+    evidence
+}
+fn record_difference(e: &DifferenceEvidence) {
     count(|w| {
         w.difference_queries = w.difference_queries.saturating_add(1);
         w.difference_steps = w.difference_steps.saturating_add(e.steps as u64);

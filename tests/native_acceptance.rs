@@ -451,8 +451,10 @@ fn intrusive_tree_graft_moves_only_the_original_guarded_branch_between_live_inpu
         (second_graft(2), 9, 987165324),
         (second_graft(3), 9, 198765324),
     ] {
-        let analysis = intrusive::garden(NURSERY, &src).analyze("garden").unwrap();
-        assert_program_resource_ledger(analysis.frontend().vir().unwrap(), count, Some(order));
+        for lib in [NURSERY, parent_tree::NURSERY_EXPLICIT] {
+            let analysis = intrusive::garden(lib, &src).analyze("garden").unwrap();
+            assert_program_resource_ledger(analysis.frontend().vir().unwrap(), count, Some(order));
+        }
     }
 }
 
@@ -539,6 +541,17 @@ fn parent_tree_one_edge_controls_keep_the_sibling_outside_the_destroy_call() {
 }
 
 #[test]
+fn intrusive_acceptance_releases_the_original_front_middle_or_back_between_sentinels() {
+    let lib = intrusive::acceptance_library();
+    for (key, order) in [(11, 1542367), (22, 1342567), (42, 1352467), (0, 1354267)] {
+        let app = intrusive::ACCEPTANCE.replace("let key=22;", &format!("let key={key};"));
+        let full = intrusive::rehome(&lib, &app);
+        let analysis = full.analyze("rehome").unwrap();
+        assert_program_resource_ledger(analysis.frontend().vir().unwrap(), 7, Some(order));
+    }
+}
+
+#[test]
 fn intrusive_relocate_preserves_the_original_member_through_public_reinsertion() {
     use intrusive::{
         REHOME, REHOME_MATCH, RELOCATE, rehome_back, rehome_direct, rehome_same, rehome_walk,
@@ -556,6 +569,7 @@ fn intrusive_relocate_preserves_the_original_member_through_public_reinsertion()
     for (lib, app, count, order) in [
         (RELOCATE, REHOME, 6, 132456),
         (RELOCATE, REHOME_MATCH, 6, 132456),
+        (intrusive::RELOCATE_EXPLICIT, REHOME_MATCH, 6, 132456),
         (RELOCATE, &same_match(), 6, 564132),
         (
             RELOCATE,
@@ -570,6 +584,12 @@ fn intrusive_relocate_preserves_the_original_member_through_public_reinsertion()
             412536,
         ),
         (&singleton_destination(), REHOME_MATCH, 5, 13254),
+        (
+            &intrusive::matching_destination(),
+            REHOME_MATCH,
+            8,
+            13245786,
+        ),
         (RELOCATE, &reverse, 6, 354612),
         (RELOCATE, &rehome_same(), 6, 564132),
         (RELOCATE, &rehome_back(), 6, 561432),
@@ -604,6 +624,7 @@ fn intrusive_search_releases_only_actual_hits_before_the_remaining_spines() {
     for (lib, app, order) in [
         (SEARCH, FOUND, 45786132),
         (SEARCH, FOUND_MATCH, 45786132),
+        (intrusive::SEARCH_EXPLICIT, FOUND_MATCH, 45786132),
         (SEARCH, &FOUND_MATCH.replace("left,42", "left,11"), 35786142),
         (SEARCH, &FOUND_MATCH.replace("left,42", "left,0"), 13425786),
         (SEARCH, &FOUND.replace("left,42", "left,11"), 35786142),
@@ -643,6 +664,7 @@ fn intrusive_double_returns_the_original_spines_after_both_walk_exits() {
 fn intrusive_stream_preserves_attachment_order_across_public_owner_calls() {
     for (source, allocations, order) in [
         (intrusive::STREAM, 6, 456123),
+        (intrusive::STREAM_EXPLICIT, 6, 456123),
         (intrusive::longer_stream().as_str(), 8, 58671423),
     ] {
         let compiler = intrusive::keep(source, intrusive::KEEP);
@@ -659,16 +681,18 @@ fn intrusive_stream_preserves_attachment_order_across_public_owner_calls() {
 fn intrusive_enclosed_recursion_releases_the_original_nodes_on_each_public_path() {
     for (mode, answer, order) in [(0, 0, 1234567), (1, 43, 1245367)] {
         let app = intrusive::PROBE.replace("transfer(1)", &format!("transfer({mode})"));
-        let c = intrusive::enclosed(intrusive::ENCLOSED, &app);
-        let a = c.analyze("probe").unwrap();
-        let unit = a.frontend().vir().unwrap();
-        assert_eq!(
-            interpret(unit.resolve().unwrap().runtime())
-                .unwrap()
-                .values(),
-            [VirRuntimeValue::U64(answer)]
-        );
-        assert_program_resource_ledger(unit, 7, Some(order));
+        for source in [intrusive::ENCLOSED, intrusive::ENCLOSED_EXPLICIT] {
+            let c = intrusive::enclosed(source, &app);
+            let a = c.analyze("probe").unwrap();
+            let unit = a.frontend().vir().unwrap();
+            assert_eq!(
+                interpret(unit.resolve().unwrap().runtime())
+                    .unwrap()
+                    .values(),
+                [VirRuntimeValue::U64(answer)]
+            );
+            assert_program_resource_ledger(unit, 7, Some(order));
+        }
     }
 }
 

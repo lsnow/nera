@@ -66,6 +66,7 @@ pub fn empty_only() -> String {
     )
 }
 
+pub const NURSERY_EXPLICIT: &str = include_str!("nursery-explicit.nera");
 pub const NURSERY: &str = include_str!("../../spec/cases/modules/intrusive/nursery.nera");
 pub const GARDEN: &str = include_str!("../../spec/cases/modules/intrusive/garden.nera");
 

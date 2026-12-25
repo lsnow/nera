@@ -1,0 +1,50 @@
+module rehome;
+use relocate::List;
+use relocate::create;
+use relocate::empty;
+use relocate::walk;
+use relocate::take;
+use relocate::insert;
+use relocate::destroy;
+
+fn main()->u64 {
+    let key=22;
+    let a=create();
+    let b=empty();
+    let source=walk(a,null<List>(),null<List>(),2);
+    let target=walk(b,null<List>(),null<List>(),8);
+    match take(source,key) {
+        take::Miss(intact) => {
+            let m=destroy(intact,null<List>(),null<List>());
+            let n=destroy(target,null<List>(),null<List>());
+            return 0;
+        },
+        take::Hit(rest,item) => {
+            let joined=insert(target,item);
+            let single=walk(joined,null<List>(),null<List>(),8);
+            match take(rest,key) {
+                take::Hit(other,duplicate) => {
+                    free(duplicate);
+                    let u=destroy(other,null<List>(),null<List>());
+                    let v=destroy(single,null<List>(),null<List>());
+                    return 2;
+                },
+                take::Miss(previous) => {
+                    let done=destroy(previous,null<List>(),null<List>());
+                    match take(single,key) {
+                        take::Miss(missing) => {
+                            let lost=destroy(missing,null<List>(),null<List>());
+                            return 1;
+                        },
+                        take::Hit(pair,again) => {
+                            free(again);
+                            let final=walk(pair,null<List>(),null<List>(),8);
+                            let value=destroy(final,null<List>(),null<List>());
+                            return value;
+                        },
+                    }
+                },
+            }
+        },
+    }
+}

@@ -39,12 +39,10 @@ pub fn graft(source:Own<Node>,target:Own<Node>)->Roots {
     let slot=target.right;
     if child!=nil {
         if slot==nil {
-            let moving=detach_owner(source,child);
             source.left=nil;
-            moving.parent=nil;
-            moving.parent=address;
+            child.parent=nil;
+            child.parent=address;
             target.right=child;
-            attach_owner(target,moving);
         }
     }
     return Roots{remaining:source,joined:target};

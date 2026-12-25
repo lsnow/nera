@@ -31,9 +31,6 @@ pub fn create()->Own<List> {
     fold Chain(second,nil,a);
     fold Chain(first,nil,h);
     fold Chain(head,nil,nil);
-    attach_owner(second,tail);
-    attach_owner(first,second);
-    attach_owner(head,first);
     return head;
 }
 
@@ -48,7 +45,6 @@ pub fn empty()->Own<List> {
     fold Chain(nil,nil,z);
     fold Chain(tail,nil,h);
     fold Chain(head,nil,nil);
-    attach_owner(head,tail);
     return head;
 }
 
@@ -104,9 +100,8 @@ pub fn destroy(root:Own<List>,end:ptr<List>,prior:ptr<List>)->u64
         unfold Chain(root,end,prior);
         let saved=root.next;
         if saved!=end {
-            let rest=detach_owner(root,saved);
             free(root);
-            return destroy(rest,end,address);
+            return destroy(saved,end,address);
         } else {
             free(root);
             return 42;

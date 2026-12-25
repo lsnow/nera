@@ -89,11 +89,12 @@ pub(in crate::verifier) fn paths(
         d,
         &mut budget,
         |_, _, _| Ok(()),
-        |case, block| {
+        |case, _, block, _| {
             if partitions.last().is_none_or(|(c, _)| *c != case) {
                 partitions.push((case, vec![]));
             }
-            partitions.last_mut().unwrap().1.push(block);
+            partitions.last_mut().unwrap().1.push(block.id);
+            Ok(())
         },
     )
     .ok()?;

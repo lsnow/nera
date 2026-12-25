@@ -104,6 +104,12 @@ impl Frame {
     pub(super) fn get(&self, id: VirValueId) -> Option<Term> {
         self.values.get(&id).copied()
     }
+    pub(super) fn attached(&self, parent: Node) -> Option<Node> {
+        match self.slots.get(&parent)? {
+            Attached(child) => Some(*child),
+            _ => None,
+        }
+    }
     fn define(&mut self, result: VirValue, value: Term) -> Option<()> {
         self.values.insert(result.id, value).is_none().then_some(())
     }

@@ -28,6 +28,7 @@ fn split(
     f: &VirFunction,
     budget: &mut LogicBudget,
     mut write: impl FnMut(bool, &Frame, &VirBasicBlock, usize) -> Result<(), Error>,
+    mut visit: impl FnMut(bool, &Frame, &VirBasicBlock, &Layout) -> Result<(), Error>,
 ) -> Result<Split, Error> {
     let vir = unit.as_unit();
     let predicate =
@@ -143,6 +144,7 @@ fn split(
                     events.push(event)
                 }
             }
+            visit(suffix, &frame, block, &layout)?;
             let edge = Error::Edge(VirLocation::Terminator {
                 function: f.id,
                 block: block.id,
@@ -207,7 +209,14 @@ pub(in crate::verifier) fn insertion_paths(
     if !entry.loans.is_empty() || entry.allocations.len() != 2 {
         return None;
     }
-    let split = split(unit, f, &mut LogicBudget::default(), |_, _, _, _| Ok(())).ok()?;
+    let split = split(
+        unit,
+        f,
+        &mut LogicBudget::default(),
+        |_, _, _, _| Ok(()),
+        |_, _, _, _| Ok(()),
+    )
+    .ok()?;
     let block = f.blocks.iter().find(|b| b.id == f.entry)?;
     let [a, p, b, q] = block.parameters.as_slice() else {
         return None;
@@ -270,5 +279,14 @@ pub(in crate::verifier::resource::inductive::extraction) fn replay_insertion(
     budget: &mut LogicBudget,
     write: impl FnMut(bool, &Frame, &VirBasicBlock, usize) -> Result<(), Error>,
 ) -> Result<Insertion, Error> {
-    Ok(split(unit, f, budget, write)?.proof)
+    Ok(split(unit, f, budget, write, |_, _, _, _| Ok(()))?.proof)
+}
+
+pub(in crate::verifier::resource::inductive::extraction) fn observe_insertion(
+    unit: &ResolvedVirUnit<'_>,
+    f: &VirFunction,
+    budget: &mut LogicBudget,
+    visit: impl FnMut(bool, &Frame, &VirBasicBlock, &Layout) -> Result<(), Error>,
+) -> Result<Insertion, Error> {
+    Ok(split(unit, f, budget, |_, _, _, _| Ok(()), visit)?.proof)
 }

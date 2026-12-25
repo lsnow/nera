@@ -1,6 +1,7 @@
 //! Local observations, separate from the declared bounds. These come from
 //! one closed verification and cannot authorize an independent call.
 use super::*;
+mod data;
 mod package;
 use crate::verifier::summary::{
     Knowledge, ResourceName, SummaryEffects, SummaryFootprint, SummaryRange, SummaryState,
@@ -49,6 +50,10 @@ pub enum SealedExit {
     ReplacedInput,
     ReleasedInput,
     LiveInput,
+    /// Input zero returns its whole initialized transparent Copy storage.
+    InitializedInput,
+    /// Live receiver plus an initialized, separately returned Copy buffer.
+    InitializedResult,
     InputView,
     /// Complete by-value package transitions; never a claim about just the ABI buffer.
     PackageCreated,
@@ -310,6 +315,11 @@ pub(crate) fn module_effects(
             continue;
         }
         if let Some(fact) = sealed_exit(body) {
+            let fact = if fact == SealedExit::LiveInput {
+                data::disposition(summary.module(), signature, abi, body).unwrap_or(fact)
+            } else {
+                fact
+            };
             exits.insert(key.clone(), fact);
         }
         result.insert(

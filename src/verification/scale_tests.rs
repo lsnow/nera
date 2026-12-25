@@ -80,15 +80,7 @@ fn scale_phases_and_rendering_keep_the_canonical_verdict() {
             let verify_us = start.elapsed().as_micros();
             assert!(preview.is_checked(), "{d}/{n}: {:?}", preview.failure());
             let counts = preview.counts().unwrap();
-            if d == "alternatives" && n == 8 {
-                assert_eq!(
-                    counts.summaries_closed, 0,
-                    "retain known skeleton precision boundary"
-                );
-                assert_eq!(counts.summaries_unknown, 2);
-            } else {
-                assert_eq!(counts.summaries_closed, counts.functions);
-            }
+            assert_eq!(counts.summaries_closed, counts.functions, "{d}/{n}");
             for (label, report_mode) in [
                 ("summary", TextReportMode::Summary),
                 ("explain", TextReportMode::Explain),
@@ -132,9 +124,6 @@ fn scale_phases_and_rendering_keep_the_canonical_verdict() {
                         .count();
                     assert_eq!(obligations, counts.total());
                 }
-                if counts.summaries_unknown > 0 {
-                    assert!(text.contains("Unknown") && text.contains("NotClosed"));
-                }
                 eprintln!(
                     "verify-scale dimension={d} size={n} mode={label} functions={} closed={} obligations={} source_bytes={} frontend_us={frontend_us} verify_us={verify_us} render_us={render_us} output_bytes={} peak_rss_kib={rss:?}",
                     counts.functions,
@@ -147,6 +136,65 @@ fn scale_phases_and_rendering_keep_the_canonical_verdict() {
             assert_eq!(preview.counts(), Some(counts));
             assert!(preview.is_checked());
         }
+    }
+}
+
+#[test]
+fn alternatives_preserve_each_result_before_the_unknown_skeleton_boundary() {
+    use crate::verifier::summary::{CallSummaryOutcome, Knowledge, SummaryValue};
+    // Eight comparisons now close. Check all eight constants and the fallback,
+    // including the caller's actual choice, not just the number of summaries.
+    let source = scale::source("alternatives", 8);
+    for n in 0..=8 {
+        let input = SourceFile::from_text(
+            "choose.nera",
+            source.replace("choose(0)", &format!("choose({n})")),
+        );
+        let preview = verify_source(&input, Default::default());
+        assert!(preview.is_checked());
+        assert_eq!(preview.counts().unwrap().summaries_closed, 2);
+        let functions = preview.verification().unwrap().functions();
+        let entry = preview.validated_unit().unwrap().as_unit().runtime.entry;
+        let [call] = functions[&entry].summary().call_uses.as_slice() else {
+            panic!()
+        };
+        assert_eq!(call.outcome, CallSummaryOutcome::Applied);
+        let [selected] = call.observation.worlds.as_slice() else {
+            panic!()
+        };
+        assert_eq!(selected.return_evidence, n);
+        let callee = functions.iter().find(|(id, _)| **id != entry).unwrap().1;
+        assert_eq!(callee.cfg().returns().len(), 9);
+        let Knowledge::Known(alts) = &callee.summary().normal_returns else {
+            panic!()
+        };
+        assert_eq!(alts.len(), 9);
+        for (i, alt) in alts.iter().enumerate() {
+            let [world] = alt.worlds.as_slice() else {
+                panic!()
+            };
+            assert_eq!(world.return_evidence, i);
+            let [value] = world.values.as_slice() else {
+                panic!()
+            };
+            let SummaryValue::Word { interval, .. } = &value.value else {
+                panic!()
+            };
+            let expected = if i == 8 { 0 } else { 42 + i as u64 };
+            assert_eq!((interval.lower(), interval.upper()), (expected, expected));
+        }
+    }
+    // Keep exercising both renderers on an actual precision loss.
+    let input = SourceFile::from_text("skeleton.nera", scale::source("alternatives", 9));
+    let preview = verify_source(&input, Default::default());
+    let counts = preview.counts().unwrap();
+    assert!(preview.is_checked());
+    assert_eq!((counts.summaries_closed, counts.summaries_unknown), (0, 2));
+    for mode in [TextReportMode::Summary, TextReportMode::Explain] {
+        let _scope = Rendering::begin();
+        let text = render_text(&preview, mode);
+        assert!(text.contains("Unknown") && text.contains("NotClosed"));
+        assert_eq!(preview.counts(), Some(counts));
     }
 }
 

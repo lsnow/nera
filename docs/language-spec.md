@@ -833,9 +833,19 @@ this storage is rejected.
 The [object pool](../spec/cases/modules/pool/pool.nera) returns a `Ticket`
 by value. Its raw address is used only for comparison, never as access
 authority. A ticket is scoped to a live pool; it does not establish identity
-after destruction and address reuse. The provider can be verified separately,
-but this by-value protocol still requires the complete module sources for
-client verification.
+after destruction and address reuse. An independent application can explicitly
+import this record, copy it, pass it back and compare its public scalars. It
+cannot construct a raw-bearing record or extract its raw coordinate. The
+receiver must be a separate live resource with the required mutable borrow.
+
+This import profile accepts nonempty, nominally matching `Copy` records with
+trivial drop and restricted fields: `bool`, `u64`, `usize`, fixed `u64` arrays
+of length 1 through 64, and `ptr<u64>` coordinates. A local record may group
+imported coordinates. For an indirect copy result, every normal return world
+must establish complete initialization and validity of the result storage and
+restore the original mutable loan. The two permissions occupy different ABI
+slots. A write effect alone proves neither. Each call supplies an independent
+unknown value unless the supported public protocol guarantees more.
 
 `pool::swap` checks both tickets against the same pool before taking two
 mutable element borrows. The verifier separately checks initialization,
@@ -850,12 +860,22 @@ For three single-element destinations, the program checks all three pairs
 before writing. The examples use fixed dimensions and runtime indices, not
 arbitrary-length index sets.
 
+An independent application can pass a whole local `Page` by mutable borrow.
+It must establish the imported `usize` comparisons on the actual arguments
+and show that the whole record is readable. The provider must restore fully
+readable storage on every normal exit. The caller conservatively forgets the
+old contents, including the tag. This rule does not accept a field projection
+or forward arbitrary record operations through another module.
+
 The [buddy allocator](../spec/cases/modules/buddy/buddy.nera) uses a similar
 by-value `Block` protocol. A mutable view requires a borrow of the live heap.
 For a checked `ArraySlice` return, different outcomes of one call may select
 different subranges of the same parent loan. The parent range bounds the loan
 site; it does not grant access to the entire range. Joining two possible
 slices cannot turn their enclosing interval into a writable permission.
+An independent `Block` client may use the upper bound across the supported
+exact-length alternatives. It must still check for an empty view before
+indexing and end the view before returning the block.
 
 The [queue example](../spec/cases/modules/intrusive/queue.nera) keeps its
 inductive resources local. A separate import profile accepts a bound call
@@ -971,7 +991,7 @@ Definitions and proof actions are erased before execution. Actual checked borrow
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
 execution alone is not a resource proof. Summary schema/profile is v210 and the relation
-kernel is v174. HIR is V67, VIR is V73, and the runtime dump is `runtime-vir-v29`.
+kernel is v174. HIR is V68, VIR is V73, and the runtime dump is `runtime-vir-v29`.
 
 A resource transition publishes its new state only after all required checks
 succeed. A failed transition does not undo earlier program writes, refund proof
@@ -1107,6 +1127,15 @@ the inserted node becomes the tail. No node is allocated or freed. Linking
 checks the actual permissions and the new membership, not just the node address
 or the public type. The provider's private predicate and layout stay hidden.
 
+`CompilerSession::verify_provider_sequence` optionally checks a verified
+implementation in its original provider session. `SequenceSpec::first_internal`
+selects the first matching interior node, excluding both endpoints. A miss
+preserves the sequence; a hit removes that exact node and preserves the order
+of the others. `SequenceSpec::after_root` checks insertion immediately after
+the destination root. The checker derives the equations from the implementation,
+not from caller-supplied paths or indices. A mismatch or exhausted logic budget
+leaves the safety result unchanged. A `SequenceReport` grants no call rights.
+
 A [branching predicate](../spec/cases/verify/intrusive-compose.nera) assigns
 one position to each positive recursive child in declaration order. Each
 position must correspond to a distinct descent field. An occupied position
@@ -1145,6 +1174,13 @@ indirect result buffer supplies storage, not a third tree.
   the old edge and parent link, installs the new parent and edge, then attaches
   the same subtree. The other three cases preserve both trees. No node is
   allocated or freed. The result fields do not indicate which case occurred.
+
+For the supported pair of nested guards and four consecutive link writes,
+the compiler infers a detach before clearing the source edge and an attach
+after installing the destination edge. The verifier checks both permissions
+against the actual positions. A raw address does not authorize a write.
+`attach_owner` and `detach_owner` remain available for explicit protocols;
+inference does not complete a partially written transfer.
 
 The transfer rule covers direct positions on two roots, not arbitrary path
 edits. Neither the traversal nor transfer protocol guarantees key ordering

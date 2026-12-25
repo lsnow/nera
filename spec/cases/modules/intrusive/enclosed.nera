@@ -153,9 +153,8 @@ fn destroy(root:Own<Node>,end:ptr<Node>,before:ptr<Node>,last:ptr<Node>)->u64
         unfold Segment(root,end,before,last);
         let saved=root.next;
         if saved!=end {
-            let rest=detach_owner(root,saved);
             free(root);
-            return destroy(rest,end,address,last);
+            return destroy(saved,end,address,last);
         } else {
             free(root);
             return 42;

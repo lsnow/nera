@@ -116,6 +116,8 @@ pub enum HirStatementKind {
     },
     /// Move a distinct whole owner into the parent's permission slot.
     AttachOwner {
+        /// Attribution only, never a reason to skip the permission checks.
+        inferred: bool,
         parent: HirLocalId,
         child: HirLocalId,
     },
@@ -1946,7 +1948,7 @@ impl Elaborator {
         block: &AstBlock,
         fixed_scope: Option<HirScopeId>,
         candidates: predicate::inductive_source::Bindings,
-        tail: Option<transport::Tail>,
+        demand: Option<transport::Demand>,
     ) -> Result<(HirBlock, predicate::inductive_source::Bindings), FrontendFailure> {
         let scope = match fixed_scope {
             Some(scope) => scope,
@@ -1967,8 +1969,8 @@ impl Elaborator {
             locals: Vec::new(),
         });
 
-        let result = if let Some(tail) = tail {
-            self.elaborate_tail(tail, &block.statements)
+        let result = if let Some(demand) = demand {
+            self.elaborate_demand(demand, &block.statements)
         } else {
             self.elaborate_statements(&block.statements)
         };
@@ -2005,8 +2007,8 @@ impl Elaborator {
                 imported_openings.insert(action);
                 continue;
             }
-            let tail = self.tail_candidate(&elaborated, statement);
-            elaborated.push(self.elaborate_statement(statement, tail)?);
+            let demand = self.demand(&elaborated, statement);
+            elaborated.push(self.elaborate_statement(statement, demand)?);
         }
         self.bind_positions(&mut elaborated, &imported_openings)?;
         Ok(elaborated)
@@ -2015,7 +2017,7 @@ impl Elaborator {
     fn elaborate_statement(
         &mut self,
         statement: &AstStatement,
-        tail: Option<transport::Tail>,
+        demand: Option<transport::Demand>,
     ) -> Result<HirStatement, FrontendFailure> {
         // Source package selection follows straight-line regions and sealed if branches.
         // Reassigning an Own local retains only its candidate holder: lowering
@@ -2054,7 +2056,7 @@ impl Elaborator {
                 span: statement.span,
             });
         }
-        self.elaborate_non_block_statement(statement, tail)
+        self.elaborate_non_block_statement(statement, demand)
     }
 
     fn transport_operands(
@@ -2104,7 +2106,7 @@ impl Elaborator {
     fn elaborate_non_block_statement(
         &mut self,
         statement: &AstStatement,
-        tail: Option<transport::Tail>,
+        demand: Option<transport::Demand>,
     ) -> Result<HirStatement, FrontendFailure> {
         let kind = match &statement.kind {
             AstStatementKind::Evaluate { expression }
@@ -2112,6 +2114,7 @@ impl Elaborator {
             {
                 let (parent, child) = self.transport_operands(expression, false)?;
                 HirStatementKind::AttachOwner {
+                    inferred: false,
                     parent: parent.local,
                     child: child.local,
                 }
@@ -2536,8 +2539,12 @@ impl Elaborator {
                     .unwrap()
                     .inductive_bindings
                     .branch_input();
-                let (then_block, then_candidates) =
-                    self.elaborate_block_with_inductive(then_block, None, incoming.clone(), tail)?;
+                let (then_block, then_candidates) = self.elaborate_block_with_inductive(
+                    then_block,
+                    None,
+                    incoming.clone(),
+                    demand,
+                )?;
                 let (else_block, else_candidates) = if let Some(block) = else_block {
                     let (block, candidates) =
                         self.elaborate_block_with_inductive(block, None, incoming.clone(), None)?;
@@ -4572,6 +4579,17 @@ impl Elaborator {
                         "assignment destination is not writable through this pointer",
                     ));
                 }
+            } else if matches!(
+                place.projections.as_slice(),
+                [AstPlaceProjection::Field { .. }]
+            ) && let HirTypeKind::RawPointer { pointee, .. } =
+                self.types[current.index()].kind
+                && self.transfer_pointee() == Some(pointee)
+            {
+                return Err(FrontendFailure::elaboration(
+                    place.span,
+                    "cannot infer a complete guarded owner transfer; a raw address alone cannot authorize a field write",
+                ));
             } else if !local.mutable {
                 return Err(FrontendFailure::elaboration(
                     place.span,

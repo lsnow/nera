@@ -19,7 +19,7 @@ fn issue(src: &str) -> Result<VerifiedProvider, ProviderError> {
 fn application(src: &str) -> CompilerSession {
     CompilerSession::modules(db(&[("rehome", src)]), Default::default(), "rehome::main").unwrap()
 }
-fn output(call: &CallSummaryUse) -> AbstractAllocationId {
+pub(super) fn output(call: &CallSummaryUse) -> AbstractAllocationId {
     assert_eq!(call.outcome, CallSummaryOutcome::Applied);
     let [w] = call.observation.worlds.as_slice() else {
         panic!()

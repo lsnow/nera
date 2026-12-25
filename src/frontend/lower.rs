@@ -164,6 +164,10 @@ fn lower_sources(
                 })
     };
     let consumer = unit.runtime.functions.iter().any(keyed);
+    // A malformed provider can also invalidate the generated unpack in
+    // the entry. Diagnose the originating operation first, independently
+    // of the source database's module order. Both still require admission.
+    let mut entry_error = None;
     for function in &unit.runtime.functions {
         if let Some(detach) = function
             .blocks
@@ -194,7 +198,13 @@ fn lower_sources(
                 } else {
                     function.source_span
                 },
-                "owner detach requires a consuming segment tail jump or a straight-line local inductive computation",
+                if modules
+                    && crate::vir::inductive_interface::keyed_predicate(&unit, function).is_some()
+                {
+                    "conditional owner extraction requires a complete explicit transfer protocol"
+                } else {
+                    "owner detach requires a consuming segment tail jump or a straight-line local inductive computation"
+                },
             );
             if modules {
                 // The unsupported operation may belong to the provider, not
@@ -202,9 +212,16 @@ fn lower_sources(
                 failure.source = hir
                     .function_by_id(crate::HirFunctionId::new(function.id.get()))
                     .map(|f| crate::VirSourceId::new(f.module.get()));
+                if function.id == unit.runtime.entry {
+                    entry_error = Some(failure);
+                    continue;
+                }
             }
             return Err(failure);
         }
+    }
+    if let Some(failure) = entry_error {
+        return Err(failure);
     }
     let invariant_sources: Vec<_> = unit
         .specs
@@ -1099,7 +1116,7 @@ impl<'hir> Lowerer<'hir> {
                 _ => None,
             };
             let previous = std::mem::replace(&mut self.call_cleanup, cleanup);
-            if let HirStatementKind::AttachOwner { parent, child } = statement.kind
+            if let HirStatementKind::AttachOwner { parent, child, .. } = statement.kind
                 && let Some(prior) = block.statements[..index].last()
                 && let Some(field) = self.stored_position(parent, prior)
             {
@@ -1232,7 +1249,7 @@ impl<'hir> Lowerer<'hir> {
             HirStatementKind::Assign { destination, value } => {
                 self.lower_assign(destination, value, statement.span)
             }
-            HirStatementKind::AttachOwner { parent, child } => {
+            HirStatementKind::AttachOwner { parent, child, .. } => {
                 self.attach(*parent, *child, None, statement.span)
             }
             HirStatementKind::DetachOwner {

@@ -3,6 +3,7 @@ use nera::{
     session::CompilerSession,
     source::{SourceDatabase, SourceInput},
 };
+pub const RELOCATE_EXPLICIT: &str = include_str!("relocate-explicit.nera");
 pub const RELOCATE: &str = include_str!("../../spec/cases/modules/intrusive/relocate.nera");
 pub const REHOME: &str = include_str!("rehome-explicit.nera");
 pub const REHOME_MATCH: &str = include_str!("../../spec/cases/modules/intrusive/rehome.nera");
@@ -37,6 +38,26 @@ pub fn relocate_with_walk() -> String {
     let (_, reader) = DOUBLE.split_once("pub fn walk").unwrap();
     let (body, _) = reader.split_once("pub fn destroy").unwrap();
     format!("{RELOCATE}\npub fn walk{body}")
+}
+
+// Two physical endpoints bound the logical members. Add a third member
+// between the first and last without changing any operation under test.
+pub const ACCEPTANCE: &str = include_str!("intrusive-acceptance.nera");
+pub fn acceptance_library() -> String {
+    relocate_with_walk()
+        .replace(
+            "let a=&raw mut *first;",
+            "let middle=alloc<List>(1);\n    let m=&raw mut *middle;\n    let a=&raw mut *first;",
+        )
+        .replace(
+            "first.next=b;",
+            "first.next=m;\n    middle.key=22; middle.prev=a; middle.next=b;",
+        )
+        .replace("second.prev=a;", "second.prev=m;")
+        .replace(
+            "fold Chain(second,nil,a);",
+            "fold Chain(second,nil,m);\n    fold Chain(middle,nil,a);",
+        )
 }
 
 pub fn rehome_walk(client: &str, limit: u64) -> String {
@@ -97,6 +118,14 @@ pub fn rehome_direct() -> String {
 }}\n"
     )
 }
+// A second, physically disjoint four-node chain already contains a match.
+pub fn matching_destination() -> String {
+    let (prefix, factories) = RELOCATE.split_once("pub fn create()").unwrap();
+    let (create, rest) = factories.split_once("pub fn empty()").unwrap();
+    let (_, operations) = rest.split_once("pub fn take(").unwrap();
+    format!("{prefix}pub fn create(){create}pub fn empty(){create}pub fn take({operations}")
+}
+
 pub fn singleton_destination() -> String {
     let (before, after) = RELOCATE.split_once("pub fn empty()").unwrap();
     let (_, tail) = after.split_once("pub fn take(").unwrap();
@@ -114,6 +143,7 @@ pub fn singleton_destination() -> String {
 pub fn take({tail}"
     )
 }
+pub const SEARCH_EXPLICIT: &str = include_str!("search-explicit.nera");
 pub const SEARCH: &str = include_str!("../../spec/cases/modules/intrusive/search.nera");
 pub const FOUND: &str = include_str!("found-explicit.nera");
 pub const FOUND_MATCH: &str = include_str!("../../spec/cases/modules/intrusive/found.nera");
@@ -218,6 +248,7 @@ pub fn longer_double() -> String {
         )
         .replace("return 42;", "return 43;")
 }
+pub const STREAM_EXPLICIT: &str = include_str!("stream-explicit.nera");
 pub const STREAM: &str = include_str!("../../spec/cases/modules/intrusive/stream.nera");
 pub const KEEP: &str = include_str!("../../spec/cases/modules/intrusive/keep.nera");
 pub fn keep(provider: &str, client: &str) -> CompilerSession {
@@ -243,14 +274,11 @@ pub fn longer_stream() -> String {
             "    fold Segment(first,end);",
             "    fold Segment(extra,end); fold Segment(first,end);",
         )
-        .replace(
-            "attach_owner(first,middle);",
-            "attach_owner(extra,middle); attach_owner(first,extra);",
-        )
         .replace("value:u64, next:ptr<Chain>", "next:ptr<Chain>, value:u64")
         .replace("Segment", "Sequence")
         .replace("return 42;", "return 43;")
 }
+pub const ENCLOSED_EXPLICIT: &str = include_str!("enclosed-explicit.nera");
 pub const ENCLOSED: &str = include_str!("../../spec/cases/modules/intrusive/enclosed.nera");
 pub const PROBE: &str = include_str!("../../spec/cases/modules/intrusive/probe.nera");
 pub fn enclosed(provider: &str, client: &str) -> CompilerSession {

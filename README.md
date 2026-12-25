@@ -127,6 +127,12 @@ The [two-level buddy allocator](examples/README.md#splitting-and-merging-buddy-b
 splits one 32-byte payload into two 16-byte blocks and merges them on return.
 Clients borrow one mutable slice at a time, without access to the heap header.
 
+The [independent client examples](examples/README.md#checking-data-clients-independently)
+cover pool tickets, buddy blocks and mutable pages. The verifier checks the
+client against a verified public interface without loading the implementation.
+Copying a ticket or block never grants access. Linking still requires the
+actual provider source.
+
 ### Inductive resources
 
 The preview supports a bounded inductive predicate profile: an empty base case
@@ -169,12 +175,16 @@ interior node by key and insert that same node into the other list. The
 session API can verify the client without the provider's source. Linking
 then checks the actual implementation and the identity of each moved node.
 Clients match `Miss(intact)` or `Hit(rest,item)` without comparing raw addresses.
+An [optional Rust API check](tests/intrusive/sequence.rs) verifies which node
+was removed and how reinsertion affects the order of the remaining nodes.
+It does not add guarantees to the imported interface.
 
 The [parent-linked tree examples](examples/README.md#parent-linked-trees)
 check read-only descent, early returns and recursive destruction. A client can
 also pass two existing trees to `graft` and get both original roots back. If
 the source branch exists and the destination is empty, the entire branch moves.
-Otherwise both trees stay unchanged. Parent links never confer ownership.
+Otherwise both trees stay unchanged. The compiler infers the paired owner
+transfers for this guarded edit. Parent links never confer ownership.
 
 The [cyclic graph examples](examples/README.md#cyclic-graphs) separate raw
 edges from ownership. The verifier checks any number of laps around a fixed
@@ -401,12 +411,15 @@ To run a smaller cross-section of verification and native tests on x86_64 Linux:
 
 ```sh
 cargo run -p xtask -- check-stage8-matrix
+cargo run -p xtask -- check-intrusive-matrix
+cargo run -p xtask -- check-stage9-matrix
 ```
 
-This checks each [named test](tools/xtask/src/stage8_matrix.txt) against its
-exact Cargo target and test name. Missing or ignored tests fail the check.
-It samples contracts, resource transfers, module proofs, diagnostics and
-replay. It does not replace `check-rust` or independently certify the verifier.
+The [contract](tools/xtask/src/stage8_matrix.txt), [list and tree](tools/xtask/src/intrusive_matrix.txt)
+and [cross-library](tools/xtask/src/stage9_matrix.txt) selections check exact
+Cargo targets and test names. Missing or ignored tests fail the check. These
+samples do not replace `check-rust` or independently certify the verifier.
+See also the [C, Rust and Nera comparison](examples/README.md#comparing-the-same-operations-in-c-rust-and-nera).
 
 ## Command-line interface
 

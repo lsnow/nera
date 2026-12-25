@@ -147,11 +147,13 @@ pub enum HirVersion {
     V66,
     /// Local multi-position compositions and attributed owner recovery.
     V67,
+    /// Source attribution for paired inferred owner transfers.
+    V68,
 }
 
 impl HirVersion {
     /// The only supported in-memory schema. Older tags are not compatibility modes.
-    pub const CURRENT: Self = Self::V67;
+    pub const CURRENT: Self = Self::V68;
 
     /// Manifest numbering starts at 1. Tags are contiguous and append-only;
     /// keep their historical zero-based Rust discriminants unchanged.

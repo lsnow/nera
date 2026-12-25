@@ -31,9 +31,6 @@ pub fn create()->Own<List> {
     fold Path(second,nil,a);
     fold Path(first,nil,h);
     fold Path(head,nil,nil);
-    attach_owner(second,tail);
-    attach_owner(first,second);
-    attach_owner(head,first);
     return head;
 }
 
@@ -91,9 +88,8 @@ pub fn destroy(root:Own<List>,end:ptr<List>,before:ptr<List>)->u64
         unfold Path(root,end,before);
         let saved=root.next;
         if saved!=end {
-            let rest=detach_owner(root,saved);
             free(root);
-            return destroy(rest,end,address);
+            return destroy(saved,end,address);
         } else {
             free(root);
             return 42;

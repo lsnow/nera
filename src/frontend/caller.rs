@@ -51,7 +51,6 @@ pub(crate) fn verify(
         .map_err(frontend)?
         .ast;
     if ast.module_name() != Some(path)
-        || !ast.structs.is_empty()
         || !ast.enums.is_empty()
         || !ast.predicates.is_empty()
         || !ast.helpers.is_empty()
@@ -62,8 +61,21 @@ pub(crate) fn verify(
     let declarations = ast.imports.clone();
     let imports =
         Imports::resolve(&ast, authorized, d).inspect_err(|_| d.import_sites(&declarations))?;
+    // A local grouping of imported coordinates is itself Copy. In particular,
+    // never admit a local declaration that could hold an owner or view.
+    if ast.structs.iter().any(|s| {
+        s.opaque
+            || !s.generics.is_empty()
+            || s.fields.is_empty()
+            || !s.fields.iter().all(|f| imports.data.parameter(&f.ty))
+    }) {
+        return Err(reject("expected a local group of imported coordinates"));
+    }
     let mut calls = vec![];
     if input.entry().is_none() {
+        if !imports.data.records.is_empty() || !ast.structs.is_empty() {
+            return Err(reject("transparent data requires an application"));
+        }
         let module = relay::verify(&ast, path, &imports, authorized, &mut calls, d)
             .inspect_err(|_| d.import_sites(&declarations))?;
         return Ok((calls, Proof::Delegate(Box::new(module)), declarations));

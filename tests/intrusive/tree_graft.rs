@@ -1,7 +1,7 @@
 //! Public conditional transfer between two existing trees. The caller always
 //! gets exactly two roots; only concrete replay selects the internal path.
 use super::{
-    parent_tree::{GARDEN, NURSERY, second_graft},
+    parent_tree::{GARDEN, NURSERY, NURSERY_EXPLICIT, second_graft},
     stream_tests::owners,
     *,
 };
@@ -290,7 +290,7 @@ fn issuer_rejects_lost_parent_reversed_guard_and_wrong_result_role_at_the_actual
         ("slot=target.right", "slot=target.parent"),
         ("target.right=child;", "target.right=slot;"),
     ] {
-        let src = NURSERY.replace(old, new);
+        let src = NURSERY_EXPLICIT.replace(old, new);
         let Err(ProviderError::Unproved(ds)) = issue(&src) else {
             panic!("{old} -> {new}")
         };
@@ -299,6 +299,61 @@ fn issuer_rejects_lost_parent_reversed_guard_and_wrong_result_role_at_the_actual
             d.source_span().start() == at && d.status() == Unknown && matches!(d.check(), DiagnosticCheck::Resource(o) if matches!(o.kind(), K::PredicateCarrierMovable{..}))
         }), "{old}: {:?}",ds.first());
     }
+}
+
+#[test]
+fn guarded_inference_requires_both_real_positions_and_all_four_stores_or_neither_transfer() {
+    for (old, new) in [
+        ("child!=nil", "child==nil"),
+        ("slot==nil", "slot!=nil"),
+        ("target.right=child;", "target.left=child;"),
+        ("target.right=child;", "target.right=slot;"),
+        ("child.parent=nil;", ""),
+        ("source.left=nil;", ""),
+        ("child.parent=address;", "child.parent=child;"),
+        ("let child=source.left;", "let child=source.parent;"),
+        ("let child=source.left;", "let mut child=source.left;"),
+        (
+            "let child=source.left;",
+            "let saved=source.left;let child=saved;",
+        ),
+        ("source.left=nil;", "assert child!=nil; source.left=nil;"),
+        (
+            "target.right=child;",
+            "target.right=child; attach_owner(target,source);",
+        ),
+        (
+            "source.left=nil;",
+            "let other=detach_owner(source,child); source.left=nil;",
+        ),
+    ] {
+        let src = NURSERY.replace(old, new);
+        let Err(ProviderError::Frontend(issues)) = issue(&src) else {
+            panic!("{old} -> {new}")
+        };
+        let d = issues[0].diagnostic();
+        assert_eq!(
+            d.message(),
+            "cannot infer a complete guarded owner transfer; a raw address alone cannot authorize a field write",
+            "{old}"
+        );
+        assert_eq!(
+            d.primary_span().unwrap().start(),
+            src.find("child.parent=").unwrap()
+        );
+    }
+    // The entire inferred pair can still be rejected by the verifier:
+    // swapping the same-typed result roles is not a valid handoff.
+    let bad = NURSERY.replace(
+        "remaining:source,joined:target",
+        "remaining:target,joined:source",
+    );
+    let Err(ProviderError::Unproved(ds)) = issue(&bad) else {
+        panic!()
+    };
+    assert!(ds.iter().any(|d| {
+        d.source_span().start()==bad.find("source.left=nil;").unwrap() && d.status()==Unknown && matches!(d.check(),DiagnosticCheck::Resource(o) if matches!(o.kind(),K::PredicateCarrierMovable{..}))
+    }));
 }
 
 #[test]
@@ -390,14 +445,16 @@ fn the_proof_partitions_only_the_two_observed_positions_not_the_width_or_height(
         prior = format!("p{i}");
         parent = format!("x{i}");
         if i >= 3 {
-            variants.push((
-                NURSERY.replace(
-                    "fold Tree(leaf,nil,b);",
-                    &format!("{extra}{folds}fold Tree(leaf,nil,b);"),
-                ),
-                i + 4,
-                4,
-            ));
+            for lib in [NURSERY, NURSERY_EXPLICIT] {
+                variants.push((
+                    lib.replace(
+                        "fold Tree(leaf,nil,b);",
+                        &format!("{extra}{folds}fold Tree(leaf,nil,b);"),
+                    ),
+                    i + 4,
+                    4,
+                ));
+            }
         }
     }
     for (source, n, worlds) in variants {

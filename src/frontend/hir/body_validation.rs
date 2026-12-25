@@ -515,7 +515,7 @@ impl Validator<'_> {
                     "assignment value type does not match destination",
                 )
             }
-            HirStatementKind::AttachOwner { parent, child } => {
+            HirStatementKind::AttachOwner { parent, child, .. } => {
                 let owner = self.body.locals.get(parent.index());
                 let other = self.body.locals.get(child.index());
                 require(

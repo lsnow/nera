@@ -3,6 +3,7 @@
 //! one outstanding view, not a representation of the provider's object.
 use super::*;
 use AstPlaceProjection as P;
+mod data;
 mod extraction;
 
 const VIEW: &str = "$view";
@@ -26,7 +27,8 @@ pub(super) fn application(
             if let Some(index) = sealed(&p.ty, imports) {
                 required.insert((index, false, p.name.clone()));
                 required.insert((index, true, p.name.clone()));
-            } else if !matches!(p.ty, T::U64 | T::Usize | T::Bool) {
+            } else if !matches!(p.ty, T::U64 | T::Usize | T::Bool) && !imports.data.parameter(&p.ty)
+            {
                 return Err(reject("unsupported caller parameter"));
             }
         }
@@ -120,6 +122,7 @@ pub(super) fn application(
         }
     }
     ast.imports.clear();
+    ast.structs.extend(imports.data.records.values().cloned());
     ast.structs
         .extend(imports.protocols.iter().map(|protocol| AstStruct {
             opaque: false,
@@ -267,9 +270,21 @@ impl Context<'_> {
                 self.plain(&arguments[0])?
             }
             X::Place(p) | X::Borrow { place: p, .. } => self.place(p)?,
+            X::Struct { name, fields }
+                if !self.imports.data.records.is_empty()
+                    && !self.imports.protocols.iter().any(|p| &p.ty == name)
+                    && self.imports.data.constructible(name) =>
+            {
+                for field in fields {
+                    self.plain(&field.value)?;
+                }
+            }
             X::Compare { left, right, .. } => {
                 self.plain(left)?;
                 self.plain(right)?;
+            }
+            X::ArrayRepeat { value, .. } if !self.imports.data.records.is_empty() => {
+                self.plain(value)?
             }
             X::Add(xs) | X::Array(xs) => {
                 for x in xs {
@@ -289,6 +304,9 @@ impl Context<'_> {
         }
         for part in &p.projections {
             match part {
+                P::Field { name, .. }
+                    if !self.imports.data.records.is_empty()
+                        && !self.imports.data.raw_field(name) => {}
                 P::Index { index, .. } => self.plain(index)?,
                 P::Slice { start, end, .. } => {
                     for e in [start, end].into_iter().flatten() {
@@ -380,6 +398,16 @@ impl Context<'_> {
                 S::Let { name, .. } => Some(name.clone()),
                 _ => None,
             };
+            if let S::Let {
+                value,
+                name,
+                mutable: false,
+                ..
+            } = &mut s.kind
+                && self.data_binding(value, name, &mut b.statements)?
+            {
+                continue;
+            }
             match &mut s.kind {
                 S::Let { value, .. } | S::Evaluate { expression: value } => {
                     if let X::Call { callee, arguments } = &mut value.kind

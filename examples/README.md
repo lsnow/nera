@@ -186,6 +186,22 @@ five. `app::cancel` fills the original region and releases it without growing.
 Both also return 49, but the ledger observes two releases for growth and only
 one for cancellation.
 
+## Checking data clients independently
+
+The CLI examples below load both modules. To check clients with no provider
+source in their session, see the [Rust API examples](../tests/stage9_modules.rs):
+
+```sh
+cargo test --test stage9_modules
+```
+
+One session verifies the library, a second checks the application against
+its authorized interface, and a third links and replays both original sources.
+The pool, slot and handle clients pass tickets by value. The buddy client checks
+slice lengths, and the page client must prove the index relations for each call.
+[Rejected edits](../tests/stage9_modules/rejections.rs) show why copying a
+coordinate cannot replace a borrow or establish that an operation succeeded.
+
 ## Reusing object pool slots
 
 The [client](../spec/cases/modules/pool/app.nera) returns a slot, tries to
@@ -295,6 +311,11 @@ match. The client handles that case separately. It matches `take::Miss(intact)`
 or `take::Hit(rest,item)` directly, without saving a root address or writing
 an explicit permission transfer.
 
+The [sequence checks](../tests/intrusive/sequence.rs) also verify the first
+matching interior node, the order of the remaining list and insertion after
+the destination root. These are optional checks of the implementation, not
+assumptions used to verify the client.
+
 Other provider/client pairs in the same directory illustrate the protocol:
 
 - `chain` / `client`: move a fixed group of owners as one opaque package.
@@ -325,7 +346,11 @@ let remaining=pair.remaining;
 `graft` moves the first root's left subtree to the second root's right position
 only if the branch exists and the position is empty. The client gets both
 original roots back either way. It walks and destroys each tree, releasing all
-six nodes exactly once and returning `42` in this example.
+six nodes exactly once and returning `42` in this example. Compare the
+[guarded writes](../spec/cases/modules/intrusive/nursery.nera) with the
+[explicit owner transfers](../tests/support/nursery-explicit.nera). The first
+version infers the same detach and attach; neither obtains permission from
+a raw address.
 
 ```sh
 d=spec/cases/modules/intrusive
@@ -388,6 +413,25 @@ cargo run --bin nera -- verify --module pool=$d/pool/pool.nera --module handles=
 The separate [handle example](../spec/cases/modules/graph/handles.nera) reuses
 a pool slot. A saved edge still names the old generation. Access requires a
 pool borrow and a valid ticket; copying a ticket grants no permission.
+
+## Comparing the same operations in C, Rust and Nera
+
+On x86_64 Linux with Python 3.10+, GCC and Rust 2024, run from the repository root:
+
+```sh
+cargo build --bin nera
+python3 tools/stage9/compare.py --samples 5
+```
+
+The [comparison](../tools/stage9/) builds and runs the bump arena, pool,
+list and cyclic graph clients. It reports serial median build times separately
+from Nera verification. The [paired edits](../tools/stage9/edits.py) distinguish
+compile-time rejection, runtime assertions and accepted changes. Invalid C
+ownership edits are compiled but never executed. Diagnostic checks target GCC
+16.2.1 and rustc 1.100.1. The Nera inputs retain additional entry points, so
+the numbers are not a compiler ranking. Copying the first word into every
+slot, for example, changes the arena result from 49 to 31 without violating
+the checked memory and cursor conditions.
 
 ## Splitting and merging buddy blocks
 

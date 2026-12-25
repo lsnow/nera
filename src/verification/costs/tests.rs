@@ -164,6 +164,15 @@ fn solve_calls_are_counted_even_on_early_budget_exit_and_across_nested_scopes() 
     assert_eq!(inner.work.difference_queries, 1);
     assert_eq!(outer.work.difference_queries, 2);
     assert_eq!(outer.work.difference_budget, 2);
+    // Clock granularity may give zero for an early exit. Never impose a
+    // performance threshold, or count the inner solve twice in the parent.
+    assert!(inner.difference_elapsed <= inner.elapsed);
+    assert!(inner.difference_elapsed <= outer.difference_elapsed);
+    assert!(outer.difference_elapsed <= outer.elapsed);
+    let (evidence, sample) = measure(solve);
+    assert_eq!(evidence, solve());
+    assert_eq!(sample.work, inner.work);
+    assert!(measure(|| ()).1.difference_elapsed.is_zero());
     assert_eq!(outer.work, outer.unattributed);
     let _ = std::panic::catch_unwind(|| measure(|| panic!("test scope cleanup")));
     assert_eq!(measure(|| ()).1.work, Work::default());

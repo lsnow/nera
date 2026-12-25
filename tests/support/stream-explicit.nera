@@ -1,0 +1,52 @@
+module stream;
+pub opaque struct Chain { value:u64, next:ptr<Chain>, }
+
+predicate Segment(root:ptr<Chain>,end:ptr<Chain>) {
+    if (root == end) { }
+    else {
+        exists step:ptr<Chain>=root.next;
+        owns(root); initialized(root,0usize..1usize);
+        Segment(step,end);
+    }
+}
+
+pub fn create()->Own<Chain> {
+    let end=null<Chain>();
+    let first=alloc<Chain>(1);
+    let middle=alloc<Chain>(1);
+    let last=alloc<Chain>(1);
+    let b=&raw mut *middle;
+    let c=&raw mut *last;
+    first.value=10; first.next=b;
+    middle.value=12; middle.next=c;
+    last.value=20; last.next=end;
+    fold Segment(end,end);
+    fold Segment(last,end);
+    fold Segment(middle,end);
+    fold Segment(first,end);
+    attach_owner(middle,last);
+    attach_owner(first,middle);
+    return first;
+}
+
+pub fn destroy(root:Own<Chain>,end:ptr<Chain>)->u64
+    requires Segment(root,end);
+{
+    let address=&raw mut *root;
+    if address!=end {
+        unfold Segment(root,end);
+        let saved=root.next;
+        if saved!=end {
+            let rest=detach_owner(root,saved);
+            free(root);
+            return destroy(rest,end);
+        } else {
+            free(root);
+            return 42;
+        }
+    } else {
+        unfold Segment(root,end);
+        free(root);
+        return 42;
+    }
+}

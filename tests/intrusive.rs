@@ -1,4 +1,6 @@
 //! Intrusive lists, scalar exports and independently verified sealed packages.
+#[path = "intrusive/acceptance.rs"]
+mod acceptance;
 #[path = "support/composition.rs"]
 mod composition;
 #[path = "intrusive/conditional.rs"]
@@ -21,10 +23,14 @@ mod positions;
 mod relocate_tests;
 #[path = "intrusive/search.rs"]
 mod search_tests;
+#[path = "intrusive/sequence.rs"]
+mod sequence;
 #[path = "intrusive/splice.rs"]
 mod splice_tests;
 #[path = "intrusive/stream.rs"]
 mod stream_tests;
+#[path = "intrusive/transport_review.rs"]
+mod transport_review;
 #[path = "intrusive/tree_baseline.rs"]
 mod tree_baseline;
 #[path = "intrusive/tree_destroy.rs"]

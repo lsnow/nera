@@ -4,6 +4,19 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Extended independent caller verification to pool tickets, buddy blocks and
+  whole mutable pages. Provider checks now distinguish initialized return
+  storage from the original mutable loan on every normal return.
+- Inferred paired owner transfers for a guarded subtree move. Kept explicit
+  transfers for protocols where the compiler cannot determine both roles.
+- Added optional Rust API checks for first interior match, order-preserving
+  removal and reinsertion after the root. These checks neither authorize calls
+  nor change memory safety results.
+- Added `check-intrusive-matrix`, `check-stage9-matrix`, verification cost and
+  replay regressions, and executable C, Rust and Nera comparisons.
+- Updated HIR to V68. VIR V73, runtime dump v29, resource summaries v210 and
+  relation kernel v174 are unchanged.
+
 - Added position-based ownership for recursive predicates with multiple
   children. The verifier checks each child independently, including empty
   positions, non-owning parent links and the original subtree permissions.

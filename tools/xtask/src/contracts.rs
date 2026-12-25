@@ -51,6 +51,7 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         "stage8_instances",
         "stage8_diagnostics",
         "stage8_readiness",
+        "stage9_modules",
         "provenance_audit",
         "ghost_non_interference",
         "scalar_memory",
@@ -141,6 +142,7 @@ pub(super) fn test_commands() -> Vec<Vec<&'static str>> {
         "intrusive_double_returns_the_original_spines_after_both_walk_exits",
         "intrusive_search_releases_only_actual_hits_before_the_remaining_spines",
         "intrusive_relocate_preserves_the_original_member_through_public_reinsertion",
+        "intrusive_acceptance_releases_the_original_front_middle_or_back_between_sentinels",
         "parent_tree_one_edge_controls_keep_the_sibling_outside_the_destroy_call",
         "composed_permissions_erase_but_all_children_and_grandchildren_are_released",
         "inferred_owner_transport_keeps_the_real_releases_through_reassembly",
@@ -246,6 +248,7 @@ mod tests {
         assert!(targets.contains(&"stage8_instances"));
         assert!(targets.contains(&"stage8_diagnostics"));
         assert!(targets.contains(&"stage8_readiness"));
+        assert!(targets.contains(&"stage9_modules"));
         assert!(targets.contains(&"provenance_audit"));
         assert!(targets.contains(&"ghost_non_interference"));
         assert!(commands[0].contains(&"verifier::resource::predicate::tests::"));

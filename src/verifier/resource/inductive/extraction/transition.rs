@@ -378,7 +378,7 @@ pub fn transfer_segment_extraction(
             }
             Ok(())
         },
-        |_, _| {},
+        |_, _, _, _| Ok(()),
     )?;
     let (sites, branch, result) = match selected {
         Some(i) => (hit_sites, hit, step_of(path[i])?),

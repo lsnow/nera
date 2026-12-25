@@ -2,6 +2,7 @@
 //! implementation; consumers can borrow only separately allocated public data.
 use super::*;
 mod segment;
+mod sequence;
 #[cfg(test)]
 mod tests;
 use crate::{

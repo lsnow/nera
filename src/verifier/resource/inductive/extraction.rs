@@ -17,6 +17,7 @@ pub(in crate::verifier) use induction::{
     insert::{Insertion, insertion_paths},
     paths,
 };
+pub mod sequence;
 mod step;
 use crate::verifier::summary::{
     Knowledge, ResourceName, SummaryEffects, SummaryFootprint, SummaryRange,
@@ -261,7 +262,7 @@ pub fn replay_segment_extraction(
         definition,
         budget,
         |_, _, _| Ok(()),
-        |_, _| {},
+        |_, _, _, _| Ok(()),
     )
 }
 
@@ -273,7 +274,7 @@ fn replay(
     definition: &InductiveDefinition<VirMemoryAccess>,
     budget: &mut LogicBudget,
     mut write: impl FnMut(&Frame, &crate::VirBasicBlock, usize) -> Result<(), Error>,
-    mut visit: impl FnMut(Case, VirBlockId),
+    mut visit: impl FnMut(Case, &Frame, &crate::VirBasicBlock, &Layout) -> Result<(), Error>,
 ) -> Result<ExtractionReplay, Error> {
     charge(budget, unit.runtime().functions.len())?;
     let f = unit
@@ -302,7 +303,6 @@ fn replay(
                 return Err(Error::Profile);
             }
             covered.insert(block.id);
-            visit(case, block.id);
             frame.bind(&block.parameters, incoming);
             for (i, op) in block.instructions.iter().enumerate() {
                 charge(budget, 1)?;
@@ -341,6 +341,7 @@ fn replay(
                 // point immediately; do not drop this on a concrete miss.
                 events.insert((false, field));
             }
+            visit(case, &frame, block, &layout)?;
             let site = VirLocation::Terminator {
                 function,
                 block: block.id,

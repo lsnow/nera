@@ -24,8 +24,6 @@ pub fn create()->Own<Chain> {
     fold Segment(last,end);
     fold Segment(middle,end);
     fold Segment(first,end);
-    attach_owner(middle,last);
-    attach_owner(first,middle);
     return first;
 }
 
@@ -37,9 +35,8 @@ pub fn destroy(root:Own<Chain>,end:ptr<Chain>)->u64
         unfold Segment(root,end);
         let saved=root.next;
         if saved!=end {
-            let rest=detach_owner(root,saved);
             free(root);
-            return destroy(rest,end);
+            return destroy(saved,end);
         } else {
             free(root);
             return 42;

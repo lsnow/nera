@@ -203,7 +203,7 @@ fn secret_child_unpaid_chain_and_wrong_endpoint_cannot_be_imported() {
 #[test]
 fn factory_and_drain_fail_at_real_slot_or_branch_consumers() {
     for missing in ["attach_owner(first,middle);", "attach_owner(middle,last);"] {
-        let src = STREAM.replace(missing, "");
+        let src = STREAM_EXPLICIT.replace(missing, "");
         let Err(ProviderError::Unproved(ds)) = library(&src).verify_provider("stream") else {
             panic!("{missing}")
         };
@@ -232,7 +232,7 @@ fn factory_and_drain_fail_at_real_slot_or_branch_consumers() {
             "return destroy(rest,address);",
         ),
     ] {
-        let src = STREAM.replace(old, new);
+        let src = STREAM_EXPLICIT.replace(old, new);
         let Err(ProviderError::Unproved(ds)) = library(&src).verify_provider("stream") else {
             panic!("{new}")
         };

@@ -1,8 +1,10 @@
 //! Candidate selection, never permission creation. Only the verifier can tie
 //! these source coordinates to a live constructor and its original token.
+mod guarded;
 use super::*;
 use crate::predicate_logic::inductive::InductiveTerm;
 use crate::{InductivePredicateActionKind as Action, InductivePredicateCarrier as Carrier};
+pub(super) use guarded::Demand;
 use predicate::inductive::SourceSchema;
 
 pub(super) struct Tail {

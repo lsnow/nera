@@ -83,9 +83,9 @@ fn nonzero_prefix_and_boolean_elements_are_typed_induction_facts() {
 }
 
 #[test]
-fn complex_dynamic_origin_loses_precision_without_relaxing_the_budget() {
-    let (_, report) = inspect(
-        "fn main(){fill(2usize,6usize); return;}
+fn complex_dynamic_origin_proves_the_loop_but_not_a_skipped_write_or_a_closed_summary() {
+    use nera::verifier::summary::{SummaryLoss, SummaryState};
+    let source = "fn main(){fill(2usize,6usize); return;}
         fn fill(begin:usize,end:usize) {
             if begin>end {return;} if end>8usize {return;}
             let p=alloc<[u64;8]>(1); let mut i=begin;
@@ -93,9 +93,45 @@ fn complex_dynamic_origin_loses_precision_without_relaxing_the_budget() {
                 invariant initialized(p,begin..i); invariant writable(p,i..end);
                 if i<begin {break;} p[i]=42; i=i+1usize;
             } free(p); return;
-        }",
+        }";
+    let (output, report) = inspect(source);
+    let id = VirFunctionId::new(1);
+    let fill = &report.functions()[&id];
+    assert!(report.is_memory_checked_core0() && report.trust_report().entries().is_empty());
+    assert!(fill.cfg().closure_audited() && fill.cfg().all_obligations_proven());
+    assert_eq!(
+        fill.summary().state,
+        SummaryState::Unknown(vec![SummaryLoss::AnalysisPrecision])
     );
-    assert!(!report.is_memory_checked_core0());
+    let backedge = |kind| {
+        matches!(
+            kind,
+            ResourceObligationKind::LoopInvariantEstablished {
+                back_edge: true,
+                ..
+            }
+        )
+    };
+    assert!(
+        fill.cfg()
+            .obligations()
+            .iter()
+            .any(|o| backedge(o.obligation().kind()))
+    );
+
+    // The concrete caller passes 6. The induction must still reject a gap
+    // in [begin,i) on the second, unexecuted back edge for end == 7.
+    let gap = source.replace("p[i]=42;", "if end==7usize {i=i+1usize;continue;} p[i]=42;");
+    let (_, broken) = inspect(&gap);
+    assert!(!broken.is_memory_checked_core0());
+    assert!(broken.diagnostics().iter().any(|d| d.function() == id
+        && d.source_span().start() == gap.find("invariant initialized").unwrap()
+        && matches!(d.check(), verification::DiagnosticCheck::Resource(o) if backedge(o.kind()))));
+
+    let mut small = CfgAnalysisConfig::default();
+    small.relation_limits.max_constraints = 0;
+    let limited = verify_program(&output.vir().unwrap().resolve().unwrap(), small).unwrap();
+    assert!(!limited.is_memory_checked_core0());
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Match complete, typed import patterns, never source spellings. An
 //! unsupported precondition, authority or effect rejects the whole import.
 use super::*;
+pub(super) mod data;
 use crate::{HirIntegerType as I, HirMutability::Mutable, InterfaceFunction};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +42,7 @@ pub(super) struct Imports {
     pub words: BTreeMap<String, Key>,
     pub actions: BTreeMap<String, (Key, usize, Action)>,
     pub capacity: u64,
+    pub data: data::Data,
 }
 impl Imports {
     pub fn resolve(
@@ -55,6 +57,7 @@ impl Imports {
         let mut protocols = vec![];
         let mut pairs = vec![];
         let mut functions = vec![];
+        let mut data = data::Data::default();
         for (import, span) in &ast.imports {
             let (path, local) = import
                 .rsplit_once("::")
@@ -65,6 +68,7 @@ impl Imports {
             })?;
             if !symbols.insert(local)
                 || local == "len"
+                || ast.structs.iter().any(|s| s.name == local)
                 || ast.functions.iter().any(|f| f.name == local)
             {
                 d.primary = Some(*span);
@@ -92,6 +96,18 @@ impl Imports {
                 }
             } else if let Some(parts) = module.summary.contracts().products.get(&key) {
                 pairs.push((key, parts));
+            } else if let Some(record) = module
+                .summary
+                .module()
+                .types
+                .iter()
+                .find(|r| r.identity == key)
+            {
+                data.declare(record, *span).ok_or_else(|| {
+                    d.target(&key);
+                    d.primary = Some(*span);
+                    Error::Import(import.clone())
+                })?;
             } else if let Some(params) = module.summary.contracts().predicates.get(&key) {
                 let [Ty::Nominal(nominal)] = params.as_slice() else {
                     return Err(Error::Import(import.clone()));
@@ -149,6 +165,13 @@ impl Imports {
                 words.insert(local.into(), f.identity.clone());
                 continue;
             }
+            if let Some(op) = data.operation(f, module, &protocols) {
+                if let data::OutputKind::View(bound) = op.result {
+                    capacity = capacity.max(bound);
+                }
+                data.operations.insert(local.into(), op);
+                continue;
+            }
             let (index, action) = classify(f, module, &protocols, &products).ok_or_else(|| {
                 d.target(&f.identity);
                 Error::Import(local.into())
@@ -158,7 +181,7 @@ impl Imports {
             }
             actions.insert(local.into(), (f.identity.clone(), index, action));
         }
-        if actions.is_empty() && words.is_empty() {
+        if actions.is_empty() && words.is_empty() && data.operations.is_empty() {
             return Err(reject("missing authorized operations"));
         }
         Ok(Self {
@@ -167,6 +190,7 @@ impl Imports {
             words,
             actions,
             capacity,
+            data,
         })
     }
 }

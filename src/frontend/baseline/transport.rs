@@ -1,6 +1,7 @@
 //! Explicit transport controls for the later inferred-transport comparison.
 //! Count resolved source operations, not spellings, folded clauses or proof runs.
 use super::*;
+mod review;
 use crate::frontend::hir::visit::{HirVisitor, walk_statement};
 use crate::{VirInstruction as I, VirRuntimeValue, VirTracePoint, interpret};
 
@@ -12,7 +13,9 @@ struct Written {
 impl<'a> HirVisitor<'a> for Written {
     fn visit_statement(&mut self, stmt: &'a HirStatement) {
         match stmt.kind {
-            HirStatementKind::AttachOwner { .. } => self.attach += 1,
+            HirStatementKind::AttachOwner {
+                inferred: false, ..
+            } => self.attach += 1,
             HirStatementKind::DetachOwner {
                 inferred: false, ..
             } => self.detach += 1,
@@ -160,7 +163,7 @@ fn explicit_owner_transport_distinguishes_written_sites_from_executed_operations
         &[
             ("create", 0, 0),
             ("destroy", 0, 0),
-            ("graft", 1, 1),
+            ("graft", 0, 0),
             ("main", 0, 0),
             ("walk", 0, 0),
         ],
@@ -259,8 +262,8 @@ fn explicit_owner_transport_distinguishes_written_sites_from_executed_operations
         check(
             selected.frontend(),
             &[
-                ("create", 3, 0),
-                ("destroy", 0, 1),
+                ("create", 0, 0),
+                ("destroy", 0, 0),
                 ("main", 0, written),
                 ("take", 6, 3),
                 ("walk", 0, 0),
@@ -289,9 +292,9 @@ fn explicit_owner_transport_distinguishes_written_sites_from_executed_operations
         check(
             move_node.frontend(),
             &[
-                ("create", 3, 0),
-                ("destroy", 0, 1),
-                ("empty", 1, 0),
+                ("create", 0, 0),
+                ("destroy", 0, 0),
+                ("empty", 0, 0),
                 ("insert", 3, 1),
                 ("main", 0, written),
                 ("take", 6, 3),

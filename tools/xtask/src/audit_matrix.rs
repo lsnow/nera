@@ -6,14 +6,33 @@ use std::{
     process::Command,
 };
 
-const MATRIX: &str = include_str!("stage8_matrix.txt");
-const ROWS: &str = "A1 A2 A3 B1 B2 B3 C1 C2 D1 D2 D3 D4 D5 E1 E2 E3 F1 F2 G1";
+pub(super) struct Matrix {
+    label: &'static str,
+    rows: &'static str,
+    probes: &'static str,
+}
+
+pub(super) const STAGE8: Matrix = Matrix {
+    label: "Stage 8",
+    rows: "A1 A2 A3 B1 B2 B3 C1 C2 D1 D2 D3 D4 D5 E1 E2 E3 F1 F2 G1",
+    probes: include_str!("stage8_matrix.txt"),
+};
+pub(super) const INTRUSIVE: Matrix = Matrix {
+    label: "Stage 9.4",
+    rows: "L1 L2 L3 L4 L5 L6 P1 P2 P3 A1 A2 T1 T2 T3 F1 E1",
+    probes: include_str!("intrusive_matrix.txt"),
+};
+pub(super) const STAGE9: Matrix = Matrix {
+    label: "Stage 9",
+    rows: "A1 A2 P1 P2 B1 B2 L1 L2 F1 G1 G2 R1 R2 M1 M2 M3",
+    probes: include_str!("stage9_matrix.txt"),
+};
 // Cargo target -> fully qualified libtest name -> audit row.
 type Plan<'a> = BTreeMap<&'a str, BTreeMap<&'a str, &'a str>>;
 
-fn plan(matrix: &str) -> Result<Plan<'_>, String> {
+fn plan<'a>(rows: &str, matrix: &'a str) -> Result<Plan<'a>, String> {
     let mut plan = Plan::new();
-    let mut missing = ROWS.split_whitespace().collect::<BTreeSet<_>>();
+    let mut missing = rows.split_whitespace().collect::<BTreeSet<_>>();
     for line in matrix.lines() {
         let mut fields = line.split_whitespace();
         let (Some(row), Some(target), Some(name), None) =
@@ -21,7 +40,7 @@ fn plan(matrix: &str) -> Result<Plan<'_>, String> {
         else {
             return Err(format!("invalid audit row: {line}"));
         };
-        if !ROWS.split_whitespace().any(|id| id == row)
+        if !rows.split_whitespace().any(|id| id == row)
             || target.starts_with('-')
             || name.starts_with('-')
         {
@@ -53,9 +72,9 @@ fn check_results(target: &str, tests: &BTreeMap<&str, &str>, output: &str) -> Re
     Ok(())
 }
 
-pub(super) fn run(root: &Path) -> Result<(), Box<dyn Error>> {
+pub(super) fn run(root: &Path, matrix: Matrix) -> Result<(), Box<dyn Error>> {
     super::require_native_acceptance_host()?;
-    let plan = plan(MATRIX)?;
+    let plan = plan(matrix.rows, matrix.probes)?;
     let mut count = 0;
     for (target, tests) in &plan {
         let mut cmd = Command::new("cargo");
@@ -89,8 +108,9 @@ pub(super) fn run(root: &Path) -> Result<(), Box<dyn Error>> {
         count += tests.len();
     }
     println!(
-        "Stage 8 audit samples: {} rows, {} targets, {count} passed (not full acceptance)",
-        ROWS.split_whitespace().count(),
+        "{} audit samples: {} rows, {} targets, {count} passed (not full acceptance)",
+        matrix.label,
+        matrix.rows.split_whitespace().count(),
         plan.len()
     );
     Ok(())
@@ -101,20 +121,46 @@ mod tests {
     use super::*;
     #[test]
     fn inventory_rejects_duplicates_missing_rows_and_unknown_ids() {
-        let catalog = plan(MATRIX).unwrap();
-        assert!(catalog.contains_key("native_acceptance") && catalog.contains_key("lib"));
-        assert!(plan(&format!("{MATRIX}{MATRIX}")).is_err());
-        assert!(
-            plan(
-                &MATRIX
-                    .lines()
-                    .filter(|l| !l.starts_with("D4 "))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            )
-            .is_err()
-        );
-        assert!(plan(&format!("{MATRIX}\nX1 lib other")).is_err());
+        for Matrix { rows, probes, .. } in [STAGE8, INTRUSIVE, STAGE9] {
+            let catalog = plan(rows, probes).unwrap();
+            assert!(catalog.contains_key("native_acceptance") && catalog.contains_key("lib"));
+            assert!(plan(rows, &format!("{probes}{probes}")).is_err());
+            let first = rows.split_whitespace().next().unwrap();
+            let missing = probes
+                .lines()
+                .filter(|l| l.split_whitespace().next() != Some(first))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(plan(rows, &missing).is_err());
+            assert!(plan(rows, &format!("{probes}\nX1 lib other")).is_err());
+        }
+    }
+    #[test]
+    fn stage9_probes_are_in_both_the_contract_and_loop_unions() {
+        // The loop gate extends these commands, not a parallel list.
+        let commands = crate::contracts::test_commands();
+        for matrix in [INTRUSIVE, STAGE9] {
+            for (target, tests) in plan(matrix.rows, matrix.probes).unwrap() {
+                let command = match target {
+                    "lib" => &commands[0],
+                    "native_acceptance" => &commands[2],
+                    _ => {
+                        assert!(
+                            commands[1].windows(2).any(|w| w == ["--test", target]),
+                            "{target}"
+                        );
+                        continue;
+                    }
+                };
+                let filters = &command[command.iter().position(|s| *s == "--").unwrap() + 1..];
+                for name in tests.keys() {
+                    assert!(
+                        filters.iter().any(|filter| name.contains(filter)),
+                        "{target}/{name}"
+                    );
+                }
+            }
+        }
     }
     #[test]
     fn success_requires_every_exact_test_not_a_substring_or_an_ignored_case() {
