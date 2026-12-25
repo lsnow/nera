@@ -12,6 +12,7 @@ mod node_identity;
 mod place;
 mod predicate;
 mod program;
+mod transport;
 pub use predicate::{HirPredicateAction, HirPredicateActionKind, HirPredicateInterface};
 mod regions;
 mod resolve;
@@ -120,6 +121,8 @@ pub enum HirStatementKind {
     },
     /// Recover the slot token; the address is only a checked coordinate.
     DetachOwner {
+        /// Source attribution only. Both forms require the same permission proof.
+        inferred: bool,
         parent: HirLocalId,
         pointer: HirLocalId,
         local: HirLocalId,
@@ -1934,7 +1937,7 @@ impl Elaborator {
         block: &AstBlock,
         fixed_scope: Option<HirScopeId>,
     ) -> Result<HirBlock, FrontendFailure> {
-        self.elaborate_block_with_inductive(block, fixed_scope, Default::default())
+        self.elaborate_block_with_inductive(block, fixed_scope, Default::default(), None)
             .map(|(block, _)| block)
     }
 
@@ -1943,6 +1946,7 @@ impl Elaborator {
         block: &AstBlock,
         fixed_scope: Option<HirScopeId>,
         candidates: predicate::inductive_source::Bindings,
+        tail: Option<transport::Tail>,
     ) -> Result<(HirBlock, predicate::inductive_source::Bindings), FrontendFailure> {
         let scope = match fixed_scope {
             Some(scope) => scope,
@@ -1963,7 +1967,11 @@ impl Elaborator {
             locals: Vec::new(),
         });
 
-        let result = self.elaborate_statements(&block.statements);
+        let result = if let Some(tail) = tail {
+            self.elaborate_tail(tail, &block.statements)
+        } else {
+            self.elaborate_statements(&block.statements)
+        };
         let frame = self.scopes.pop().expect("block scope was pushed");
         let statements = result?;
         if frame.id != scope {
@@ -1990,15 +1998,24 @@ impl Elaborator {
         statements: &[AstStatement],
     ) -> Result<Vec<HirStatement>, FrontendFailure> {
         let mut elaborated = Vec::with_capacity(statements.len());
+        let mut imported_openings = BTreeSet::new();
         for statement in statements {
-            elaborated.push(self.elaborate_statement(statement)?);
+            let action = self.specs.predicate_actions.len() as u32;
+            if self.open_positions(statement, &mut elaborated)? {
+                imported_openings.insert(action);
+                continue;
+            }
+            let tail = self.tail_candidate(&elaborated, statement);
+            elaborated.push(self.elaborate_statement(statement, tail)?);
         }
+        self.bind_positions(&mut elaborated, &imported_openings)?;
         Ok(elaborated)
     }
 
     fn elaborate_statement(
         &mut self,
         statement: &AstStatement,
+        tail: Option<transport::Tail>,
     ) -> Result<HirStatement, FrontendFailure> {
         // Source package selection follows straight-line regions and sealed if branches.
         // Reassigning an Own local retains only its candidate holder: lowering
@@ -2037,7 +2054,7 @@ impl Elaborator {
                 span: statement.span,
             });
         }
-        self.elaborate_non_block_statement(statement)
+        self.elaborate_non_block_statement(statement, tail)
     }
 
     fn transport_operands(
@@ -2087,6 +2104,7 @@ impl Elaborator {
     fn elaborate_non_block_statement(
         &mut self,
         statement: &AstStatement,
+        tail: Option<transport::Tail>,
     ) -> Result<HirStatement, FrontendFailure> {
         let kind = match &statement.kind {
             AstStatementKind::Evaluate { expression }
@@ -2103,7 +2121,9 @@ impl Elaborator {
                 mutable: false,
                 annotation: None,
                 value,
-            } if self.is_builtin_call(value, "detach_owner") => {
+            } if self.is_builtin_call(value, "detach_owner")
+                || self.is_builtin_call(value, super::conditional::UNPACK) =>
+            {
                 let (parent, pointer) = self.transport_operands(value, true)?;
                 if self
                     .scopes
@@ -2130,6 +2150,7 @@ impl Elaborator {
                     .inductive_bindings
                     .propose_recovered_child(parent.local, local, &self.predicates);
                 HirStatementKind::DetachOwner {
+                    inferred: self.is_builtin_call(value, super::conditional::UNPACK),
                     parent: parent.local,
                     pointer: pointer.local,
                     local,
@@ -2516,10 +2537,10 @@ impl Elaborator {
                     .inductive_bindings
                     .branch_input();
                 let (then_block, then_candidates) =
-                    self.elaborate_block_with_inductive(then_block, None, incoming.clone())?;
+                    self.elaborate_block_with_inductive(then_block, None, incoming.clone(), tail)?;
                 let (else_block, else_candidates) = if let Some(block) = else_block {
                     let (block, candidates) =
-                        self.elaborate_block_with_inductive(block, None, incoming.clone())?;
+                        self.elaborate_block_with_inductive(block, None, incoming.clone(), None)?;
                     (Some(block), candidates)
                 } else {
                     (None, incoming.clone())
@@ -2563,7 +2584,7 @@ impl Elaborator {
                 self.active_loops.push(loop_id);
                 self.elaborate_loop_invariants(loop_id, invariants)?;
                 let incoming = self.scopes.last().unwrap().inductive_bindings.loop_input();
-                let body = self.elaborate_block_with_inductive(body, None, incoming.clone());
+                let body = self.elaborate_block_with_inductive(body, None, incoming.clone(), None);
                 if self.active_loops.pop() != Some(loop_id) {
                     return Err(FrontendFailure::elaboration(
                         statement.span,
@@ -4248,6 +4269,9 @@ impl Elaborator {
         source_span: ByteSpan,
     ) -> Result<(HirExpression, SemanticValue), FrontendFailure> {
         let base = self.lookup(&place.base, place.span)?;
+        if mutable && self.current_function.is_some_and(|id| !self.function_declarations[id.index()].signature.parameters.is_empty()) && self.predicates.iter().any(|p| matches!(&p.representation,Some(crate::PredicateBody::Inductive(body)) if body.step.children.len()>1)) {
+            return Err(FrontendFailure::unsupported(source_span, "branching package traversal requires a shared view"));
+        }
         let reborrow_parent_region = match self
             .type_definition(base.value.ty)
             .map(|definition| &definition.kind)

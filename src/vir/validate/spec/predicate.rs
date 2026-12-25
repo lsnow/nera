@@ -1,10 +1,14 @@
 //! Independent structural checks for representation bodies and erased effects.
 use super::*;
+mod composition;
 mod inductive_action;
 mod inductive_interface;
 use crate::{VirPredicateActionKind as Action, VirPredicateRepresentation};
 
 pub(super) fn validate(unit: &VirUnit) -> Result<(), VirValidationError> {
+    if composition::requested(unit) {
+        return composition::validate(unit);
+    }
     let mut gated = None;
     for predicate in unit.specs.predicates() {
         let Some(body) = &predicate.representation else {
@@ -335,7 +339,7 @@ pub(super) fn validate(unit: &VirUnit) -> Result<(), VirValidationError> {
             }
         }
         let bindings = match &action.kind {
-            Action::Inductive(_) => return Err(invalid()),
+            Action::Compose { .. } | Action::Inductive(_) => return Err(invalid()),
             Action::Fold { bindings, .. } | Action::Unfold { bindings, .. } => bindings,
             Action::Move {
                 source,

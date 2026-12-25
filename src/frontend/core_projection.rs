@@ -233,6 +233,8 @@ impl Projector {
             | VirInstruction::PointerDistance { .. }
             | VirInstruction::PermissionSplit { .. }
             | VirInstruction::PermissionJoin { .. }
+            | VirInstruction::PermissionAttachAt { .. }
+            | VirInstruction::PermissionDetachAt { .. }
             | VirInstruction::PermissionAttach { .. }
             | VirInstruction::PermissionDetach { .. }
             | VirInstruction::PermissionMove { .. }

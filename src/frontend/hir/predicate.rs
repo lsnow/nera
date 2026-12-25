@@ -1,6 +1,6 @@
 //! Typed, erased resource effects. They name locals, never runtime expressions.
 use super::*;
-mod inductive;
+pub(super) mod inductive;
 mod inductive_action;
 mod inductive_interface;
 mod inductive_schema;
@@ -9,6 +9,14 @@ mod logic;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HirPredicateActionKind {
+    /// Children are candidate holder coordinates in declaration order, not
+    /// permissions. An absent holder requests a fresh Base check at this edge.
+    Compose {
+        open: bool,
+        head: HirLocalId,
+        arguments: Vec<HirLocalId>,
+        positions: Vec<(u32, Option<HirLocalId>)>,
+    },
     Inductive(crate::InductivePredicateAction<HirLocalId, HirLocalId>),
     Fold {
         holder: u32,
@@ -196,14 +204,17 @@ pub(super) fn validate_predicate_actions(
         let body =
             declaration.and_then(|p| p.representation.as_ref().and_then(|body| body.as_finite()));
         let locals = function.and_then(|f| f.body()).map(|b| &b.locals);
-        let recursive = matches!(action.kind, HirPredicateActionKind::Inductive(_));
+        let recursive = matches!(
+            action.kind,
+            HirPredicateActionKind::Inductive(_) | HirPredicateActionKind::Compose { .. }
+        );
         let valid = action.id as usize == index
             && (if recursive { inductive_action::valid(program, action) } else { valid_action_witnesses(program, action) })
             && seen.remove(&action.id) == Some(vec![(action.function, action.span)])
             && function.zip(declaration).is_some_and(|(f,p)| f.module == p.module)
             && (recursive || body.is_some())
             && match &action.kind {
-                HirPredicateActionKind::Inductive(_) => true,
+                HirPredicateActionKind::Inductive(_) | HirPredicateActionKind::Compose{..} => true,
                 HirPredicateActionKind::Fold { locals: bindings, .. } | HirPredicateActionKind::Unfold { locals: bindings, .. } => {
                     body.zip(locals).is_some_and(|(body, locals)| {
                         bindings.len() == body.resources.len() && bindings.iter().collect::<BTreeSet<_>>().len() == bindings.len() && bindings.iter().zip(&body.resources).all(|(id, resource)| {
@@ -239,7 +250,96 @@ impl Elaborator {
             self.current_module = module;
             for declaration in &file.predicates {
                 let super::super::AstPredicateBody::Finite(body) = &declaration.body else {
-                    let body = self.elaborate_inductive_definition(declaration)?;
+                    let has_consumer = file
+                        .functions
+                        .iter()
+                        .any(|f| !f.parameters.is_empty() && f.return_type == AstType::U64);
+                    let local_entry = files.len() == 1
+                        && file
+                            .functions
+                            .first()
+                            .is_some_and(|f| f.return_type == AstType::U64)
+                        && file
+                            .functions
+                            .iter()
+                            .filter(|f| f.return_type == AstType::U64 && f.parameters.is_empty())
+                            .count()
+                            == 1;
+                    let exported = file.branching_exports()
+                        && has_consumer
+                        && files.len() <= 2
+                        && files.iter().enumerate().all(|(i, client)| {
+                            if i == module {
+                                return true;
+                            }
+                            let [entry] = client.functions.as_slice() else {
+                                return false;
+                            };
+                            client.predicates.is_empty()
+                                && client.helpers.is_empty()
+                                && entry.parameters.is_empty()
+                                && entry.return_type == AstType::U64
+                                && entry.clauses.is_empty()
+                        });
+                    let local = (local_entry || exported)
+                        && file.predicates.len() == 1
+                        && file.helpers.is_empty()
+                        && file.functions.iter().all(|f| {
+                            // A reader has two package clauses. A recursive
+                            // consumer instead needs a checked disposition
+                            // on each constructor, not a bare owner contract.
+                            if !f.parameters.is_empty() {
+                                return match f.return_type {
+                                    AstType::OwnPointer { .. } => {
+                                        f.clauses.len() == 2
+                                            && f.body.statements.iter().any(|s| {
+                                                matches!(s.kind, AstStatementKind::While { .. })
+                                            })
+                                    }
+                                    AstType::U64 => {
+                                        f.parameters.len() == 1
+                                            && f.clauses.is_empty()
+                                            && f.body.statements.iter().any(|s| {
+                                                matches!(s.kind, AstStatementKind::If { .. })
+                                            })
+                                    }
+                                    _ => {
+                                        exported
+                                            && f.parameters.len() == 2
+                                            && f.clauses.is_empty()
+                                            && file.owner_pair(&f.return_type)
+                                    }
+                                };
+                            }
+                            let entry = file.functions.len() > 1 && f.return_type == AstType::U64;
+                            let constructs = f.body.statements.iter().any(|s| {
+                                let AstStatementKind::Predicate { operation, .. } = s.kind else {
+                                    return false;
+                                };
+                                entry || operation == crate::frontend::AstPredicateOperation::Fold
+                            });
+                            f.clauses.is_empty()
+                                && (matches!(
+                                    f.return_type,
+                                    AstType::U64
+                                        | AstType::OwnPointer { .. }
+                                        | AstType::RawPointer { .. }
+                                ) || exported && file.owner_pair(&f.return_type))
+                                && (constructs || entry && has_consumer)
+                                && (file.functions.len() == 1
+                                    || f.body.statements.iter().all(|s| {
+                                        matches!(
+                                            s.kind,
+                                            AstStatementKind::Predicate { .. }
+                                                | AstStatementKind::Let { .. }
+                                                | AstStatementKind::Assign { .. }
+                                                | AstStatementKind::Free { .. }
+                                                | AstStatementKind::Return { .. }
+                                                | AstStatementKind::Assert { .. }
+                                        )
+                                    }))
+                        });
+                    let body = self.elaborate_inductive_definition(declaration, local)?;
                     let id = HirPredicateId::new(self.predicates.len() as u32);
                     self.predicate_names
                         .insert(self.declaration_key(&declaration.name), id);
@@ -725,6 +825,12 @@ impl Elaborator {
             .get(&self.key(name))
             .ok_or_else(|| FrontendFailure::elaboration(span, "unknown predicate"))?;
         let declaration = &self.predicates[predicate.index()];
+        if opened.is_some_and(|names| names.iter().any(|s| s == "_")) {
+            return Err(FrontendFailure::elaboration(
+                span,
+                "_ requires a proved empty descent position",
+            ));
+        }
         if declaration.module.get() as usize != self.current_module {
             return Err(FrontendFailure::elaboration(
                 span,

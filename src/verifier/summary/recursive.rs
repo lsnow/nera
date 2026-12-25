@@ -37,6 +37,7 @@ pub enum SccOutcome {
 pub struct SccCandidate {
     pub function: VirFunctionId,
     pub extraction: Option<ExtractionSummary>,
+    pub drain: Option<DrainSummary>,
     /// Final induction interface; ordinals refer to this candidate namespace,
     /// not to the reprojected body's CFG returns.
     pub normal_returns: Knowledge<Vec<ReturnAlternative>>,
@@ -81,6 +82,7 @@ pub(crate) fn fits(summary: &FunctionSummary, limits: SccLimits) -> bool {
 pub(crate) fn candidate_bytes(summary: &FunctionSummary) -> usize {
     format!("{:?}", summary.normal_returns)
         .len()
+        .saturating_add(summary.drain.as_ref().map_or(0, |p| format!("{p:?}").len()))
         .saturating_add(
             summary
                 .extraction
@@ -90,8 +92,8 @@ pub(crate) fn candidate_bytes(summary: &FunctionSummary) -> usize {
 }
 
 pub(crate) fn seed(summary: &FunctionSummary) -> Option<FunctionSummary> {
-    if summary.extraction.is_some() {
-        if !super::extraction::profile(summary) {
+    if summary.extraction.is_some() || summary.drain.is_some() {
+        if !(super::extraction::profile(summary) || super::drain::profile(summary)) {
             return None;
         }
         let mut candidate = summary.clone();
@@ -248,7 +250,11 @@ fn world_covers(a: &ReturnWorld, b: &ReturnWorld) -> bool {
             .all(|(a, b)| a.coordinate == b.coordinate && value_covers(&a.value, &b.value))
 }
 pub(crate) fn covers(candidate: &FunctionSummary, observed: &FunctionSummary) -> bool {
-    if candidate.extraction.is_some() || observed.extraction.is_some() {
+    if candidate.extraction.is_some()
+        || observed.extraction.is_some()
+        || candidate.drain.is_some()
+        || observed.drain.is_some()
+    {
         return candidate.binding == observed.binding
             && candidate.extraction == observed.extraction
             && candidate.call_uses == observed.call_uses
@@ -256,8 +262,9 @@ pub(crate) fn covers(candidate: &FunctionSummary, observed: &FunctionSummary) ->
             && candidate.normal_returns == observed.normal_returns
             && candidate.inputs == observed.inputs
             && candidate.input_resources == observed.input_resources
-            && super::extraction::profile(candidate)
-            && super::extraction::profile(observed);
+            && candidate.drain == observed.drain
+            && ((super::extraction::profile(candidate) && super::extraction::profile(observed))
+                || (super::drain::profile(candidate) && super::drain::profile(observed)));
     }
     if candidate.inductive.is_some()
         || observed.inductive.is_some()

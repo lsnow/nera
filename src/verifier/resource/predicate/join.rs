@@ -29,7 +29,10 @@ impl ResourceState {
         widen: bool,
     ) -> Result<PredicateJoin, ResourceJoinError> {
         let mismatch = || ResourceJoinError::PredicateStateMismatch;
-        if self.predicates.extraction != other.predicates.extraction {
+        if !self.predicates.compositions.is_empty()
+            || !other.predicates.compositions.is_empty()
+            || self.predicates.extraction != other.predicates.extraction
+        {
             return Err(mismatch());
         }
         self.check_inductive_join(other, widen)?;

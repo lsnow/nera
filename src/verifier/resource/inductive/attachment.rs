@@ -115,6 +115,9 @@ impl ResourceState {
         access: VirMemoryAccess,
         budget: &mut LogicBudget,
     ) -> Option<AbstractPermission> {
+        if !self.predicates.compositions.is_empty() {
+            return self.position_link_read(memory, module, parent, pointer, access, budget);
+        }
         let edge = self.transport_edge(parent, budget).ok()?;
         let head = edge.parent.construction.step()?;
         if edge.next.attached_to != Some(edge.parent.id)

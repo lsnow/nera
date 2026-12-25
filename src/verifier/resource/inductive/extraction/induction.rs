@@ -2,7 +2,6 @@
 //! equation and all branch choices. Independently, each path transports typed
 //! SSA tokens and runs ordinary memory transfers on the exposed components.
 use super::*;
-use crate::VirBasicBlock;
 use crate::verifier::summary::ExtractionSummary;
 
 pub(in crate::verifier) struct Path {
@@ -322,16 +321,6 @@ impl Path {
         self.state
             .define_value(permission.id, AbstractValue::Permission(returned))
             .ok()?;
-        Some(())
-    }
-    pub fn edge(&mut self, target: &crate::VirBlockTarget, next: &VirBasicBlock) -> Option<()> {
-        let renames = target
-            .arguments
-            .iter()
-            .zip(&next.parameters)
-            .map(|(id, p)| (*id, p.id))
-            .collect::<Vec<_>>();
-        self.state = self.state.project_cfg_case(&renames).ok()?;
         Some(())
     }
     fn linked(&self, parent: AbstractAllocationId, child: AbstractAllocationId) -> Option<bool> {

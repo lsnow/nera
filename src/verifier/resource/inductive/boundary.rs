@@ -150,11 +150,11 @@ pub fn assume_parameter(
     memory
         .validate()
         .map_err(|_| resource(PredicateError::InvalidDefinition))?;
-    let shape = definition
+    let (root, pointee) = definition
         .body
-        .validate(&crate::vir::inductive_schema::Schema(memory), budget)
+        .opaque_root(&crate::vir::inductive_schema::Schema(memory), budget)
         .map_err(InductiveCheckError::Definition)?;
-    if parameters[shape.root as usize].id != head.pointer {
+    if parameters[root as usize].id != head.pointer {
         return Err(resource(PredicateError::InvalidBinding));
     }
     if input.predicates.contains(&holder) {
@@ -163,7 +163,7 @@ pub fn assume_parameter(
     if input.predicates.len() >= MAX_PREDICATE_INSTANCES {
         return Err(resource(PredicateError::Budget));
     }
-    let allocation = check_head_owner(input, memory, shape.pointee, head).map_err(resource)?;
+    let allocation = check_head_owner(input, memory, pointee, head).map_err(resource)?;
     let arguments = snapshot(input, definition, parameters, budget)?;
     let Some(AbstractValue::Pointer(pointer)) = input.value(head.pointer).copied() else {
         unreachable!()

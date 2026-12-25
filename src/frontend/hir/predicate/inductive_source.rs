@@ -172,6 +172,115 @@ impl Elaborator {
             return Err(FrontendFailure::elaboration(span, "missing inductive root"));
         };
         let head = parameters[root as usize];
+        if body.step.children.len() > 1 {
+            // A standalone Base has a real raw result, not an invented
+            // permission. Its exact root SSA selects a separate obligation.
+            if matches!(
+                self.types[self.locals[head.index()].ty.index()].kind,
+                HirTypeKind::RawPointer { .. }
+            ) {
+                if root != 0
+                    || !explicit.is_empty()
+                    || opened.is_some()
+                    || parameters.iter().any(|p| {
+                        !matches!(
+                            self.types[self.locals[p.index()].ty.index()].kind,
+                            HirTypeKind::RawPointer { .. }
+                        )
+                    })
+                {
+                    return Err(FrontendFailure::unsupported(
+                        span,
+                        "standalone Base requires raw coordinates and default witnesses",
+                    ));
+                }
+                let kind = match operation {
+                    Op::Fold => Kind::Fold {
+                        carrier: Carrier::Base,
+                        witnesses: vec![None; body.base.witnesses.len()],
+                    },
+                    Op::Unfold => Kind::Unfold {
+                        carrier: Carrier::Base,
+                        witnesses: vec![],
+                    },
+                    Op::Finish => Kind::Finish {
+                        head: None,
+                        tail: None,
+                    },
+                };
+                let mut seen = BTreeSet::new();
+                let locals = parameters
+                    .iter()
+                    .copied()
+                    .filter(|id| seen.insert(*id))
+                    .collect();
+                let id = self.specs.predicate_actions.len() as u32;
+                self.specs.predicate_actions.push(HirPredicateAction {
+                    id,
+                    predicate,
+                    function: self.current_function.unwrap(),
+                    scope: self.scopes.last().unwrap().id,
+                    kind: HirPredicateActionKind::Inductive(Request {
+                        opened: vec![],
+                        holder: head.get(),
+                        parameters,
+                        kind,
+                    }),
+                    witnesses: Default::default(),
+                    span,
+                });
+                return Ok(HirStatementKind::Predicate { action: id, locals });
+            }
+            if !explicit.is_empty()
+                || opened.is_some()
+                || operation == Op::Finish
+                || !matches!(
+                    self.types[self.locals[head.index()].ty.index()].kind,
+                    HirTypeKind::Own { .. }
+                )
+                || !body
+                    .parameters
+                    .iter()
+                    .all(|p| matches!(p.ty, LogicType::Address(_)))
+            {
+                return Err(FrontendFailure::unsupported(
+                    span,
+                    "local composition requires a whole owner and default address witnesses",
+                ));
+            }
+            let positions = body
+                .validate_positions(
+                    &super::inductive::SourceSchema(self),
+                    &mut Default::default(),
+                    false,
+                )
+                .map_err(|_| FrontendFailure::unsupported(span, "invalid descent positions"))?
+                .into_iter()
+                .map(|s| (s.child_field, None))
+                .collect();
+            let id = self.specs.predicate_actions.len() as u32;
+            let mut seen = BTreeSet::new();
+            let locals = parameters
+                .iter()
+                .copied()
+                .filter(|id| seen.insert(*id))
+                .collect();
+            self.specs.predicate_actions.push(HirPredicateAction {
+                id,
+                predicate,
+                function: self.current_function.unwrap(),
+                scope: self.scopes.last().unwrap().id,
+                kind: HirPredicateActionKind::Compose {
+                    open: operation == Op::Unfold,
+                    head,
+                    arguments: parameters,
+                    positions,
+                },
+                witnesses: Default::default(),
+                span,
+            });
+            return Ok(HirStatementKind::Predicate { action: id, locals });
+        }
         // This chooses a representable request, not the truth of the guard.
         // A raw address supplies no head authority, so it can only request the
         // empty constructor. Resource transfer must still establish equality.

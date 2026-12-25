@@ -57,14 +57,22 @@ pub enum SealedExit {
     PackageMerged,
     PackageReleased,
     SegmentCreated,
-    /// Compare the returned address with the original root. Equality
-    /// restores the input; inequality requires unpacking that root from
-    /// the selected original member before it can be used independently.
+    /// Conditional linear result: Miss(original) or Hit(remainder, member).
+    /// Physically, equality with the input address restores the input;
+    /// otherwise the selected member carries the remainder until unpacked.
     SegmentExtracted,
     /// The second input is an independent member, not another segment.
     SegmentInserted,
     SegmentReturned,
     SegmentReleased,
+    /// One nonempty opaque root with its complete branching package.
+    TreeCreated,
+    /// Two disjoint complete roots in distinct owner fields of one result.
+    TreePairCreated,
+    /// The same two input roots, with a checked conditional transfer between them.
+    TreeTransferred,
+    TreeReturned,
+    TreeReleased,
 }
 type Effects = (BTreeMap<Key, ObservedEffects>, BTreeMap<Key, SealedExit>);
 
@@ -173,6 +181,31 @@ pub(crate) fn module_effects(
         {
             return Err(invalid("effects require a complete unspecialized summary"));
         }
+        if !summary.contracts().trees.is_empty() {
+            use crate::verifier::summary::TreeExit;
+            let (exit, members) = match body.tree_exit() {
+                Some(TreeExit::Created) => (SealedExit::TreeCreated, BTreeMap::new()),
+                Some(TreeExit::PairCreated) => (SealedExit::TreePairCreated, BTreeMap::new()),
+                Some(TreeExit::Transferred) => (
+                    SealedExit::TreeTransferred,
+                    BTreeMap::from([(ResourceName::InductiveChild { parameter: 0 }, 0)]),
+                ),
+                Some(role) => (
+                    if role == TreeExit::Returned {
+                        SealedExit::TreeReturned
+                    } else {
+                        SealedExit::TreeReleased
+                    },
+                    BTreeMap::from([(ResourceName::InductiveChild { parameter: 0 }, 0)]),
+                ),
+                None => return Err(invalid("incomplete branching exit or effects")),
+            };
+            let effects =
+                project_with_members(&body.effects, abi.parameters(), abi.results(), &members)?;
+            exits.insert(key.clone(), exit);
+            result.insert(key, effects);
+            continue;
+        }
         if !summary.contracts().segments.is_empty() {
             // Only the sealed, all-descendants disposition permits folding
             // child effects into the owner's logical footprint.
@@ -221,6 +254,8 @@ pub(crate) fn module_effects(
         // The physical ABI names only the head. Publishing that footprint
         // alone would silently omit the recursive release obligation.
         if body.extraction.is_some()
+            || body.drain.is_some()
+            || body.tree_exit().is_some()
             || body.segment_exit().is_some()
             || body.inductive.as_ref().is_some_and(|p| p.consumes_segment)
         {

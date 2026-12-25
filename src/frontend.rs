@@ -8,6 +8,7 @@
 
 #[cfg(test)]
 mod baseline;
+mod conditional;
 mod core_projection;
 pub(crate) mod cost;
 pub mod hir;
@@ -975,7 +976,21 @@ pub(crate) fn analyze_sources(
         } else {
             modules::ModuleGraph::single(asts[0])?
         };
-        let (concrete, instances) = instantiate::run(&asts, &graph)?;
+        let (mut concrete, instances) = instantiate::run(&asts, &graph)?;
+        let mut requests = conditional::Requests::default();
+        let module = graph.entry_module;
+        let located = |mut failure: FrontendFailure| {
+            failure.source = Some(crate::VirSourceId::new(module as u32));
+            failure
+        };
+        if matches!(entry, Some(ModuleRoot::Application(_)))
+            && let Some(f) = concrete[module]
+                .functions
+                .iter_mut()
+                .find(|f| f.name == graph.entry_name)
+        {
+            requests.expand(&mut f.body, &graph).map_err(located)?;
+        }
         let concrete: Vec<_> = concrete.iter().collect();
         let hir = hir::elaborate_modules(&concrete, graph)?;
         let vir = if entry.is_some() {
@@ -983,6 +998,7 @@ pub(crate) fn analyze_sources(
         } else {
             lower::lower(&hir, sources[0])?
         };
+        requests.check(&hir, vir.as_unit()).map_err(located)?;
         let bindings = instances
             .instances
             .iter()

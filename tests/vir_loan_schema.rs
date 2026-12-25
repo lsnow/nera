@@ -290,7 +290,7 @@ fn current_schema_dumps_every_closed_loan_effect_and_reaches_all_consumers() {
         validated
             .runtime()
             .stable_dump()
-            .starts_with("runtime-vir-v28\n")
+            .starts_with("runtime-vir-v29\n")
     );
     let resolved = validated
         .resolve()

@@ -54,7 +54,12 @@ fn relocate_public_insert_preserves_physical_identity_and_rechecks_each_current_
             "{private}"
         );
     }
-    for (same, app) in [(false, REHOME), (true, &rehome_same())] {
+    for (same, app) in [
+        (false, REHOME),
+        (true, &rehome_same()),
+        (false, REHOME_MATCH),
+        (true, &same_match()),
+    ] {
         let proof = application(app)
             .verify_caller("rehome", &[provider.root()])
             .unwrap();
@@ -518,52 +523,54 @@ fn relocate_a_same_layout_provider_cannot_receive_another_protocols_member() {
 #[test]
 fn relocate_hidden_length_and_duplicate_key_change_the_path_but_not_client_assumptions() {
     let orig = issue(RELOCATE).unwrap();
-    let client = application(REHOME);
-    let proof = client.verify_caller("rehome", &[orig.root()]).unwrap();
-    for (src, answer) in [
-        (singleton_destination(), 1),
-        (RELOCATE.replace("first.key=11", "first.key=42"), 2),
-        (RELOCATE.replace("second.key=42", "second.key=12"), 0),
-        (
-            RELOCATE.replace("Chain", "Private").replace(
-                "prev:ptr<List>, next:ptr<List>, key:u64",
-                "key:u64, next:ptr<List>, prev:ptr<List>",
+    for app in [REHOME, REHOME_MATCH] {
+        let client = application(app);
+        let proof = client.verify_caller("rehome", &[orig.root()]).unwrap();
+        for (src, answer) in [
+            (singleton_destination(), 1),
+            (RELOCATE.replace("first.key=11", "first.key=42"), 2),
+            (RELOCATE.replace("second.key=42", "second.key=12"), 0),
+            (
+                RELOCATE.replace("Chain", "Private").replace(
+                    "prev:ptr<List>, next:ptr<List>, key:u64",
+                    "key:u64, next:ptr<List>, prev:ptr<List>",
+                ),
+                42,
             ),
-            42,
-        ),
-    ] {
-        let fresh = issue(&src).unwrap();
-        assert_eq!(
-            proof.check_reuse(&client, &[fresh.root()]),
-            Ok(ReuseKind::Exact)
-        );
-        let full = rehome(&src, REHOME);
-        assert!(full.link_application(&proof, &[], &[&orig]).is_err());
-        let linked = full.link_application(&proof, &[], &[&fresh]).unwrap();
-        linked.replay(&full).unwrap();
-        assert_eq!(run(linked.validated_unit()), answer);
-        let report = linked.preview().verification().unwrap();
-        let entry = &report.functions()[&linked.validated_unit().as_unit().runtime.entry];
-        let calls = &entry.summary().call_uses;
-        let a = owners(&calls[0], true);
-        let b = owners(&calls[1], true);
-        if answer == 0 {
-            assert_eq!(calls.len(), 5);
-            continue;
-        }
-        let w = &calls[3].observation.worlds[0];
-        assert_eq!(w.return_evidence, usize::from(answer != 1));
-        let selected = output(&calls[2]);
-        assert_eq!(w.resources.last().unwrap().allocation, selected);
-        if answer == 2 {
-            assert_eq!(selected, a[1]);
-            assert_eq!(output(&calls[4]), a[2]);
-            assert_eq!(owners(calls.last().unwrap(), false), [b[0], a[1], b[1]]);
-        } else if answer == 1 {
-            assert_eq!(b.len(), 1);
-            // Insertion after a singleton makes the new node terminal. It
-            // remains attached and is deliberately not an interior hit.
-            assert_eq!(owners(calls.last().unwrap(), false), [b[0], a[2]]);
+        ] {
+            let fresh = issue(&src).unwrap();
+            assert_eq!(
+                proof.check_reuse(&client, &[fresh.root()]),
+                Ok(ReuseKind::Exact)
+            );
+            let full = rehome(&src, app);
+            assert!(full.link_application(&proof, &[], &[&orig]).is_err());
+            let linked = full.link_application(&proof, &[], &[&fresh]).unwrap();
+            linked.replay(&full).unwrap();
+            assert_eq!(run(linked.validated_unit()), answer);
+            let report = linked.preview().verification().unwrap();
+            let entry = &report.functions()[&linked.validated_unit().as_unit().runtime.entry];
+            let calls = &entry.summary().call_uses;
+            let a = owners(&calls[0], true);
+            let b = owners(&calls[1], true);
+            if answer == 0 {
+                assert_eq!(calls.len(), 5);
+                continue;
+            }
+            let w = &calls[3].observation.worlds[0];
+            assert_eq!(w.return_evidence, usize::from(answer != 1));
+            let selected = output(&calls[2]);
+            assert_eq!(w.resources.last().unwrap().allocation, selected);
+            if answer == 2 {
+                assert_eq!(selected, a[1]);
+                assert_eq!(output(&calls[4]), a[2]);
+                assert_eq!(owners(calls.last().unwrap(), false), [b[0], a[1], b[1]]);
+            } else if answer == 1 {
+                assert_eq!(b.len(), 1);
+                // Insertion after a singleton makes the new node terminal. It
+                // remains attached and is deliberately not an interior hit.
+                assert_eq!(owners(calls.last().unwrap(), false), [b[0], a[2]]);
+            }
         }
     }
 }

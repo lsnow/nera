@@ -157,6 +157,18 @@ impl Lowerer<'_> {
             .ok_or_else(|| invalid_hir(span))?;
         let recursive_values;
         let used = match &action.kind {
+            crate::HirPredicateActionKind::Compose {
+                arguments,
+                positions,
+                ..
+            } => {
+                recursive_values = arguments
+                    .iter()
+                    .copied()
+                    .chain(positions.iter().filter_map(|(_, child)| *child))
+                    .collect::<Vec<_>>();
+                recursive_values.as_slice()
+            }
             crate::HirPredicateActionKind::Inductive(action) => {
                 recursive_values = action
                     .values()

@@ -209,6 +209,31 @@ impl<T: Copy + Eq> InductiveDefinition<T> {
         schema: &impl InductiveSchema<T>,
         budget: &mut LogicBudget,
     ) -> Result<ConstructorShape<T>, DefinitionError> {
+        self.validate_positions(schema, budget, true)?
+            .pop()
+            .ok_or(DefinitionError::ChildCount)
+    }
+
+    /// Root-only operations on an opaque, unchanged package need no
+    /// privileged child. Validate *all* positions and expose only the head.
+    pub(crate) fn opaque_root(
+        &self,
+        schema: &impl InductiveSchema<T>,
+        budget: &mut LogicBudget,
+    ) -> Result<(u32, T), DefinitionError> {
+        let shapes = self.validate_positions(schema, budget, false)?;
+        let first = shapes.first().ok_or(DefinitionError::ChildCount)?;
+        Ok((first.root, first.pointee))
+    }
+
+    /// Preserve declaration order. A segment consumer must still call validate:
+    /// no projection of a branching definition is a single-child certificate.
+    pub(crate) fn validate_positions(
+        &self,
+        schema: &impl InductiveSchema<T>,
+        budget: &mut LogicBudget,
+        single: bool,
+    ) -> Result<Vec<ConstructorShape<T>>, DefinitionError> {
         use DefinitionError as E;
         if self.parameters.is_empty()
             || self.parameters.len() > MAX_PARAMETERS
@@ -334,71 +359,80 @@ impl<T: Copy + Eq> InductiveDefinition<T> {
                 }
             }
         }
-        let [arguments] = self.step.children.as_slice() else {
+        if self.step.children.is_empty() || (single && self.step.children.len() != 1) {
             return Err(E::ChildCount);
-        };
-        if arguments.len() != self.parameters.len() {
-            return Err(E::ChildArity);
         }
-        for (argument, parameter) in arguments.iter().zip(&self.parameters) {
-            if self.term_type(
-                argument,
-                BranchId::Step,
-                self.step.witnesses.len(),
-                Some(root),
-                schema,
-                budget,
-            )? != parameter.ty
-            {
-                return Err(E::AddressType);
-            }
-        }
-        let child = self.resolve_default(&arguments[root as usize], budget)?;
-        let InductiveTerm::Field {
-            root: child_root,
-            field,
-        } = child
-        else {
-            return Err(E::Descent);
-        };
-        if *child_root != root {
-            return Err(E::Descent);
-        }
-        if let InductiveTerm::Parameter(end) = endpoint
-            && arguments[*end as usize] != *endpoint
-        {
-            return Err(E::Endpoint);
-        }
-        // A declared back-link parameter is updated to the current root in the
-        // child. Infer it from terms, not conventional parameter/field names.
-        for relation in &self.step.relations {
-            if !relation.equal {
-                continue;
-            }
-            let pair = match (
-                self.resolve_default(&relation.left, budget)?,
-                self.resolve_default(&relation.right, budget)?,
-            ) {
-                (InductiveTerm::Field { root: r, field: f }, InductiveTerm::Parameter(p))
-                | (InductiveTerm::Parameter(p), InductiveTerm::Field { root: r, field: f })
-                    if *r == root && f != field =>
-                {
-                    Some(*p)
+        let mut fields = BTreeSet::new();
+        self.step
+            .children
+            .iter()
+            .map(|arguments| {
+                if arguments.len() != self.parameters.len() {
+                    return Err(E::ChildArity);
                 }
-                _ => None,
-            };
-            if let Some(previous) = pair
-                && arguments[previous as usize] != root_term
-            {
-                return Err(E::Predecessor);
-            }
-        }
-        Ok(ConstructorShape {
-            root,
-            pointee,
-            endpoint: endpoint.clone(),
-            child_field: *field,
-        })
+                for (argument, parameter) in arguments.iter().zip(&self.parameters) {
+                    if self.term_type(
+                        argument,
+                        BranchId::Step,
+                        self.step.witnesses.len(),
+                        Some(root),
+                        schema,
+                        budget,
+                    )? != parameter.ty
+                    {
+                        return Err(E::AddressType);
+                    }
+                }
+                let child = self.resolve_default(&arguments[root as usize], budget)?;
+                let InductiveTerm::Field {
+                    root: child_root,
+                    field,
+                } = child
+                else {
+                    return Err(E::Descent);
+                };
+                if *child_root != root || !fields.insert(*field) {
+                    return Err(E::Descent);
+                }
+                if let InductiveTerm::Parameter(end) = endpoint
+                    && arguments[*end as usize] != *endpoint
+                {
+                    return Err(E::Endpoint);
+                }
+                // A declared back-link parameter is updated to the current root in the
+                // child. Infer it from terms, not conventional parameter/field names.
+                for relation in &self.step.relations {
+                    if !relation.equal {
+                        continue;
+                    }
+                    let pair = match (
+                        self.resolve_default(&relation.left, budget)?,
+                        self.resolve_default(&relation.right, budget)?,
+                    ) {
+                        (
+                            InductiveTerm::Field { root: r, field: f },
+                            InductiveTerm::Parameter(p),
+                        )
+                        | (
+                            InductiveTerm::Parameter(p),
+                            InductiveTerm::Field { root: r, field: f },
+                        ) if *r == root && f != field => Some(*p),
+                        _ => None,
+                    };
+                    if let Some(previous) = pair
+                        && arguments[previous as usize] != root_term
+                    {
+                        return Err(E::Predecessor);
+                    }
+                }
+                Ok(ConstructorShape {
+                    root,
+                    pointee,
+                    endpoint: endpoint.clone(),
+                    child_field: *field,
+                })
+            })
+            .collect()
     }
 
     fn term_type(

@@ -242,8 +242,16 @@ impl TransferBuilder<'_> {
             ..
         } = site;
         let original = self.state.clone();
+        // An indirect result contributes two physical arguments, but no
+        // logical input. Its exact storage is checked again by substitution.
+        let output_only = target.abi.as_ref().is_some_and(|abi| {
+            abi.parameters().is_empty()
+                && arguments.len() == 2
+                && matches!(abi.results(), [out] if out.value().is_indirect_aggregate()
+                    && out.parameter_slots()==[0,1] && out.result_slots()==[0])
+        });
         let factory_frame = site.contract.is_some_and(|c| c.factory.is_some())
-            && arguments.is_empty()
+            && (arguments.is_empty() || output_only)
             && crate::verifier::inductive::boundary::caller::factory::check_frame(&original)
                 .is_ok();
         for holder in original.inductive_predicate_holders() {

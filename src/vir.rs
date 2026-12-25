@@ -244,11 +244,13 @@ pub enum VirUnitVersion {
     V71,
     /// Typed links within finite predicate groups.
     V72,
+    /// Local multi-child constructors and field-positioned permission transport.
+    V73,
 }
 
 impl VirUnitVersion {
     /// Only this unit schema is admitted, even for identical runtime semantics.
-    pub const CURRENT: Self = Self::V72;
+    pub const CURRENT: Self = Self::V73;
 
     /// Persisted tags start at 1. Keep the zero-based enum append-only.
     pub const fn schema_number(self) -> u32 {
@@ -257,7 +259,7 @@ impl VirUnitVersion {
 }
 
 /// Erased dump format, independent of the unit schema and runtime semantics.
-pub const RUNTIME_DUMP_VERSION: u32 = 28;
+pub const RUNTIME_DUMP_VERSION: u32 = 29;
 
 /// Stable identifier of a function within one VIR unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -979,6 +981,19 @@ pub enum VirInstruction {
         parent: VirValueId,
         pointer: VirValueId,
     },
+    /// Field ordinal from the validated constructor, not a pointer or a
+    /// byte offset. The ordinary single-slot protocol is disjoint.
+    PermissionAttachAt {
+        parent: VirValueId,
+        field: u32,
+        child: VirValueId,
+    },
+    PermissionDetachAt {
+        result: VirValue,
+        parent: VirValueId,
+        field: u32,
+        pointer: VirValueId,
+    },
     PermissionMove {
         result: VirValue,
         source: VirValueId,
@@ -1059,6 +1074,7 @@ impl VirInstruction {
             | Self::PointerOffset { result, .. }
             | Self::RawAddress { result, .. }
             | Self::PermissionJoin { result, .. }
+            | Self::PermissionDetachAt { result, .. }
             | Self::PermissionDetach { result, .. }
             | Self::PermissionMove { result, .. } => visit(*result),
             Self::Allocate {
@@ -1142,7 +1158,8 @@ impl VirInstruction {
                 visit(*permission_result);
             }
             Self::Call { results, .. } => results.iter().copied().for_each(visit),
-            Self::PermissionAttach { .. }
+            Self::PermissionAttachAt { .. }
+            | Self::PermissionAttach { .. }
             | Self::Initialize { .. }
             | Self::Write { .. }
             | Self::Store { .. }
@@ -1356,11 +1373,15 @@ impl VirInstruction {
                 visit(*left);
                 visit(*right);
             }
-            Self::PermissionAttach { parent, child } => {
+            Self::PermissionAttachAt { parent, child, .. }
+            | Self::PermissionAttach { parent, child } => {
                 visit(*parent);
                 visit(*child);
             }
-            Self::PermissionDetach {
+            Self::PermissionDetachAt {
+                parent, pointer, ..
+            }
+            | Self::PermissionDetach {
                 parent, pointer, ..
             } => {
                 visit(*parent);

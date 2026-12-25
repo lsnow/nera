@@ -19,6 +19,11 @@ fn one_symbolic_cut_checks_every_suffix_without_a_length_argument() {
     for (src, n) in [(SOURCE.to_owned(), 3), (renamed, 3)]
         .into_iter()
         .chain([0, 1, 2, 5, 13].map(|n| (source(n), n)))
+        .flat_map(|(src, n)| {
+            let automatic = inferred_drain(&src);
+            assert!(!automatic.contains("_owner("));
+            [(src, n), (automatic, n)]
+        })
     {
         let v = preview(&src);
         assert!(v.is_checked(), "{n}: {:?}", v.outcome());

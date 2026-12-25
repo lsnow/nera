@@ -153,6 +153,7 @@ impl CompilerSession {
             c.recursive
                 && !segment::private_component(&program, frontend.hir(), &c.members)
                 && !segment::keyed_component(&program, frontend.hir(), &c.members)
+                && !segment::branching_component(&program, frontend.hir(), &c.members)
         }) {
             return Err(E::Unsupported(
                 "provider recursion requires a private segment computation",
@@ -212,12 +213,15 @@ fn check_closure(
         let failure = || ProviderError::Unclosed(f.name.clone());
         let verified = functions.get(&f.id).ok_or_else(failure)?;
         let summary = verified.summary();
-        let induction = crate::verifier::summary::authorized_extraction(summary);
+        let extraction = crate::verifier::summary::authorized_extraction(summary);
+        let drain = summary.tree_exit() == Some(crate::verifier::summary::TreeExit::Released);
+        let induction = extraction || drain;
         if summary.state != SummaryState::Closed
             || !summary.audit_complete
             || !summary.link_requirements.is_empty()
             || summary.recursion.is_some() != induction
-            || summary.extraction.is_some() != induction
+            || summary.extraction.is_some() != extraction
+            || summary.drain.is_some() != drain
             || (crate::vir::inductive_interface::segment_computation(program.as_unit(), f)
                 && !segment::discharged(f, verified))
             || summary.validate_structure(program, f.id, config).is_err()

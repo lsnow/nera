@@ -27,6 +27,8 @@ pub struct ModuleContracts {
     /// A moved owner includes every attached descendant. Its endpoint
     /// and optional incoming predecessor are typed nulls, not permissions.
     pub segments: BTreeSet<Key>,
+    /// A nonempty branching package; no private position or height is public.
+    pub trees: BTreeSet<Key>,
     /// Public component names and nominal obligations, without private ABI layout.
     pub products: BTreeMap<Key, [(String, Key); 2]>,
     /// Resource pointees in declaration order. Includes referenced external
@@ -135,10 +137,14 @@ impl Projector<'_> {
                     self.clause(f, &specs.clauses[entry.clause.index()], &mut observations)?,
                 ));
             }
-            let segment = self.segment_contract(root, f, signature, &mut segments)?;
+            let segment = self.segment_contract(root, f, signature, &mut segments, &mut result)?;
             other += usize::from(!segment);
             let packages =
-                self.package_contract(root, f, signature, &mut private_groups, &mut result)?;
+                if segment && self.product_fields(root, f.signature.return_type).is_some() {
+                    BTreeSet::new()
+                } else {
+                    self.package_contract(root, f, signature, &mut private_groups, &mut result)?
+                };
             if segment || !packages.is_empty() {
                 if !packages.is_subset(&self.opaque)
                     || !contract.requires.is_empty()
@@ -193,7 +199,7 @@ impl Projector<'_> {
                 .functions
                 .insert(signature.identity.clone(), contract);
         }
-        result.segments = segments.finish(other)?;
+        (result.segments, result.trees) = segments.finish(other)?;
         Ok(result)
     }
 

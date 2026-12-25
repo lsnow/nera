@@ -1,0 +1,52 @@
+struct Node { parent:ptr<Node>, left:ptr<Node>, right:ptr<Node>, }
+
+predicate Tree(root:ptr<Node>,end:ptr<Node>,prior:ptr<Node>) {
+    if (root==end) { }
+    else {
+        exists l:ptr<Node>=root.left;
+        exists r:ptr<Node>=root.right;
+        owns(root); initialized(root,0usize..1usize);
+        root.parent==prior;
+        Tree(l,end,root);
+        Tree(r,end,root);
+    }
+}
+
+fn main()->u64 {
+    let nil=null<Node>();
+    let outer=alloc<Node>(1);
+    let head=alloc<Node>(1);
+    let right=alloc<Node>(1);
+    let left=alloc<Node>(1);
+    let o=&raw mut *outer;
+    let h=&raw mut *head;
+    let a=&raw mut *left;
+    let b=&raw mut *right;
+    outer.parent=nil; outer.left=nil; outer.right=h;
+    head.parent=o; head.left=a; head.right=b;
+    left.parent=h; left.left=nil; left.right=nil;
+    right.parent=h; right.left=nil; right.right=nil;
+    fold Tree(left,nil,h);
+    fold Tree(right,nil,h);
+    fold Tree(head,nil,o);
+    fold Tree(outer,nil,nil);
+    unfold Tree(outer,nil,nil);
+    unfold Tree(head,nil,o);
+    // Reuse the same two closed children under a new constructor.
+    head.left=b; head.right=a;
+    fold Tree(head,nil,o);
+    fold Tree(outer,nil,nil);
+    unfold Tree(outer,nil,nil);
+    unfold Tree(head,nil,o);
+    assert head.left==b;
+    assert head.right==a;
+    unfold Tree(left,nil,h);
+    unfold Tree(right,nil,h);
+    assert left.parent==h;
+    assert right.parent==h;
+    free(left);
+    free(right);
+    free(head);
+    free(outer);
+    return 42;
+}

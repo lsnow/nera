@@ -1,0 +1,115 @@
+struct Node { key:u64, parent:ptr<Node>, left:ptr<Node>, right:ptr<Node>, }
+
+predicate Tree(root:ptr<Node>,end:ptr<Node>,prior:ptr<Node>) {
+    if (root==end) { }
+    else {
+        exists l:ptr<Node>=root.left;
+        exists r:ptr<Node>=root.right;
+        owns(root); initialized(root,0usize..1usize);
+        root.parent==prior;
+        Tree(l,end,root);
+        Tree(r,end,root);
+    }
+}
+
+fn main()->u64 {
+    let nil=null<Node>();
+    let source=alloc<Node>(1);
+    let branch=alloc<Node>(1);
+    let inner=alloc<Node>(1);
+    let leaf=alloc<Node>(1);
+    let sibling=alloc<Node>(1);
+    let target=alloc<Node>(1);
+    let other=alloc<Node>(1);
+    let a=&raw mut *source;
+    let b=&raw mut *branch;
+    let c=&raw mut *inner;
+    let d=&raw mut *leaf;
+    let s=&raw mut *sibling;
+    let t=&raw mut *target;
+    let u=&raw mut *other;
+    source.key=1; source.parent=nil; source.left=b; source.right=s;
+    branch.key=2; branch.parent=a; branch.left=nil; branch.right=c;
+    inner.key=3; inner.parent=b; inner.left=d; inner.right=nil;
+    leaf.key=42; leaf.parent=c; leaf.left=nil; leaf.right=nil;
+    sibling.key=5; sibling.parent=a; sibling.left=nil; sibling.right=nil;
+    target.key=6; target.parent=nil; target.left=u; target.right=nil;
+    other.key=7; other.parent=t; other.left=nil; other.right=nil;
+    fold Tree(leaf,nil,c);
+    fold Tree(inner,nil,b);
+    fold Tree(branch,nil,a);
+    fold Tree(sibling,nil,a);
+    fold Tree(source,nil,nil);
+    let first=source;
+    fold Tree(other,nil,t);
+    fold Tree(target,nil,nil);
+    let second=target;
+
+    // Stop after the first two descents; no permission changes hands.
+    let p=first.left;
+    let before=&*p;
+    assert before.parent==a;
+    let q=before.right;
+    let stop=&*q;
+    assert stop.parent==p;
+    assert stop.key==3;
+
+    // Detach the whole left branch. Neither descendant needs to be opened.
+    unfold Tree(first,nil,nil);
+    unfold Tree(branch,nil,a);
+    assert first.left==b;
+    assert branch.parent==a;
+    first.left=nil;
+    branch.parent=nil;
+    fold Tree(first,nil,nil);
+    let remaining=first;
+    fold Tree(branch,nil,nil);
+    let moving=branch;
+
+    unfold Tree(second,nil,nil);
+    unfold Tree(moving,nil,nil);
+    assert second.right==nil;
+    assert moving.parent==nil;
+    second.right=b;
+    moving.parent=t;
+    fold Tree(moving,nil,t);
+    fold Tree(second,nil,nil);
+    let joined=second;
+
+    // The old edge is empty. Read through the new root, not an old address.
+    assert remaining.left==nil;
+    let x=joined.right;
+    let start=&*x;
+    assert start.parent==t;
+    let y=start.right;
+    let mid=&*y;
+    assert mid.parent==x;
+    let z=mid.left;
+    let end=&*z;
+    assert end.parent==y;
+    let value=end.key;
+    assert value==42;
+
+    unfold Tree(remaining,nil,nil);
+    assert remaining.left==nil;
+    assert remaining.right==s;
+    unfold Tree(sibling,nil,a);
+    free(sibling);
+    free(remaining);
+    unfold Tree(joined,nil,nil);
+    assert joined.left==u;
+    assert joined.right==b;
+    unfold Tree(other,nil,t);
+    unfold Tree(moving,nil,t);
+    assert moving.parent==t;
+    assert moving.right==c;
+    unfold Tree(inner,nil,b);
+    unfold Tree(leaf,nil,c);
+    assert leaf.key==value;
+    free(leaf);
+    free(inner);
+    free(moving);
+    free(other);
+    free(joined);
+    return value;
+}

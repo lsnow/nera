@@ -1,0 +1,52 @@
+struct Node { key:u64, parent:ptr<Node>, left:ptr<Node>, right:ptr<Node>, }
+
+predicate Tree(root:ptr<Node>,end:ptr<Node>,prior:ptr<Node>) {
+    if (root==end) { }
+    else {
+        exists l:ptr<Node>=root.left;
+        exists r:ptr<Node>=root.right;
+        owns(root); initialized(root,0usize..1usize);
+        root.parent==prior;
+        Tree(l,end,root);
+        Tree(r,end,root);
+    }
+}
+
+fn main()->u64 {
+    let nil=null<Node>();
+    let first=empty();
+    let tree=make();
+    let second=empty();
+    assert first==nil;
+    assert first==second;
+    unfold Tree(second,nil,nil);
+    finish Tree(second,nil,nil);
+    unfold Tree(tree,nil,nil) as (_,child);
+    let address=&raw mut *tree;
+    unfold Tree(child,nil,address);
+    let value=child.key;
+    free(child);
+    free(tree);
+    unfold Tree(first,nil,nil);
+    finish Tree(first,nil,nil);
+    return value;
+}
+
+fn empty()->ptr<Node> {
+    let root=null<Node>();
+    fold Tree(root,root,root);
+    return root;
+}
+
+fn make()->Own<Node> {
+    let nil=null<Node>();
+    let root=alloc<Node>(1);
+    let child=alloc<Node>(1);
+    let h=&raw mut *root;
+    let c=&raw mut *child;
+    root.key=0; root.parent=nil; root.left=nil; root.right=c;
+    child.key=42; child.parent=h; child.left=nil; child.right=nil;
+    fold Tree(child,nil,h);
+    fold Tree(root,nil,nil);
+    return root;
+}

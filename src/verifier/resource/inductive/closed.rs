@@ -30,10 +30,17 @@ pub(super) fn check_ledger(
             .charge(1)
             .map_err(|e| InductiveCheckError::Branch(BranchError::Logic(e)))
     };
-    let shape = root
+    // Multi-position bodies may use this ledger only as one intact
+    // opaque parameter, never as a concrete HeadTail decomposition.
+    if root.definition.body.step.children.len() > 1
+        && !matches!(root.construction, instance::Construction::Opaque(_))
+    {
+        return Err(resource(PredicateError::InvalidBinding));
+    }
+    let (_, pointee) = root
         .definition
         .body
-        .validate(&crate::vir::inductive_schema::Schema(&root.memory), budget)
+        .opaque_root(&crate::vir::inductive_schema::Schema(&root.memory), budget)
         .map_err(InductiveCheckError::Definition)?;
     let mut instances = BTreeSet::new();
     let mut allocations = BTreeSet::new();
@@ -122,7 +129,7 @@ pub(super) fn check_ledger(
             || check_node_owner(
                 state,
                 &current.memory,
-                shape.pointee,
+                pointee,
                 head.pointer,
                 consumed,
                 PermissionAvailability::Consumed,

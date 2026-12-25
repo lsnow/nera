@@ -612,7 +612,11 @@ impl Parser<'_, '_> {
                         "opened binder budget exceeded",
                     ));
                 }
-                let token = self.expect(TokenKind::Identifier, "expected opened binder name")?;
+                let token = if self.current().kind() == TokenKind::Underscore {
+                    self.bump()
+                } else {
+                    self.expect(TokenKind::Identifier, "expected opened binder name")?
+                };
                 names.push(self.identifier_text(token));
                 if !self.at_punctuation(Punctuation::Comma) {
                     break;

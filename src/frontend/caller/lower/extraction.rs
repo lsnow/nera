@@ -25,6 +25,11 @@ fn address(value: &AstExpression) -> Option<&str> {
     matches!(place.projections.as_slice(), [P::Dereference { .. }]).then_some(place.base.as_str())
 }
 
+enum Unpack<'a> {
+    Explicit(&'a str),
+    Pattern(String, ByteSpan),
+}
+
 impl Context<'_> {
     fn bind_extraction<'s>(&mut self, s: &'s AstStatement) -> Result<(&'s str, &'s AstExpression)> {
         self.d.primary = Some(s.span);
@@ -46,6 +51,59 @@ impl Context<'_> {
         let source = address(raw).ok_or(reject("expected the original segment address"))?;
         let call = pending.next().ok_or(reject("missing extraction call"))?;
         let (answer, value) = self.bind_extraction(&call)?;
+        let protocol = self.begin_extraction(Some(source), answer, value, call.span, out)?;
+        self.discriminate(old, answer, protocol, pending, out)
+    }
+
+    // No provider body, saved address or actual key participates in choosing
+    // the proof arm. The signed action determines both token products.
+    pub(super) fn conditional(
+        &mut self,
+        call: &AstExpression,
+        arms: Vec<AstMatchArm>,
+        span: ByteSpan,
+        out: &mut Vec<AstStatement>,
+    ) -> Result<()> {
+        self.d.primary = Some(call.span);
+        let conditional::Cases {
+            source: _,
+            answer,
+            mut miss,
+            mut hit,
+            rest: (rest, site),
+        } = conditional::cases(call, arms).map_err(|e| {
+            self.d.primary = Some(e.span);
+            frontend(e)
+        })?;
+        let protocol = self.begin_extraction(None, &answer, call, call.span, out)?;
+        let condition = self.witness(T::Bool, call.span)?;
+        self.pay_arms(
+            &mut miss,
+            &mut hit,
+            protocol,
+            &answer,
+            Unpack::Pattern(rest, site),
+            span,
+        )?;
+        out.push(AstStatement {
+            span,
+            kind: S::If {
+                condition,
+                then_block: miss,
+                else_block: Some(hit),
+            },
+        });
+        Ok(())
+    }
+
+    fn begin_extraction(
+        &mut self,
+        saved: Option<&str>,
+        answer: &str,
+        value: &AstExpression,
+        site: ByteSpan,
+        out: &mut Vec<AstStatement>,
+    ) -> Result<usize> {
         let X::Call { callee, arguments } = &value.kind else {
             return Err(reject("expected conditional segment operation"));
         };
@@ -56,13 +114,19 @@ impl Context<'_> {
         let [root, key] = arguments.as_slice() else {
             return Err(reject("wrong extraction arity"));
         };
-        if name(root) != Some(source)
-            || !self.owned.contains(source)
-            || self.tokens.get(source) != Some(protocol)
-        {
+        let valid = name(root).is_some_and(|source| {
+            saved.is_none_or(|original| source == original)
+                && self.owned.contains(source)
+                && self.tokens.get(source) == Some(protocol)
+        });
+        if !valid {
             self.d.target(target);
             self.d.primary = Some(root.span);
-            return Err(reject("expected the saved live segment"));
+            return Err(reject(if saved.is_some() {
+                "expected the saved live segment"
+            } else {
+                "expected a live segment of this protocol"
+            }));
         }
         self.d.primary = Some(key.span);
         self.plain(key)?;
@@ -85,9 +149,20 @@ impl Context<'_> {
             Action::PackageMove(*protocol),
             std::slice::from_ref(root),
             Some(answer.into()),
-            call.span,
+            site,
             out,
         )?;
+        Ok(*protocol)
+    }
+
+    fn discriminate(
+        &mut self,
+        old: &str,
+        answer: &str,
+        protocol: usize,
+        pending: &mut impl Iterator<Item = AstStatement>,
+        out: &mut Vec<AstStatement>,
+    ) -> Result<()> {
         let observed = pending
             .next()
             .ok_or(reject("missing extraction result address"))?;
@@ -145,22 +220,42 @@ impl Context<'_> {
                 arguments.first().and_then(name) == Some(answer)
                     && matches!(self.imports.actions.get(callee),
                         Some((_, p, Action::SegmentRelease(_) | Action::SegmentReturn))
-                            if p == protocol)
+                            if *p == protocol)
             }
             _ => name(first_use) == Some(answer),
         };
         if !moves_answer {
             return Err(reject("miss must move the original segment"));
         }
+        self.pay_arms(
+            miss,
+            hit,
+            protocol,
+            answer,
+            Unpack::Explicit(old),
+            branch.span,
+        )?;
+        out.push(branch);
+        Ok(())
+    }
+
+    fn pay_arms(
+        &mut self,
+        miss: &mut AstBlock,
+        hit: &mut AstBlock,
+        protocol: usize,
+        answer: &str,
+        unpack: Unpack<'_>,
+        span: ByteSpan,
+    ) -> Result<()> {
         let incoming = self.owned.clone();
-        self.unpack(hit, *protocol, answer, old)?;
+        self.unpack(hit, protocol, answer, unpack)?;
         let paid = std::mem::replace(&mut self.owned, incoming);
         self.block(miss)?;
         if self.owned != paid {
-            return Err(self.outstanding(branch.span, Some(&paid)));
+            return Err(self.outstanding(span, Some(&paid)));
         }
         self.d.primary = None;
-        out.push(branch);
         Ok(())
     }
 
@@ -169,17 +264,29 @@ impl Context<'_> {
         hit: &mut AstBlock,
         protocol: usize,
         answer: &str,
-        old: &str,
+        unpack: Unpack<'_>,
     ) -> Result<()> {
         let mut pending = std::mem::take(&mut hit.statements).into_iter();
         self.d.primary = Some(hit.span);
-        let detach = pending.next().ok_or(reject("missing extraction unpack"))?;
-        let (rest, v) = self.bind_extraction(&detach)?;
-        if !matches!(&v.kind,X::Call{callee,arguments} if callee=="detach_owner" && matches!(arguments.as_slice(),[parent,root] if name(parent)==Some(answer) && name(root)==Some(old)))
-            || !self.last_use(old, v.span)
-        {
-            return Err(reject("unpack the original root from the returned member"));
-        }
+        let (rest, site) = match unpack {
+            Unpack::Explicit(old) => {
+                let detach = pending.next().ok_or(reject("missing extraction unpack"))?;
+                let (rest, v) = self.bind_extraction(&detach)?;
+                if !matches!(&v.kind,X::Call{callee,arguments} if callee=="detach_owner" && matches!(arguments.as_slice(),[parent,root] if name(parent)==Some(answer) && name(root)==Some(old)))
+                    || !self.last_use(old, v.span)
+                {
+                    return Err(reject("unpack the original root from the returned member"));
+                }
+                (rest.to_owned(), detach.span)
+            }
+            Unpack::Pattern(rest, site) => {
+                self.d.primary = Some(site);
+                if !self.names.insert(rest.clone()) {
+                    return Err(reject("shadowed caller local"));
+                }
+                (rest, site)
+            }
+        };
         // As for PackageSplit, this second token models an existing resource,
         // not another runtime allocation. Neither token can pay for the other.
         let mut prefix = vec![];
@@ -187,8 +294,8 @@ impl Context<'_> {
             protocol,
             Action::PackageCreate,
             &[],
-            Some(rest.into()),
-            detach.span,
+            Some(rest),
+            site,
             &mut prefix,
         )?;
         let mut member = answer.to_owned();

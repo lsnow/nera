@@ -1,0 +1,54 @@
+struct Node { key:u64, parent:ptr<Node>, left:ptr<Node>, right:ptr<Node>, }
+
+predicate Tree(root:ptr<Node>,end:ptr<Node>,prior:ptr<Node>) {
+    if (root==end) { }
+    else {
+        exists l:ptr<Node>=root.left;
+        exists r:ptr<Node>=root.right;
+        owns(root); initialized(root,0usize..1usize);
+        root.parent==prior;
+        Tree(l,end,root);
+        Tree(r,end,root);
+    }
+}
+
+fn main()->u64 {
+    let first=make();
+    let value=destroy(first);
+    return value;
+}
+
+fn make()->Own<Node> {
+    let nil=null<Node>();
+    let root=alloc<Node>(1);
+    let a=alloc<Node>(1);
+    let b=alloc<Node>(1);
+    let c=alloc<Node>(1);
+    let d=alloc<Node>(1);
+    let h=&raw mut *root;
+    let l=&raw mut *a;
+    let r=&raw mut *b;
+    let m=&raw mut *c;
+    let t=&raw mut *d;
+    root.key=60; root.parent=nil; root.left=l; root.right=r;
+    a.key=10; a.parent=h; a.left=nil; a.right=m;
+    b.key=70; b.parent=h; b.left=nil; b.right=nil;
+    c.key=42; c.parent=l; c.left=t; c.right=nil;
+    d.key=30; d.parent=m; d.left=nil; d.right=nil;
+    fold Tree(d,nil,m);
+    fold Tree(c,nil,l);
+    fold Tree(a,nil,h);
+    fold Tree(b,nil,h);
+    fold Tree(root,nil,nil);
+    return root;
+}
+
+fn destroy(root:Own<Node>)->u64 {
+    let nil=null<Node>();
+    let low=root.left;
+    if low!=nil { let left_done=destroy(low); }
+    let high=root.right;
+    if high!=nil { let right_done=destroy(high); }
+    free(root);
+    return 42;
+}

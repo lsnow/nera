@@ -18,6 +18,12 @@ impl ResourceState {
                     .is_some_and(|h| h.storage == Some((allocation, key)))
             })
             .count()
+            + self
+                .predicates
+                .compositions
+                .values()
+                .filter(|n| n.storage == Some((allocation, key)))
+                .count()
     }
 
     pub(in crate::verifier::resource) fn inductive_carrier_to_store(
@@ -105,6 +111,14 @@ impl ResourceState {
             || self.finite_storage_claims(allocation, key) != 0
         {
             return Err(PredicateError::AliasedAuthority);
+        }
+        if self
+            .predicates
+            .compositions
+            .values()
+            .any(|n| n.storage == Some((allocation, key)))
+        {
+            return self.take_composition(allocation, key, payload, destination);
         }
         let Some((&holder, parent)) = self.predicates.inductive.iter().find(|(_, p)| {
             p.construction
@@ -195,6 +209,14 @@ impl ResourceState {
         key: ResourcePayloadKey,
         budget: &mut LogicBudget,
     ) -> Result<(), PredicateError> {
+        if self
+            .predicates
+            .compositions
+            .values()
+            .any(|n| n.storage == Some((allocation, key)))
+        {
+            return super::composition::audit(self, budget);
+        }
         let mut owners = self
             .predicates
             .inductive
@@ -224,6 +246,11 @@ impl ResourceState {
         destination: AbstractAllocationId,
         destination_key: ResourcePayloadKey,
     ) {
+        for n in self.predicates.compositions.values_mut() {
+            if n.storage == Some((source, source_key)) {
+                n.storage = Some((destination, destination_key));
+            }
+        }
         // The ordinary whole-object move has already checked its payloads and
         // destination. Preserve hidden child locations too, without exposing them.
         for parent in self

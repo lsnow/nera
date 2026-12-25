@@ -52,7 +52,9 @@ pub(super) fn validate(
         return Err(E::Binding);
     }
     super::inductive::validate(summary, program, function)?;
-    if summary.insertion.is_some() != summary.insertion_shape.is_some()
+    if summary.drain.is_some() != summary.drain_shape.is_some()
+        || (summary.drain.is_some() && !super::drain::profile(summary))
+        || summary.insertion.is_some() != summary.insertion_shape.is_some()
         || summary.extraction.is_some() != summary.extraction_shape.is_some()
         || (summary.extraction.is_some() && !super::extraction::profile(summary))
     {
@@ -68,6 +70,21 @@ pub(super) fn validate(
         && (summary.insertion.as_ref().map(|p| p.predicate)
             != crate::vir::inductive_interface::insertion_predicate(program.as_unit(), function)
             || (summary.insertion.is_some() && !summary.insertion_worlds()))
+    {
+        return Err(E::Evidence);
+    }
+    if summary.state == SummaryState::Closed
+        && (crate::vir::inductive_interface::position_drain(program.as_unit(), function)
+            != summary.drain.as_ref().map(|p| p.predicate)
+            || (summary.drain.is_some() && !super::drain::authorized(summary)))
+    {
+        return Err(E::Evidence);
+    }
+    if summary.graft.is_some() != summary.graft_shape.is_some()
+        || (summary.graft.is_some() && !summary.graft_worlds())
+        || (summary.state == SummaryState::Closed
+            && summary.graft.as_ref().map(|p| p.predicate)
+                != crate::vir::inductive_interface::position_transfer(program.as_unit(), function))
     {
         return Err(E::Evidence);
     }
@@ -919,6 +936,12 @@ impl Validator<'_> {
                     }
                 }
                 (SummaryValue::Bool(_), VirType::Bool) => {}
+                (SummaryValue::Null, VirType::Pointer { .. })
+                    if !input
+                        && index == 0
+                        && types.len() == 1
+                        && matches!(&self.summary.factory,Some(crate::verifier::inductive::boundary::caller::factory::Factory::Empty(b)) if b.result_type()==Some(*ty)) =>
+                    {}
                 (SummaryValue::Pointer(pointer), VirType::Pointer { access }) => {
                     if pointer.access.is_some_and(|a| a != *access) {
                         return Err(E::Value);

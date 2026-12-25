@@ -5,6 +5,7 @@ use super::*;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::verifier::resource) struct PredicateLedger {
+    pub compositions: BTreeMap<PredicateHolder, super::super::inductive::composition::Node>,
     pub extraction: Option<super::super::inductive::extraction::Obligation>,
     pub finite: BTreeMap<PredicateHolder, PredicateInstance>,
     pub inductive: BTreeMap<PredicateHolder, super::super::inductive::InductiveInstance>,
@@ -20,6 +21,7 @@ pub(in crate::verifier::resource) struct PredicateLedger {
 impl PredicateLedger {
     pub const fn new() -> Self {
         Self {
+            compositions: BTreeMap::new(),
             extraction: None,
             finite: BTreeMap::new(),
             inductive: BTreeMap::new(),
@@ -28,17 +30,19 @@ impl PredicateLedger {
     }
     /// Explicit holders, including opened parents and their exposed children.
     pub fn len(&self) -> usize {
-        self.finite.len() + self.inductive.len()
+        self.finite.len() + self.inductive.len() + self.compositions.len()
     }
     pub fn contains(&self, holder: &PredicateHolder) -> bool {
-        self.finite.contains_key(holder) || self.inductive.contains_key(holder)
+        self.finite.contains_key(holder)
+            || self.inductive.contains_key(holder)
+            || self.compositions.contains_key(holder)
     }
     pub fn insert_finite(
         &mut self,
         holder: PredicateHolder,
         instance: PredicateInstance,
     ) -> Result<(), PredicateError> {
-        if self.inductive.contains_key(&holder) {
+        if self.inductive.contains_key(&holder) || self.compositions.contains_key(&holder) {
             return Err(PredicateError::HolderOccupied);
         }
         if !self.finite.contains_key(&holder) && self.len() >= MAX_PREDICATE_INSTANCES {

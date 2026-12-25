@@ -291,7 +291,9 @@ The example removes the node with key `42` from the left list and inserts it
 immediately after the right root. Searching the left list now misses; searching
 the right list finds the original node. The program releases all six nodes and
 returns `42`. If two nodes have that key, the left list can still contain a
-match. The client handles that case separately.
+match. The client handles that case separately. It matches `take::Miss(intact)`
+or `take::Hit(rest,item)` directly, without saving a root address or writing
+an explicit permission transfer.
 
 Other provider/client pairs in the same directory illustrate the protocol:
 
@@ -300,11 +302,53 @@ Other provider/client pairs in the same directory illustrate the protocol:
 - `enclosed` / `probe`: keep recursive edits behind a scalar interface.
 - `stream` / `keep`: retain two segments and destroy each from one root.
 - `double` / `held`: check backward links during a bounded forward walk.
+  Construction and destruction use inferred owner transfers.
 - `search` / `found`: distinguish a miss from a hit and recover the remaining list.
 
 The CLI commands above use both sources. The [session tests](../tests/intrusive/relocate.rs)
 verify the client without the provider's source, then link and replay the
 application against the verified implementation.
+
+## Parent-linked trees
+
+The [garden client](../spec/cases/modules/intrusive/garden.nera) passes two
+existing trees to [nursery](../spec/cases/modules/intrusive/nursery.nera):
+
+```nera
+let a=create();
+let b=create();
+let pair=graft(a,b);
+let joined=pair.joined;
+let remaining=pair.remaining;
+```
+
+`graft` moves the first root's left subtree to the second root's right position
+only if the branch exists and the position is empty. The client gets both
+original roots back either way. It walks and destroys each tree, releasing all
+six nodes exactly once and returning `42` in this example.
+
+```sh
+d=spec/cases/modules/intrusive
+cargo run --bin nera -- verify --module nursery=$d/nursery.nera --module garden=$d/garden.nera --entry garden::main
+cargo run --bin nera -- run --module nursery=$d/nursery.nera --module garden=$d/garden.nera --entry garden::main
+```
+
+Two other pairs in that directory show different interfaces:
+
+- `forest` / `grove`: create two trees, stop walks early and destroy both roots.
+- `orchard` / `harvest`: build and rearrange two trees inside a factory,
+  then move the returned roots out of the product in reverse field order.
+
+The [independent caller tests](../tests/intrusive/tree_graft.rs) cover all four
+source and destination occupancy combinations. The following closed programs
+show the underlying ownership operations, including a separate empty-tree
+obligation that requires no allocation:
+
+```sh
+for case in compose tree tree-factory tree-empty tree-walk tree-destroy; do
+  cargo run --bin nera -- verify "spec/cases/verify/intrusive-$case.nera"
+done
+```
 
 ## Dynamic regions
 

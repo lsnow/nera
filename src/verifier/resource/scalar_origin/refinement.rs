@@ -20,6 +20,12 @@ impl ResourceState {
             }
         }
         for allocation in self.allocations.values_mut() {
+            // A cut view is a synthetic immutable snapshot, not a concrete
+            // cell to refine. Keep the branch bound on SSA observations;
+            // leave the full snapshot identical for the loan-end audit.
+            if allocation.cursor.is_some() {
+                continue;
+            }
             allocation.narrow_stored_word_origin(origin, interval);
         }
     }

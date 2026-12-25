@@ -280,6 +280,19 @@ impl Validator<'_> {
                     .get(*action as usize)
                     .map(|a| {
                         let mut used = match &a.kind {
+                            super::HirPredicateActionKind::Compose {
+                                arguments,
+                                positions,
+                                ..
+                            } => {
+                                let mut seen = BTreeSet::new();
+                                arguments
+                                    .iter()
+                                    .copied()
+                                    .chain(positions.iter().filter_map(|(_, child)| *child))
+                                    .filter(|id| seen.insert(*id))
+                                    .collect()
+                            }
                             super::HirPredicateActionKind::Inductive(action) => {
                                 let mut ids = action.values();
                                 ids.extend(action.head());
@@ -525,6 +538,7 @@ impl Validator<'_> {
                 parent,
                 pointer,
                 local,
+                ..
             } => {
                 let owner = self.body.locals.get(parent.index());
                 let address = self.body.locals.get(pointer.index());

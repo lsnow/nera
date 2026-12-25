@@ -15,6 +15,7 @@ mod carrier;
 mod checked_borrow;
 mod cleanup;
 mod closed;
+pub(in crate::verifier) mod composition;
 mod contents;
 mod cursor;
 pub(super) use cursor::CursorReservation;
@@ -276,7 +277,32 @@ fn check_head_owner(
         permission,
         PermissionAvailability::Available,
     )?;
-    if state.predicate_references_allocation(id) || state.values.iter().any(|(v, value)| *v != binding.permission && matches!(value,
+    if state.predicate_references_allocation(id) {
+        return Err(PredicateError::AliasedAuthority);
+    }
+    check_exclusive(state, id, Some(binding), pointer)?;
+    Ok(id)
+}
+
+fn check_exclusive(
+    state: &ResourceState,
+    id: AbstractAllocationId,
+    binding: Option<PredicateBinding>,
+    pointer: AbstractPointer,
+) -> Result<(), PredicateError> {
+    check_exclusive_except_storage(state, id, binding, pointer, None)
+}
+
+// A stored carrier must independently prove the exact sealed payload at
+// this one key. No other alias, including a sibling slot, is exempt.
+fn check_exclusive_except_storage(
+    state: &ResourceState,
+    id: AbstractAllocationId,
+    binding: Option<PredicateBinding>,
+    pointer: AbstractPointer,
+    slot: Option<(AbstractAllocationId, ResourcePayloadKey)>,
+) -> Result<(), PredicateError> {
+    if state.values.iter().any(|(v, value)| Some(*v) != binding.map(|b| b.permission) && matches!(value,
         AbstractValue::Permission(p) if p.availability() != PermissionAvailability::Consumed
             && (p.provenance() == pointer.provenance() || p.provenance() == AbstractProvenance::Unknown)))
     { return Err(PredicateError::AliasedAuthority); }
@@ -292,10 +318,13 @@ fn check_head_owner(
     if state.allocations.iter().any(|(storage, a)| {
         a.object_state()
             .resource_payloads()
-            .values()
-            .any(|p| match p {
+            .iter()
+            .any(|(key, p)| match p {
                 MovePathState::Moved => false,
                 MovePathState::Unknown => true,
+                MovePathState::Available(_) if slot == Some((*storage, *key)) && *storage != id => {
+                    false
+                }
                 MovePathState::Available(p) => {
                     *storage == id
                         || p.pointer().provenance() == pointer.provenance()
@@ -305,7 +334,7 @@ fn check_head_owner(
     }) {
         return Err(PredicateError::UnsupportedStorage);
     }
-    Ok(id)
+    Ok(())
 }
 
 /// Authority facts shared by available heads and sealed package carriers.

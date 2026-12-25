@@ -268,7 +268,8 @@ impl<'environment> TransferBuilder<'environment> {
         let destination = pointer_fact(&self.state, destination_id)?;
         let value = pointer_fact(&self.state, value_id)?;
         let value_permission = permission_fact(&self.state, value_permission_id)?;
-        let inductive = self.state.inductive_carrier_claims(value_permission_id) != 0;
+        let inductive = self.state.inductive_carrier_claims(value_permission_id) != 0
+            || self.state.composition_claims(value_permission_id);
         let sealed = if matches!(
             resource,
             StorableResource::Own { .. }

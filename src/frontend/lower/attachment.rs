@@ -1,5 +1,5 @@
 //! Whole-owner transport. A concrete local detach binds the original slot
-//! token to a fresh local. Opaque inputs still require a consuming tail jump.
+//! token to a fresh local. Recursive consumers demand a checked child edge.
 use super::*;
 
 pub(super) fn private_transport(hir: &HirProgram) -> bool {
@@ -12,6 +12,41 @@ pub(super) fn private_transport(hir: &HirProgram) -> bool {
 }
 
 impl Lowerer<'_> {
+    // A direct store can propose a destination position for an explicit
+    // handoff. The proof must still check the guard, child SSA and backlink.
+    pub(super) fn stored_position(
+        &self,
+        parent: HirLocalId,
+        previous: &HirStatement,
+    ) -> Option<u32> {
+        let [decl] = self.hir.predicates() else {
+            return None;
+        };
+        let crate::PredicateBody::Inductive(body) = decl.representation.as_ref()? else {
+            return None;
+        };
+        if body.step.children.len() < 2 || self.function.body()?.parameters.len() != 2 {
+            return None;
+        }
+        let HirStatementKind::Assign { destination, .. } = &previous.kind else {
+            return None;
+        };
+        let [_, member] = destination.projections.as_slice() else {
+            return None;
+        };
+        let HirProjectionKind::Field { field } = member.kind else {
+            return None;
+        };
+        if destination.base != HirPlaceBase::Local(parent) {
+            return None;
+        }
+        let HirTypeKind::Struct { fields } = self.hir.type_kind(self.hir.field(field)?.owner)?
+        else {
+            return None;
+        };
+        fields.iter().position(|id| *id == field).map(|i| i as u32)
+    }
+
     pub(super) fn lower_local_detach(
         &mut self,
         parent: HirLocalId,
@@ -33,11 +68,76 @@ impl Lowerer<'_> {
             ));
         }
         let result = self.fresh_value(VirType::Permission, span)?;
+        // The first opening that introduces this fresh local determines
+        // its position. Later reassembly can put the same child elsewhere.
+        // Source offsets are for diagnostics only, not operation identity.
+        let position = self.hir.specs().predicate_actions.iter().find_map(|a| {
+            let crate::HirPredicateActionKind::Compose {
+                open: true,
+                head,
+                positions,
+                ..
+            } = &a.kind
+            else {
+                return None;
+            };
+            if a.function != self.function.id || *head != parent {
+                return None;
+            }
+            positions
+                .iter()
+                .find_map(|&(field, child)| (child == Some(local)).then_some(field))
+        });
+        // In a recursive consumer the source is a direct load in the
+        // outer block, not an opening with named child bindings.
+        let position = position.or_else(|| {
+            let [decl] = self.hir.predicates() else {
+                return None;
+            };
+            let crate::PredicateBody::Inductive(predicate) = decl.representation.as_ref()? else {
+                return None;
+            };
+            let body = self.function.body()?;
+            if !body.parameters.contains(&parent) || predicate.step.children.len() < 2 {
+                return None;
+            }
+            body.root.statements.iter().find_map(|s| {
+                let HirStatementKind::Let { local, value } = &s.kind else {
+                    return None;
+                };
+                let HirExpressionKind::Read { place, .. } = &value.kind else {
+                    return None;
+                };
+                let [_, p] = place.projections.as_slice() else {
+                    return None;
+                };
+                let HirProjectionKind::Field { field } = p.kind else {
+                    return None;
+                };
+                if *local != pointer || place.base != HirPlaceBase::Local(parent) {
+                    return None;
+                }
+                let owner = self.hir.field(field)?.owner;
+                let HirTypeKind::Struct { fields } = self.hir.type_kind(owner)? else {
+                    return None;
+                };
+                fields.iter().position(|v| *v == field).map(|i| i as u32)
+            })
+        });
+        let parent = head.permission.ok_or_else(|| invalid_hir(span))?;
         self.emit(
-            VirInstruction::PermissionDetach {
-                parent: head.permission.ok_or_else(|| invalid_hir(span))?,
-                pointer: raw.value,
-                result,
+            match position {
+                Some(field) => VirInstruction::PermissionDetachAt {
+                    parent,
+                    field,
+                    pointer: raw.value,
+                    result,
+                },
+                None => VirInstruction::PermissionDetach {
+                    parent,
+                    pointer: raw.value,
+                    result,
+                },
             },
             span,
         )?;
@@ -71,6 +171,7 @@ impl Lowerer<'_> {
             parent,
             pointer,
             local,
+            ..
         } = take.kind
         else {
             return Err(unsupported());

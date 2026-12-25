@@ -15,6 +15,59 @@ pub(super) struct ModuleGraph {
     pub entry_name: String,
 }
 
+impl AstFile {
+    pub(super) fn owner_pair(&self, ty: &AstType) -> bool {
+        let AstType::Named(name) = ty else {
+            return false;
+        };
+        self.structs.iter().any(|s| {
+            let [a, b] = s.fields.as_slice() else {
+                return false;
+            };
+            (&s.name == name
+                || self
+                    .module_name()
+                    .is_some_and(|module| name == &format!("@{module}::{}", s.name)))
+                && !s.opaque
+                && self.is_public(&s.name)
+                && a.ty == b.ty
+                && matches!(a.ty, AstType::OwnPointer { .. })
+        })
+    }
+
+    // Pick a real factory coordinate for a branching provider even when its
+    // consumer sorts first. This is syntax admission, not a package proof.
+    pub(super) fn branching_exports(&self) -> bool {
+        use super::{AstExpressionKind as E, AstLogicalExpressionKind as L, AstPredicateBody};
+        let [predicate] = self.predicates.as_slice() else {
+            return false;
+        };
+        let AstPredicateBody::Inductive(body) = &predicate.body else {
+            return false;
+        };
+        self.structs
+            .iter()
+            .any(|s| s.opaque && self.is_public(&s.name))
+            && self.functions.iter().all(|f| self.is_public(&f.name))
+            && self.functions.iter().any(|f| {
+                f.parameters.is_empty()
+                    && (matches!(f.return_type, AstType::OwnPointer { .. })
+                        || self.owner_pair(&f.return_type))
+            })
+            && body
+                .step
+                .clauses
+                .iter()
+                .filter(|clause| match &clause.kind {
+                    L::Call { callee, .. } => callee == &predicate.name,
+                    L::Value(v) => matches!(&v.kind,E::Call{callee,..} if callee==&predicate.name),
+                    _ => false,
+                })
+                .count()
+                > 1
+    }
+}
+
 impl ModuleGraph {
     pub fn single(ast: &AstFile) -> Result<Self, FrontendFailure> {
         let path = ast.module.clone().unwrap_or_else(|| "crate".into());
@@ -207,12 +260,21 @@ impl ModuleGraph {
                 // HIR and VIR require a real function coordinate. It is not an
                 // application entry: all bodies are verified as callees.
                 let ast = files[*index].1;
+                let branching = ast.branching_exports();
                 let anchor = ast
                     .functions
                     .iter()
                     .filter(|f| ast.is_public(&f.name))
+                    .min_by_key(|f| {
+                        (
+                            branching
+                                && !(f.parameters.is_empty()
+                                    && (matches!(f.return_type, AstType::OwnPointer { .. })
+                                        || ast.owner_pair(&f.return_type))),
+                            &f.name,
+                        )
+                    })
                     .map(|f| &f.name)
-                    .min()
                     .ok_or_else(|| {
                         at(
                             *index,

@@ -896,9 +896,10 @@ predicate Chain(root:ptr<Node>,end:ptr<Node>,limit:u64) {
 This describes finite resources under a least-fixed-point interpretation. Raw
 back-links are value relationships, not extra ownership. An empty segment grants
 no access to its endpoint. Self recursion must be positive and structurally
-decreasing; mutual recursion, multiple recursive children, shared recursive
-ownership, nested specification branches, and mixed flat/branch bodies are
-rejected. The two branches share limits of 32 existential binders and 96 clauses.
+decreasing. Segments have one recursive child. The separate branching profile
+below permits several disjoint recursive children. Mutual recursion, shared
+recursive ownership, nested specification branches and mixed flat/branch bodies
+are rejected. The two branches share limits of 32 existential binders and 96 clauses.
 Supported terms include typed raw addresses, null, direct head fields, and bounded
 `u64`, `usize`, and Boolean expressions. Defaults do not establish initialization
 or access permissions.
@@ -969,8 +970,8 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v201 and the relation
-kernel is v173. HIR is V66, VIR is V72, and the runtime dump is `runtime-vir-v28`.
+execution alone is not a resource proof. Summary schema/profile is v210 and the relation
+kernel is v174. HIR is V67, VIR is V73, and the runtime dump is `runtime-vir-v29`.
 
 A resource transition publishes its new state only after all required checks
 succeed. A failed transition does not undo earlier program writes, refund proof
@@ -1021,8 +1022,8 @@ is only the address loaded before release; it conveys no permission.
 [Whole-segment consumption](../spec/cases/verify/intrusive-destroy.nera)
 requires each nonempty child to have its own complete permission attached to
 its exact parent. `attach_owner(parent,child);` moves that token into the
-parent's single slot. It does not update the raw link. In the consuming loop,
-the block that recovers the token must end like this:
+parent's single segment slot. It does not update the raw link. In the explicit
+consuming loop, the block that recovers the token must end like this:
 
 ```nera
 let rest=detach_owner(root,saved);
@@ -1039,11 +1040,13 @@ moved endpoint owner; reaching an empty suffix does not free a raw endpoint.
 The caller checks each attached permission and retires the corresponding
 allocations. This protocol is not available for independent summary imports.
 
-The [two-child tree](../tests/support/parent-tree.nera) is an expected
-rejection. Its predicate declares two recursive children, but a step admits
-only one. A node can store both raw links while the caller retains one child
-as a separate owner. Attaching both children to the same parent is not
-supported. Neither child's back pointer grants ownership of the parent.
+The [double list](../spec/cases/modules/intrusive/double.nera) omits the explicit
+transfers. Consecutive folds can establish which child to attach when delivering
+a complete segment. A guarded recursive call on a directly loaded successor can
+recover its permission before the explicit head release. The verifier still
+checks the actual owner, field, permission and recursive arguments. A fold by
+itself does not move a permission. A call that consumes only the head does not
+receive the whole suffix. The compiler never infers `free` from these rules.
 
 A [local recovery](../spec/cases/verify/intrusive-recover.nera) can instead
 retain the parent. Reading its recursive link and recovering the direct child's
@@ -1083,13 +1086,18 @@ returns the original segment on both early exit and completion. The two typed
 null arguments denote the end and the predecessor of the root, not the tail.
 
 [Removal by key](../spec/cases/modules/intrusive/search.nera) compares a `u64`
-field of interior nodes only. The caller compares the result address with the
-saved root address and must handle both outcomes. On a miss, the first use must
-move the intact result to a local or pass it as the first argument to a matching
-walk or destroy operation. On a hit, the caller must first recover the shortened
-list with `detach_owner`. The detached member may be moved and then freed or
-passed to a matching insertion operation before any unrelated call. A key is
-neither a membership token nor a guarantee of uniqueness.
+field of interior nodes only. An application entry can directly match an
+imported conditional operation, as in the [found client](../spec/cases/modules/intrusive/found.nera).
+Both unguarded arms are required: `take::Miss(intact)` binds the original list;
+`take::Hit(rest,item)` binds the shortened list and the detached member. Bindings
+must be fresh and distinct. This is not a general enum or a way to create owners.
+
+Lowering evaluates the call once, compares its result with the saved root and
+recovers the remaining list on a hit. The explicit form uses `detach_owner`
+for that recovery. Independent verification checks both arms without consulting
+private keys. A miss can go directly to a matching walk or destroy operation.
+The detached member must be freed or passed to matching insertion before an
+unrelated call. A key is neither a membership token nor a guarantee of uniqueness.
 
 [Insertion](../spec/cases/modules/intrusive/relocate.nera) accepts two `Own<T>`
 arguments with different roles: a complete nonempty destination and the current
@@ -1098,6 +1106,50 @@ after it, preserving the original suffix. If the destination had only one node,
 the inserted node becomes the tail. No node is allocated or freed. Linking
 checks the actual permissions and the new membership, not just the node address
 or the public type. The provider's private predicate and layout stay hidden.
+
+A [branching predicate](../spec/cases/verify/intrusive-compose.nera) assigns
+one position to each positive recursive child in declaration order. Each
+position must correspond to a distinct descent field. An occupied position
+requires a complete, exclusive child package with the correct parent and
+current instance. An empty position requires a proof of the base case.
+A raw parent link is a checked address, not an owning edge. The old
+[single-slot tree program](../tests/support/parent-tree.nera) remains invalid.
+
+For an [imported construction](../spec/cases/verify/intrusive-tree-factory.nera),
+`unfold Tree(first,nil,nil) as (branch,sibling);` binds the direct children.
+A `_` in place of a binding requires that position to be empty. The verifier
+checks the current load and the permission attached at that position. Moving
+a root does not move its allocation. Rebuilding a subtree retires its old
+membership. An [independent empty tree](../spec/cases/verify/intrusive-tree-empty.nera)
+is a separate base obligation on an exact null result in a closed program,
+not a nullable `Own<T>` or a node to free.
+
+The [public tree protocol](../spec/cases/modules/intrusive/forest.nera) hides
+the predicate and layout. `TreeCreated` delivers a complete nonempty tree.
+`TreeReturned` preserves it without writes or releases. Every traversal back
+edge must follow a direct child read through the current view. Early exits
+return the same tree. `TreeReleased` requires each occupied child to be
+consumed recursively before freeing its parent. The proof covers every direct
+occupancy combination rather than unrolling to a particular height.
+
+Two operations can return a public product with two `Own<T>` fields. Each
+field can be moved out once; an unprojected field still needs cleanup. The
+indirect result buffer supplies storage, not a third tree.
+
+- [TreePairCreated](../spec/cases/modules/intrusive/orchard.nera) takes no
+  logical inputs and delivers two disjoint roots covering all new nodes.
+- [TreeTransferred](../spec/cases/modules/intrusive/nursery.nera) moves in two
+  disjoint nonempty trees and returns their original roots in parameter order.
+  A branch moves only if the selected source child exists and the destination
+  position is empty. The implementation detaches the original child, clears
+  the old edge and parent link, installs the new parent and edge, then attaches
+  the same subtree. The other three cases preserve both trees. No node is
+  allocated or freed. The result fields do not indicate which case occurred.
+
+The transfer rule covers direct positions on two roots, not arbitrary path
+edits. Neither the traversal nor transfer protocol guarantees key ordering
+or a successful search. Linking still checks the concrete forest and may
+exhaust the resource budget even when both modules verify independently.
 
 The [three-module example](../spec/cases/modules/relink/app.nera) passes typed
 raw-address equalities through owner and aggregate calls. In each return world,

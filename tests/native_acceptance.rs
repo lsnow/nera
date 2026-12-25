@@ -362,8 +362,173 @@ fn runtime_permission_chain_destroys_nodes_in_forward_order() {
     }
 }
 
+#[path = "support/composition.rs"]
+mod composition;
+
+#[test]
+fn inferred_owner_transport_keeps_the_real_releases_through_reassembly() {
+    assert_resource_ledger(
+        &intrusive::inferred_drain(segment_drain::SOURCE),
+        3,
+        Some(123),
+    );
+    assert_resource_ledger(
+        include_str!("../spec/cases/verify/intrusive-compose.nera"),
+        4,
+        Some(4321),
+    );
+    for (len, order) in [(0, 1), (1, 1), (2, 12), (5, 12345), (8, 12345678)] {
+        assert_resource_ledger(
+            &intrusive::inferred_drain(&segment_drain::source(len)),
+            len.max(1),
+            Some(order),
+        );
+    }
+}
+
+#[test]
+fn composed_permissions_erase_but_all_children_and_grandchildren_are_released() {
+    for (width, parents, order) in [
+        (2, &[(0, 1), (0, 2), (2, 1)][..], 4321),
+        (3, &[(0, 2), (0, 3), (0, 1), (1, 3)], 54321),
+    ] {
+        let program = composition::program(width, parents)
+            .into_validated()
+            .unwrap();
+        assert_program_resource_ledger(&program, parents.len() + 1, Some(order));
+        let resolved = program.resolve().unwrap();
+        let plan = X86_64_UNKNOWN_LINUX_GNU
+            .plan_program(resolved.runtime())
+            .unwrap();
+        let entry = &resolved.runtime().functions[0];
+        let f = plan.function(entry.id).unwrap();
+        let block = &entry.blocks[0];
+        let steps = f.block(block.id).unwrap().instructions();
+        let mut erased = 0;
+        for (index, op) in block.instructions.iter().enumerate() {
+            let (parent, token) = match op.instruction {
+                VirInstruction::PermissionAttachAt { parent, child, .. } => (parent, child),
+                VirInstruction::PermissionDetachAt { parent, result, .. } => (parent, result.id),
+                _ => continue,
+            };
+            assert_eq!(
+                steps[index],
+                nera::backend::X86_64InstructionPlan::ErasedPermission
+            );
+            assert_eq!(f.frame().value_slot(parent), None);
+            assert_eq!(f.frame().value_slot(token), None);
+            erased += 1;
+        }
+        assert!(erased >= parents.len() * 2);
+    }
+}
+
 #[path = "support/parent_tree.rs"]
 mod parent_tree;
+
+#[test]
+fn intrusive_tree_moves_the_original_branch_with_both_descendants() {
+    use parent_tree::{TRANSPLANT, path};
+    assert_resource_ledger(TRANSPLANT, 7, Some(5143276));
+    assert_resource_ledger(&path(&[], 0), 1, Some(1));
+    assert_resource_ledger(&path(&["right"], 1), 2, Some(21));
+    for stop in [1, 4] {
+        assert_resource_ledger(
+            &path(&["left", "right", "right", "left"], stop),
+            5,
+            Some(54321),
+        );
+    }
+}
+
+#[test]
+fn intrusive_tree_graft_moves_only_the_original_guarded_branch_between_live_inputs() {
+    use parent_tree::{GARDEN, NURSERY, second_graft};
+    for (src, count, order) in [
+        (GARDEN.to_string(), 6, 165324),
+        (second_graft(0), 9, 653241987),
+        (second_graft(1), 9, 987324651),
+        (second_graft(2), 9, 987165324),
+        (second_graft(3), 9, 198765324),
+    ] {
+        let analysis = intrusive::garden(NURSERY, &src).analyze("garden").unwrap();
+        assert_program_resource_ledger(analysis.frontend().vir().unwrap(), count, Some(order));
+    }
+}
+
+#[test]
+fn intrusive_tree_product_moves_both_original_roots_through_the_indirect_result() {
+    use parent_tree::{HARVEST, ORCHARD};
+    for (client, order) in [
+        (HARVEST.to_owned(), 5174326),
+        (
+            HARVEST
+                .replace("destroy(rest)", "destroy(visited)")
+                .replace("value=destroy(visited)", "value=destroy(rest)"),
+            7432651,
+        ),
+    ] {
+        let analysis = intrusive::harvest(ORCHARD, &client)
+            .analyze("harvest")
+            .unwrap();
+        assert_program_resource_ledger(analysis.frontend().vir().unwrap(), 7, Some(order));
+    }
+}
+
+#[test]
+fn intrusive_tree_public_readers_keep_both_packages_until_their_respective_drains() {
+    use parent_tree::{FOREST, GROVE, forest_path};
+    for (source, allocations, order) in [
+        (FOREST, 10, None),
+        (&forest_path(&[]), 2, Some(21)),
+        (&forest_path(&["right", "left", "left"]), 8, Some(87654321)),
+    ] {
+        let analysis = intrusive::grove(source, GROVE).analyze("grove").unwrap();
+        assert_program_resource_ledger(analysis.frontend().vir().unwrap(), allocations, order);
+    }
+}
+
+#[test]
+fn intrusive_tree_destroy_releases_each_subtree_before_its_parent() {
+    use parent_tree::{DESTROY, destroy_path, destroy_reassembled, reverse_destroy};
+    assert_resource_ledger(DESTROY, 5, Some(54231));
+    assert_resource_ledger(&reverse_destroy(), 5, Some(35421));
+    assert_resource_ledger(&destroy_path(&[]), 1, Some(1));
+    assert_resource_ledger(&destroy_path(&["right", "left", "right"]), 4, Some(4321));
+    assert_resource_ledger(&destroy_reassembled(), 8, Some(13682457));
+}
+
+#[test]
+fn intrusive_tree_walk_keeps_the_original_owners_on_all_three_exits() {
+    use parent_tree::{WALK, walk_path};
+    for s in [
+        WALK.to_owned(),
+        WALK.replace("42,8", "60,8").replace("11,8", "70,8"),
+        WALK.replace("42,8", "42,0").replace("11,8", "11,2"),
+    ] {
+        assert_resource_ledger(&s, 5, Some(54231));
+    }
+    assert_resource_ledger(&walk_path(&["right"; 6], 99), 7, Some(7654321));
+}
+
+#[test]
+fn intrusive_tree_empty_has_no_sentinel_and_never_frees_a_null_owner() {
+    assert_resource_ledger(&parent_tree::empty_only(), 0, Some(0));
+    assert_resource_ledger(parent_tree::EMPTY, 2, Some(21));
+}
+
+#[test]
+fn intrusive_tree_factory_transplants_the_original_branch_between_two_results() {
+    use parent_tree::{FACTORY, factory_path};
+    assert_resource_ledger(FACTORY, 8, Some(13682457));
+    assert_resource_ledger(&factory_path(&[]), 1, Some(1));
+    assert_resource_ledger(&factory_path(&["right"]), 2, Some(21));
+    assert_resource_ledger(
+        &factory_path(&["left", "right", "right", "left"]),
+        5,
+        Some(54321),
+    );
+}
 
 #[test]
 fn parent_tree_one_edge_controls_keep_the_sibling_outside_the_destroy_call() {
@@ -376,8 +541,8 @@ fn parent_tree_one_edge_controls_keep_the_sibling_outside_the_destroy_call() {
 #[test]
 fn intrusive_relocate_preserves_the_original_member_through_public_reinsertion() {
     use intrusive::{
-        REHOME, RELOCATE, rehome_back, rehome_direct, rehome_same, rehome_walk, relocate_with_walk,
-        singleton_destination,
+        REHOME, REHOME_MATCH, RELOCATE, rehome_back, rehome_direct, rehome_same, rehome_walk,
+        relocate_with_walk, same_match, singleton_destination,
     };
     let walking = relocate_with_walk();
     let direct = rehome_direct();
@@ -390,6 +555,21 @@ fn intrusive_relocate_preserves_the_original_member_through_public_reinsertion()
     );
     for (lib, app, count, order) in [
         (RELOCATE, REHOME, 6, 132456),
+        (RELOCATE, REHOME_MATCH, 6, 132456),
+        (RELOCATE, &same_match(), 6, 564132),
+        (
+            RELOCATE,
+            &REHOME_MATCH.replace("left,42", "left,99"),
+            6,
+            134256,
+        ),
+        (
+            &RELOCATE.replace("first.key=11", "first.key=42"),
+            REHOME_MATCH,
+            6,
+            412536,
+        ),
+        (&singleton_destination(), REHOME_MATCH, 5, 13254),
         (RELOCATE, &reverse, 6, 354612),
         (RELOCATE, &rehome_same(), 6, 564132),
         (RELOCATE, &rehome_back(), 6, 561432),
@@ -420,9 +600,12 @@ fn intrusive_relocate_preserves_the_original_member_through_public_reinsertion()
 
 #[test]
 fn intrusive_search_releases_only_actual_hits_before_the_remaining_spines() {
-    use intrusive::{FOUND, SEARCH, again};
+    use intrusive::{FOUND, FOUND_MATCH, SEARCH, again};
     for (lib, app, order) in [
         (SEARCH, FOUND, 45786132),
+        (SEARCH, FOUND_MATCH, 45786132),
+        (SEARCH, &FOUND_MATCH.replace("left,42", "left,11"), 35786142),
+        (SEARCH, &FOUND_MATCH.replace("left,42", "left,0"), 13425786),
         (SEARCH, &FOUND.replace("left,42", "left,11"), 35786142),
         (SEARCH, &FOUND.replace("left,42", "left,0"), 13425786),
         (SEARCH, &again(42), 41325786),
@@ -443,6 +626,7 @@ fn intrusive_search_releases_only_actual_hits_before_the_remaining_spines() {
 fn intrusive_double_returns_the_original_spines_after_both_walk_exits() {
     for (source, allocations, order) in [
         (intrusive::DOUBLE, 6, 465132),
+        (intrusive::DOUBLE_EXPLICIT, 6, 465132),
         (intrusive::longer_double().as_str(), 8, 57861342),
     ] {
         let compiler = intrusive::held(source, intrusive::HELD);
@@ -3221,6 +3405,8 @@ fn assert_complete_runtime_coverage(program: &VirUnit) {
             VirInstruction::Free { .. } => "free",
             VirInstruction::PermissionSplit { .. } => "permission-split",
             VirInstruction::PermissionJoin { .. } => "permission-join",
+            VirInstruction::PermissionAttachAt { .. } => "permission-attach-at",
+            VirInstruction::PermissionDetachAt { .. } => "permission-detach-at",
             VirInstruction::PermissionAttach { .. } => "permission-attach",
             VirInstruction::PermissionDetach { .. } => "permission-detach",
             VirInstruction::PermissionMove { .. } => "permission-move",

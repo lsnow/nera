@@ -43,11 +43,11 @@ pub(in crate::verifier) fn return_at_exit(
         return Err(invalid());
     }
     memory.validate().map_err(|_| invalid())?;
-    let shape = definition
+    let (root, _) = definition
         .body
-        .validate(&crate::vir::inductive_schema::Schema(memory), budget)
+        .opaque_root(&crate::vir::inductive_schema::Schema(memory), budget)
         .map_err(InductiveCheckError::Definition)?;
-    if !matches!(parameters[shape.root as usize], ExitArgument::Result(value) if value.id == head.pointer)
+    if !matches!(parameters[root as usize], ExitArgument::Result(value) if value.id == head.pointer)
     {
         return Err(invalid());
     }

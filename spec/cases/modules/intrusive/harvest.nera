@@ -1,0 +1,17 @@
+module harvest;
+use orchard::Node;
+use orchard::Roots;
+use orchard::transplant;
+use orchard::walk;
+use orchard::destroy;
+
+fn main()->u64 {
+    let pair=transplant();
+    let joined=pair.joined;
+    let remaining=pair.remaining;
+    let visited=walk(joined,null<Node>(),null<Node>(),42,8);
+    let rest=walk(remaining,null<Node>(),null<Node>(),5,8);
+    let done=destroy(rest);
+    let value=destroy(visited);
+    return value;
+}

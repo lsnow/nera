@@ -261,7 +261,11 @@ fn wrong_parent_or_child_blocks_folding_and_omitted_transport_blocks_consumption
             permission_allocation: 2
         }
     );
-    let missing = src.replace("attach_owner(head,left);", "");
+    // A complete direct delivery now infers the omitted transport. A
+    // separate statement ends that group; the callee still demands a token.
+    let direct = src.replace("attach_owner(head,left);", "");
+    assert!(preview(&direct).is_checked());
+    let missing = src.replace("attach_owner(head,left);", "assert h!=nil;");
     let v = preview(&missing);
     let [call] = v.verification().unwrap().functions()[&unit_functions(&v)[0].id]
         .summary()

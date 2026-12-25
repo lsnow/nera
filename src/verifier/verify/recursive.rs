@@ -64,14 +64,18 @@ pub(super) fn analyze(
             let seed = if members.len() == 1
                 && program.runtime().functions.iter().any(|f| {
                     f.id == id
-                        && crate::vir::inductive_interface::extraction_candidate(
+                        && (crate::vir::inductive_interface::extraction_candidate(
+                            program.as_unit(),
+                            f,
+                        ) || crate::vir::inductive_interface::position_drain(
                             program.as_unit(),
                             f,
                         )
+                        .is_some())
                 }) {
                 // Infer the constructor partition in isolation. This registry has
                 // no self entry and cannot publish. Both the trial and frozen
-                // pass must subsequently agree on the complete five worlds.
+                // pass must subsequently agree on all constructor worlds.
                 if limits.max_body_analyses == 0 {
                     audit.outcome = SccOutcome::AnalysisBudget;
                     break;
@@ -90,7 +94,9 @@ pub(super) fn analyze(
                     .iter()
                     .map(|c| c.observation.weight())
                     .sum::<usize>();
-                if !body.is_verified() || body.summary.extraction.is_none() {
+                if !body.is_verified()
+                    || (body.summary.extraction.is_none() && body.summary.drain.is_none())
+                {
                     break;
                 }
                 proposed = body.summary;
@@ -187,6 +193,7 @@ pub(super) fn analyze(
                         .map(|id| domain::SccCandidate {
                             function: *id,
                             extraction: candidates[&name(*id)].extraction.clone(),
+                            drain: candidates[&name(*id)].drain.clone(),
                             normal_returns: candidates[&name(*id)].normal_returns.clone(),
                         })
                         .collect::<Vec<_>>()
@@ -212,7 +219,10 @@ pub(super) fn analyze(
                     final_pass = true;
                     continue;
                 }
-                if candidates.values().any(|c| c.extraction.is_some()) {
+                if candidates
+                    .values()
+                    .any(|c| c.extraction.is_some() || c.drain.is_some())
+                {
                     // A changed package disposition has no scalar widening.
                     audit.outcome = SccOutcome::NotCovered;
                     break;

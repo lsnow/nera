@@ -41,6 +41,11 @@ fn check_actuals(
     opened: Option<&[Option<Argument>]>,
     budget: &mut LogicBudget,
 ) -> Result<(Vec<Argument>, Vec<Argument>), InductiveCheckError> {
+    if definition.body.step.children.len() > 1 {
+        return super::composition::base::actuals(
+            state, memory, definition, parameters, witnesses, opened, budget,
+        );
+    }
     let evaluation = check_branch_inputs(
         state,
         memory,
@@ -105,8 +110,28 @@ pub(super) fn transfer_empty_with_budget(
         .map_err(|_| resource(PredicateError::InvalidDefinition))?;
     definition
         .body
-        .validate(&crate::vir::inductive_schema::Schema(memory), budget)
+        .validate_positions(
+            &crate::vir::inductive_schema::Schema(memory),
+            budget,
+            definition.body.step.children.len() <= 1,
+        )
         .map_err(InductiveCheckError::Definition)?;
+    if definition.body.step.children.len() > 1 {
+        // The visible holder is always the actual root SSA of this Base.
+        match effect {
+            EmptyEffect::Move { .. } => return Err(InductiveCheckError::Arguments),
+            EmptyEffect::Fold {
+                holder, parameters, ..
+            }
+            | EmptyEffect::Refold {
+                holder, parameters, ..
+            } if parameters.first().is_none_or(|v| v.id.get() != holder.0) => {
+                return Err(InductiveCheckError::Arguments);
+            }
+            _ => {}
+        }
+        super::composition::audit(input, budget).map_err(resource)?;
+    }
     let mut output = input.clone();
     if let EmptyEffect::Fold {
         holder,
@@ -123,11 +148,7 @@ pub(super) fn transfer_empty_with_budget(
         let (arguments, frozen_witnesses) = check_actuals(
             input, memory, definition, parameters, witnesses, opened, budget,
         )?;
-        let id = InductiveInstanceId(output.next_predicate_scope);
-        output.next_predicate_scope = output
-            .next_predicate_scope
-            .checked_add(1)
-            .ok_or(resource(PredicateError::Budget))?;
+        let id = output.fresh_inductive_id()?;
         output.predicates.inductive.insert(
             *holder,
             InductiveInstance {

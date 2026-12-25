@@ -458,6 +458,23 @@ impl RelationState {
                         .is_some_and(|a| a.checked_add(lower).is_some_and(|sum| sum <= *b))
             });
         }
+        if bounds.len() + self.disequalities.len() > MAX_FACTS {
+            // Retain one image of each equality class, and only its two
+            // proved zero edges to each alias. Never synthesize an equality.
+            let reps: BTreeMap<_, _> = bounds
+                .keys()
+                .flat_map(|(a, b)| a.iter().chain(b))
+                .copied()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(|v| (v, representative(&bounds, v)))
+                .collect();
+            bounds.retain(|&(l, r), b| {
+                let left = l.map(|v| reps[&v]);
+                let right = r.map(|v| reps[&v]);
+                (left == l && right == r) || (*b == 0 && left == right && (l == left || r == right))
+            });
+        }
         self.bounds = bounds;
         self.limit(limits);
     }
@@ -661,6 +678,45 @@ mod tests {
 
     fn id(n: u32) -> VirValueId {
         VirValueId::new(n)
+    }
+
+    #[test]
+    fn a_wide_closure_preserves_only_proved_aliases_and_the_order_between_classes() {
+        let mut facts = RelationState::new();
+        let values = (0..10)
+            .map(|i| (id(i), AbstractValue::U64(U64Interval::unknown())))
+            .collect();
+        let mut premises = (0..10)
+            .filter(|i| i % 5 != 0)
+            .map(|i| DifferencePremise::EqualOffset {
+                left: word(id(i)),
+                right: word(id(i - i % 5)),
+                offset: 0,
+            })
+            .collect::<Vec<_>>();
+        premises.push(DifferencePremise::Bound {
+            left: word(id(0)),
+            right: word(id(5)),
+            bound: -1,
+        });
+        facts.learn(&premises, &values, DifferenceLimits::default());
+        assert!(facts.losses.is_empty());
+        assert!(facts.bounds.len() <= MAX_FACTS);
+        for i in 0..10 {
+            assert_eq!(representative(&facts.bounds, id(i)), id(i - i % 5));
+        }
+        assert_eq!(facts.bounds.get(&(Some(id(0)), Some(id(5)))), Some(&-1));
+        // A smaller input budget cannot be bypassed using compaction.
+        let mut small = RelationState::new();
+        small.learn(
+            &premises,
+            &values,
+            DifferenceLimits {
+                max_constraints: 10,
+                ..Default::default()
+            },
+        );
+        assert!(small.bounds.is_empty() && small.losses.contains(&RelationPrecisionLoss::Budget));
     }
 
     #[test]

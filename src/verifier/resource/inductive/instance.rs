@@ -128,7 +128,8 @@ impl ResourceState {
         &mut self,
     ) -> Result<InductiveInstanceId, InductiveCheckError> {
         let id = InductiveInstanceId(self.next_predicate_scope);
-        if self.predicates.sealed_inductive.contains_key(&id)
+        if self.predicates.compositions.values().any(|n| n.id == id)
+            || self.predicates.sealed_inductive.contains_key(&id)
             || self.predicates.inductive.values().any(|i| i.id == id)
         {
             return Err(InductiveCheckError::Resource(
@@ -158,14 +159,19 @@ impl ResourceState {
         id: AbstractAllocationId,
     ) -> bool {
         self.predicates
-            .inductive
+            .compositions
             .values()
-            .chain(self.predicates.sealed_inductive.values())
-            .any(|i| {
-                i.construction.carrier().is_some_and(|s| {
-                    s.allocation == id || s.storage.is_some_and(|(storage, _)| storage == id)
+            .any(|n| n.allocation == id)
+            || self
+                .predicates
+                .inductive
+                .values()
+                .chain(self.predicates.sealed_inductive.values())
+                .any(|i| {
+                    i.construction.carrier().is_some_and(|s| {
+                        s.allocation == id || s.storage.is_some_and(|(storage, _)| storage == id)
+                    })
                 })
-            })
     }
     pub fn predicate_instance_count(&self) -> usize {
         self.predicates.len()
@@ -173,7 +179,11 @@ impl ResourceState {
     pub(in crate::verifier) fn inductive_predicate_holders(
         &self,
     ) -> impl Iterator<Item = PredicateHolder> + '_ {
-        self.predicates.inductive.keys().copied()
+        self.predicates
+            .inductive
+            .keys()
+            .chain(self.predicates.compositions.keys())
+            .copied()
     }
     pub(in crate::verifier::resource) fn forget_inductive_predicate_addresses(
         &mut self,

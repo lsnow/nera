@@ -41,13 +41,34 @@ impl Projector<'_> {
         (self.version == InterfaceArtifactVersion::V2
             && d.opaque.is_none()
             && self.type_owners.get(&ty) == Some(&root.id)
-            && pair.iter().all(|id| {
+            && (pair.iter().all(|id| {
                 self.hir
                     .field(*id)
                     .and_then(|f| self.package_fields(root, f.ty))
                     .is_some()
-            }))
+            }) || self.tree_components(root, pair).is_some()))
         .then_some(pair)
+    }
+
+    pub(super) fn tree_components(
+        &self,
+        root: &HirModule,
+        fields: [HirFieldId; 2],
+    ) -> Option<(Key, [(String, Key); 2])> {
+        let a = self.hir.field(fields[0])?;
+        let b = self.hir.field(fields[1])?;
+        let HirTypeKind::Own { pointee } = self.hir.type_kind(a.ty)? else {
+            return None;
+        };
+        let node = self.hir.type_definition(*pointee)?;
+        if a.ty != b.ty || node.opaque != Some(root.id) || a.name == b.name {
+            return None;
+        }
+        let key = self.declaration_identity(root, node.name.as_deref()?);
+        Some((
+            key.clone(),
+            [(a.name.clone(), key.clone()), (b.name.clone(), key)],
+        ))
     }
 
     pub(super) fn package_contract(

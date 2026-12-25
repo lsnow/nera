@@ -10,6 +10,7 @@ type Params = BTreeMap<String, Vec<T>>;
 
 pub(super) fn application(
     ast: &mut AstFile,
+    entry: &str,
     imports: &Imports,
     calls: &mut Vec<ImportedCall>,
     identifiers: &BTreeMap<&[u8], Vec<usize>>,
@@ -77,6 +78,9 @@ pub(super) fn application(
             }
             let mut context = Context {
                 imports,
+                entry: entry
+                    .rsplit_once("::")
+                    .is_some_and(|(_, name)| name == f.name),
                 signatures: &signatures,
                 identifiers,
                 end: f.body.span.end(),
@@ -155,11 +159,13 @@ fn ready(block: &AstBlock, locals: &Params, done: &Params) -> bool {
     block.statements.iter().all(|s|match &s.kind {
         S::Let{value,..}|S::Evaluate{expression:value}=>!matches!(&value.kind,X::Call{callee,..} if locals.contains_key(callee)&& !done.contains_key(callee)),
         S::If{then_block,else_block,..}=>ready(then_block,locals,done)&&else_block.as_ref().is_none_or(|b|ready(b,locals,done)),
+        S::Match{arms,..}=>arms.iter().all(|arm|ready(&arm.body,locals,done)),
         S::Block{block}=>ready(block,locals,done),_=>true,
     })
 }
 struct Context<'a> {
     imports: &'a Imports,
+    entry: bool,
     signatures: &'a Params,
     identifiers: &'a BTreeMap<&'a [u8], Vec<usize>>,
     end: usize,
@@ -315,7 +321,10 @@ impl Context<'_> {
                 let idx = parts
                     .iter()
                     .position(|(field, _)| field == name)
-                    .ok_or(reject("unknown package field"))?;
+                    .ok_or_else(|| {
+                        self.d.primary = Some(value.span);
+                        reject("unknown package field")
+                    })?;
                 format!("$part{idx}${}", p.base)
             }
             X::Name(n)
@@ -346,6 +355,14 @@ impl Context<'_> {
         let mut pending = std::mem::take(&mut b.statements).into_iter().peekable();
         while let Some(mut s) = pending.next() {
             let span = s.span;
+            if let S::Match { scrutinee, arms } = s.kind {
+                if !self.entry {
+                    self.d.primary = Some(scrutinee.span);
+                    return Err(reject("conditional results require the application entry"));
+                }
+                self.conditional(&scrutinee, arms, span, &mut b.statements)?;
+                continue;
+            }
             if matches!(&s.kind,S::Let{value,..} if matches!(value.kind,X::RawAddress{..})) {
                 self.extraction(s, &mut pending, &mut b.statements)?;
                 continue;
@@ -607,25 +624,39 @@ impl Context<'_> {
             return self.action(dest, Action::Create, &[], binding, span, out);
         }
         match (op, args, binding) {
-            (Action::SegmentRelease(_) | Action::SegmentReturn, [arg, rest @ ..], Some(n)) => {
+            (
+                Action::SegmentRelease(_) | Action::SegmentReturn | Action::TreeReturn,
+                [arg, rest @ ..],
+                Some(n),
+            ) => {
                 let (coordinates, action) = match (op, rest) {
                     (Action::SegmentRelease(count), coordinates) if coordinates.len() == count => {
                         (coordinates, Action::PackageRelease)
                     }
-                    (Action::SegmentReturn, [ends @ .., limit]) if ends.len() == 2 => {
-                        // Evaluate the word under its actual type before moving
-                        // the token. It is not an erased proof argument.
-                        self.plain(limit)?;
-                        out.push(AstStatement {
-                            span: limit.span,
-                            kind: S::Let {
-                                name: format!("$limit${idx}"),
-                                mutable: false,
-                                value: limit.clone(),
-                                annotation: Some(T::U64),
-                            },
-                        });
+                    (Action::SegmentReturn | Action::TreeReturn, words)
+                        if words.len() == if op == Action::TreeReturn { 4 } else { 3 } =>
+                    {
+                        // The selector and limit are real expressions, not
+                        // erased proof coordinates. Evaluate each once.
+                        let (ends, scalars) = words.split_at(2);
+                        for (i, value) in scalars.iter().enumerate() {
+                            self.plain(value)?;
+                            out.push(AstStatement {
+                                span: value.span,
+                                kind: S::Let {
+                                    name: format!("$word${idx}${i}"),
+                                    mutable: false,
+                                    value: value.clone(),
+                                    annotation: Some(T::U64),
+                                },
+                            });
+                        }
                         (ends, Action::PackageMove(protocol))
+                    }
+                    (Action::TreeReturn, _) => {
+                        self.d.target(&self.calls[idx].target);
+                        self.d.primary = Some(self.calls[idx].span);
+                        return Err(reject("wrong tree reader argument count"));
                     }
                     _ => return Err(reject("wrong segment argument count")),
                 };
@@ -634,7 +665,11 @@ impl Context<'_> {
                     {
                         self.d.target(&self.calls[idx].target);
                         self.d.primary = Some(end.span);
-                        return Err(reject("expected the segment's typed null endpoint"));
+                        return Err(reject(if op == Action::TreeReturn {
+                            "expected the tree's typed null boundary"
+                        } else {
+                            "expected the segment's typed null endpoint"
+                        }));
                     }
                 }
                 self.action(
@@ -645,6 +680,34 @@ impl Context<'_> {
                     span,
                     out,
                 )?;
+            }
+            (Action::TreeTransfer(product), [_, _], Some(n)) => {
+                // Both original roots move into the result in parameter order.
+                // The branch choice never grants an extra owner to the client.
+                for (i, arg) in args.iter().enumerate() {
+                    self.action(
+                        protocol,
+                        Action::PackageMove(protocol),
+                        std::slice::from_ref(arg),
+                        Some(format!("$part{i}${n}")),
+                        span,
+                        out,
+                    )?;
+                }
+                self.products.insert(n, product);
+            }
+            (Action::TreePair(product), [], Some(n)) => {
+                self.products.insert(n.clone(), product);
+                for (i, (_, part)) in self.imports.products[product].1.iter().enumerate() {
+                    self.action(
+                        *part,
+                        Action::PackageCreate,
+                        &[],
+                        Some(format!("$part{i}${n}")),
+                        span,
+                        out,
+                    )?;
+                }
             }
             (Action::PackageSplit(product), [arg], Some(n)) => {
                 let [(_, base), (_, extra)] = &self.imports.products[product].1;

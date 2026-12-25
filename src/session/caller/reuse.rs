@@ -129,6 +129,7 @@ fn compare(
     if previous.contracts().products != next.contracts().products
         || previous.contracts().packages != next.contracts().packages
         || previous.contracts().segments != next.contracts().segments
+        || previous.contracts().trees != next.contracts().trees
         || previous.contracts().predicates != next.contracts().predicates
     {
         return Err(failure(None, I::Predicate));

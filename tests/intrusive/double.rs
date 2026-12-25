@@ -128,6 +128,45 @@ fn double_early_and_terminal_exits_restore_every_owner_and_keep_the_other_list()
 }
 
 #[test]
+fn double_explicit_and_inferred_transport_pay_the_same_public_debts() {
+    let original = issue(DOUBLE_EXPLICIT).unwrap();
+    let inferred = issue(DOUBLE).unwrap();
+    assert_eq!(original.root().effects(), inferred.root().effects());
+    let client = application(HELD);
+    let proof = client.verify_caller("held", &[original.root()]).unwrap();
+    assert_eq!(
+        proof.check_reuse(&client, &[inferred.root()]),
+        Ok(ReuseKind::Exact)
+    );
+    let full = held(DOUBLE, HELD);
+    assert!(full.link_application(&proof, &[], &[&original]).is_err());
+    let compare = |src, provider: &VerifiedProvider| {
+        let session = held(src, HELD);
+        let linked = session.link_application(&proof, &[], &[provider]).unwrap();
+        linked.replay(&session).unwrap();
+        let report = linked.preview().verification().unwrap();
+        assert!(report.is_memory_checked_core0() && report.trust_report().entries().is_empty());
+        let entry = linked.validated_unit().as_unit().runtime.entry;
+        let calls = &report.functions()[&entry].summary().call_uses;
+        let physical = calls
+            .iter()
+            .enumerate()
+            .map(|(i, call)| owners(call, i < 2))
+            .collect::<Vec<_>>();
+        let exits = report
+            .functions()
+            .values()
+            .map(|f| (f.cfg().returns().len(), f.summary().effects.clone()))
+            .collect::<Vec<_>>();
+        (physical, exits, run(linked.validated_unit()))
+    };
+    assert_eq!(
+        compare(DOUBLE_EXPLICIT, &original),
+        compare(DOUBLE, &inferred)
+    );
+}
+
+#[test]
 fn double_changed_spine_and_reordered_fields_need_new_issuance_but_not_new_client_facts() {
     let original = issue(DOUBLE).unwrap();
     let caller = application(HELD);
@@ -236,8 +275,8 @@ fn double_each_backlink_and_the_actual_prior_are_checked_without_a_last_axiom() 
             "assert prior==end",
         ),
         (
-            "destroy(rest,end,address)",
-            "destroy(rest,end,before)",
+            "destroy(saved,end,address)",
+            "destroy(saved,end,before)",
             "return destroy(",
         ),
     ] {

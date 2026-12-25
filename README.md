@@ -152,8 +152,9 @@ cover removal from a three-member queue, moving a live node between lists,
 and borrowing one successor on a segment of unknown length. The verifier also
 checks [read-only traversal](spec/cases/verify/intrusive-walk.nera) with early
 returns and [destruction of a finite segment](spec/cases/verify/intrusive-destroy.nera)
-from one owner. Destruction requires the caller to attach each child permission
-before the call.
+from one owner. Each child permission must travel with its parent. In the
+[double example](spec/cases/modules/intrusive/double.nera), the compiler infers
+these transfers from the folds and the consuming call.
 
 The [list membership examples](examples/README.md#list-membership-and-reinsertion)
 keep a list across calls and invalidate stale member tokens. A separate
@@ -167,6 +168,13 @@ use a separate public protocol. A client can hold two lists, remove an
 interior node by key and insert that same node into the other list. The
 session API can verify the client without the provider's source. Linking
 then checks the actual implementation and the identity of each moved node.
+Clients match `Miss(intact)` or `Hit(rest,item)` without comparing raw addresses.
+
+The [parent-linked tree examples](examples/README.md#parent-linked-trees)
+check read-only descent, early returns and recursive destruction. A client can
+also pass two existing trees to `graft` and get both original roots back. If
+the source branch exists and the destination is empty, the entire branch moves.
+Otherwise both trees stay unchanged. Parent links never confer ownership.
 
 The [cyclic graph examples](examples/README.md#cyclic-graphs) separate raw
 edges from ownership. The verifier checks any number of laps around a fixed

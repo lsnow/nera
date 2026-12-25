@@ -1,4 +1,4 @@
-//! Instantiate a *published* disposition on the actual sealed chain. Both
+//! Instantiate a *published* disposition on the actual sealed packages. Both
 //! failure and absence of a summary forbid the ordinary owner-only fallback.
 use super::*;
 use crate::AbstractByteRange;
@@ -34,7 +34,11 @@ pub(in crate::verifier::cfg) fn call(
     }
     let callee = program.runtime().functions.iter().find(|f| f.id == id)?;
     let insertion = crate::vir::inductive_interface::insertion_predicate(program.as_unit(), callee);
+    let release = crate::vir::inductive_interface::position_drain(program.as_unit(), callee);
+    let graft = crate::vir::inductive_interface::position_transfer(program.as_unit(), callee);
     if insertion.is_none()
+        && release.is_none()
+        && graft.is_none()
         && !crate::vir::inductive_interface::extraction_candidate(program.as_unit(), callee)
     {
         return None;
@@ -71,6 +75,13 @@ pub(in crate::verifier::cfg) fn call(
                         .as_ref()
                         .is_some_and(|proof| proof.predicate == predicate)
             }
+            None if graft.is_some() => {
+                s.tree_exit() == Some(summary::TreeExit::Transferred)
+                    && s.graft.as_ref().map(|p| p.predicate) == graft
+            }
+            None if release.is_some() => {
+                summary::drain::authorized(s) && s.drain.as_ref().map(|p| p.predicate) == release
+            }
             None => summary::extraction::authorized(s),
         });
     let mut obligations = vec![ResourceObligation::new(
@@ -89,7 +100,23 @@ pub(in crate::verifier::cfg) fn call(
     if let Some(body) = body {
         observation.dependency = Some(body.binding.clone());
         outcome = CallSummaryOutcome::Preconditions;
-        let (predicate, prepared) = if let Some(proof) = &body.insertion {
+        let mut split = None;
+        let (predicate, prepared) = if let Some(proof) = &body.graft {
+            (
+                proof.predicate,
+                graft::apply(state, arguments, results, proof, &mut Default::default()).map(
+                    |(call, at)| {
+                        split = Some(at);
+                        call
+                    },
+                ),
+            )
+        } else if let Some(proof) = &body.drain {
+            (
+                proof.predicate,
+                drain::consume(state, arguments, results, proof, &mut Default::default()),
+            )
+        } else if let Some(proof) = &body.insertion {
             (
                 proof.predicate,
                 extraction::insert(state, program, site, proof, &mut Default::default()),
@@ -119,7 +146,7 @@ pub(in crate::verifier::cfg) fn call(
         if let Ok(call) = prepared {
             let installed = (|| {
                 let contract = cx.contracts?.get(target.contract)?;
-                let (_, checks) =
+                let (mapping, checks) =
                     contract::check_preconditions(&call.before, arguments, contract, cx.config);
                 for c in checks {
                     obligations.push(ResourceObligation::new(
@@ -151,10 +178,13 @@ pub(in crate::verifier::cfg) fn call(
                     }
                     values[1] = AbstractValue::Permission(root);
                 }
+                let post = if split.is_some() {
+                    contract::check_mapped_postconditions(&call.state, &values, contract, mapping)
+                } else {
+                    contract::check_postconditions(&call.state, &values, contract)
+                };
                 if !obligations.iter().all(ResourceObligation::is_proven)
-                    || !contract::check_postconditions(&call.state, &values, contract)
-                        .iter()
-                        .all(|c| c.status.is_proven())
+                    || !post.iter().all(|c| c.status.is_proven())
                 {
                     return None;
                 }
@@ -164,6 +194,24 @@ pub(in crate::verifier::cfg) fn call(
                     .enumerate()
                     .map(|(i, &p)| substitution(state, AbstractValue::Pointer(p), i != 0))
                     .collect::<Option<Vec<_>>>()?;
+                if let Some(at) = split {
+                    for (i, r) in resources[at..].iter_mut().enumerate() {
+                        r.formal = if i == 0 {
+                            ResourceName::Input {
+                                parameter: 2,
+                                payload_offsets: vec![],
+                            }
+                        } else {
+                            ResourceName::InductiveChild { parameter: 2 }
+                        };
+                    }
+                    let mut output = substitution(state, *state.value(arguments[4])?, false)?;
+                    output.formal = ResourceName::Input {
+                        parameter: 4,
+                        payload_offsets: vec![],
+                    };
+                    resources.push(output);
+                }
                 if let Some(item) = call.item {
                     let mut member = substitution(state, AbstractValue::Pointer(item), false)?;
                     member.formal = ResourceName::Input {
@@ -184,6 +232,7 @@ pub(in crate::verifier::cfg) fn call(
                         let SummaryRange::Exact(range) = r.range else {
                             return None;
                         };
+                        let output;
                         let pointers = match &r.resource {
                             ResourceName::Input {
                                 parameter: 0,
@@ -195,7 +244,25 @@ pub(in crate::verifier::cfg) fn call(
                             } if payload_offsets.is_empty() && call.item.is_some() => {
                                 call.item.as_slice()
                             }
-                            ResourceName::InductiveChild { parameter: 0 } => &call.members[1..],
+                            ResourceName::Input {
+                                parameter: 2,
+                                payload_offsets,
+                            } if split.is_some() && payload_offsets.is_empty() => {
+                                std::slice::from_ref(call.members.get(split?)?)
+                            }
+                            ResourceName::Input {
+                                parameter: 4,
+                                payload_offsets,
+                            } if split.is_some() && payload_offsets.is_empty() => {
+                                let AbstractValue::Pointer(p) = *state.value(arguments[4])? else {
+                                    return None;
+                                };
+                                output = [p];
+                                &output[..]
+                            }
+                            ResourceName::InductiveChild { parameter: 0 } => {
+                                &call.members[1..split.unwrap_or(call.members.len())]
+                            }
                             _ => return None,
                         };
                         for &p in pointers {
@@ -205,6 +272,19 @@ pub(in crate::verifier::cfg) fn call(
                                 range: AbstractByteRange::Exact(range),
                             });
                         }
+                    }
+                }
+                if release.is_some() {
+                    for &p in &call.members {
+                        let AbstractProvenance::Known(id) = p.provenance() else {
+                            return None;
+                        };
+                        let size = state.allocation(id)?.size_bytes();
+                        events.push(EffectEvent {
+                            kind: EffectKind::Free,
+                            pointer: Some(p),
+                            range: AbstractByteRange::Exact(crate::ByteRange::new(0, size).ok()?),
+                        });
                     }
                 }
                 let world = WorldInstantiation {

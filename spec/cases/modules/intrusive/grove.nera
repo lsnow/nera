@@ -1,0 +1,17 @@
+module grove;
+use forest::Node;
+use forest::create;
+use forest::walk;
+use forest::destroy;
+
+fn main()->u64 {
+    let left=create();
+    let right=create();
+    let key=40+2;
+    let hit=walk(left,null<Node>(),null<Node>(),key,8);
+    let short=walk(right,null<Node>(),null<Node>(),11,2);
+    let again=walk(hit,null<Node>(),null<Node>(),11,8);
+    let done=destroy(short);
+    let value=destroy(again);
+    return value;
+}

@@ -1449,6 +1449,32 @@ fn dump_instruction(output: &mut String, spanned: &SpannedVirInstruction) -> fmt
                 value_name(*right)
             )?;
         }
+        VirInstruction::PermissionAttachAt {
+            parent,
+            field,
+            child,
+        } => {
+            write!(
+                output,
+                "permission.attach_at {} field {field}, {}",
+                value_name(*parent),
+                value_name(*child)
+            )?;
+        }
+        VirInstruction::PermissionDetachAt {
+            parent,
+            field,
+            pointer,
+            result,
+        } => {
+            write_value_declaration(output, *result)?;
+            write!(
+                output,
+                " = permission.detach_at {} field {field} for {}",
+                value_name(*parent),
+                value_name(*pointer)
+            )?;
+        }
         VirInstruction::PermissionAttach { parent, child } => {
             write!(
                 output,

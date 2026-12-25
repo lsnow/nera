@@ -256,6 +256,15 @@ pub struct VirPredicateBinding {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VirPredicateActionKind {
+    /// Local constructor or its exact inverse. Children are in declaration
+    /// order. None requests a checked Base, never an optional live owner.
+    Compose {
+        open: bool,
+        holder: u32,
+        head: VirPredicateBinding,
+        arguments: Vec<VirValueId>,
+        children: Vec<Option<u32>>,
+    },
     Inductive(super::InductivePredicateAction<VirValueId, VirPredicateBinding>),
     Fold {
         holder: u32,

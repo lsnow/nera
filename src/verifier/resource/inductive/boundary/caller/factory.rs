@@ -12,7 +12,14 @@ type Result<T> = std::result::Result<T, PredicateError>;
 const BAD: PredicateError = PredicateError::InvalidBinding;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::verifier) struct Factory {
+pub(in crate::verifier) enum Factory {
+    Chain(Spine),
+    Empty(Box<crate::verifier::inductive::composition::factory::Base>),
+    Positions(crate::verifier::inductive::composition::factory::Group),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::verifier) struct Spine {
     records: Vec<InductiveInstance>,
     link: (ByteRange, VirMemoryAccess),
     back: Option<(ByteRange, VirMemoryAccess)>,
@@ -40,6 +47,7 @@ fn checked(
             .ok_or(BAD)?;
     }
     let call = PreparedCall {
+        positions: None,
         caller: state.clone(),
         resume: None,
         holder,
@@ -55,6 +63,65 @@ fn checked(
 
 impl Factory {
     pub(in crate::verifier) fn export(
+        state: &ResourceState,
+        predicate: crate::VirPredicateId,
+        values: &[VirValueId],
+    ) -> Result<(Self, ResourceState)> {
+        if let &[value] = values
+            && state.predicates.compositions.is_empty()
+        {
+            return crate::verifier::inductive::composition::factory::Base::export(
+                state, predicate, value,
+            )
+            .map(|(base, view)| (Self::Empty(Box::new(base)), view));
+        }
+        if !state.predicates.compositions.is_empty() {
+            return crate::verifier::inductive::composition::factory::Group::export(
+                state, predicate, values,
+            )
+            .map(|(g, v)| (Self::Positions(g), v));
+        }
+        Spine::export(state, predicate, values).map(|(s, v)| (Self::Chain(s), v))
+    }
+    pub(in crate::verifier) fn predicate(&self) -> crate::VirPredicateId {
+        match self {
+            Self::Empty(b) => b.predicate(),
+            Self::Chain(s) => s.predicate(),
+            Self::Positions(g) => g.predicate(),
+        }
+    }
+    pub(in crate::verifier) fn attached(&self) -> impl Iterator<Item = Id> + '_ {
+        let second = match self {
+            Self::Positions(g) => g.pair.map(|p| p[1].0),
+            _ => None,
+        };
+        self.allocations()
+            .enumerate()
+            .filter_map(move |(i, id)| (i != 0 && Some(i) != second).then_some(id))
+    }
+    pub(in crate::verifier) fn allocations(&self) -> Box<dyn Iterator<Item = Id> + '_> {
+        match self {
+            Self::Empty(_) => Box::new(std::iter::empty()),
+            Self::Chain(s) => Box::new(s.allocations()),
+            Self::Positions(g) => Box::new(g.allocations()),
+        }
+    }
+    pub(in crate::verifier) fn import(
+        &self,
+        state: &ResourceState,
+        resources: &[(Id, u64)],
+        results: &[VirValue],
+        site: u64,
+    ) -> Result<ResourceState> {
+        match self {
+            Self::Empty(b) => b.import(state, resources, results),
+            Self::Chain(s) => s.import(state, resources, results, site),
+            Self::Positions(g) => g.import(state, resources, results, site),
+        }
+    }
+}
+impl Spine {
+    fn export(
         state: &ResourceState,
         predicate: crate::VirPredicateId,
         values: &[VirValueId],
@@ -315,6 +382,15 @@ impl Factory {
 }
 
 pub(in crate::verifier) fn check_frame(state: &ResourceState) -> Result<()> {
+    if !state.predicates.compositions.is_empty()
+        || state
+            .predicates
+            .inductive
+            .values()
+            .any(|i| i.definition.body.step.children.len() > 1)
+    {
+        return crate::verifier::inductive::composition::factory::check_frame(state);
+    }
     audit_frame(state, None)
 }
 

@@ -73,6 +73,23 @@ fn apply_unit(
             .collect::<Result<Vec<_>, _>>()?;
         // A replacement is one transition, but retains every located obligation.
         let result = state.try_replace(|input| match &action.kind {
+            Action::Compose { .. } => {
+                let Some(crate::PredicateBody::Inductive(body)) = &predicate.representation else {
+                    return Err(ActionFailure::Invalid);
+                };
+                let definition =
+                    crate::verifier::resource::inductive::InductiveResourceDefinition {
+                        declaration: predicate.id,
+                        module,
+                        body: body.as_ref().clone(),
+                    };
+                Ok(input.compose(
+                    &unit.memory,
+                    &definition,
+                    &action.kind,
+                    &mut Default::default(),
+                )?)
+            }
             Action::Inductive(_) if group.len() > 1 => inductive::relink(
                 unit,
                 group,
@@ -179,7 +196,7 @@ fn finite_transfer(
             .collect()
     };
     let effect = match &action.kind {
-        Action::Inductive(_) => return Err(invalid()),
+        Action::Inductive(_) | Action::Compose { .. } => return Err(invalid()),
         Action::Fold {
             holder,
             bindings: b,

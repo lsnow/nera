@@ -8,6 +8,9 @@
 //! ```
 pub mod audit;
 mod borrow;
+pub(super) mod drain;
+mod graft;
+pub use drain::DrainSummary;
 mod effects;
 pub(super) mod extraction;
 mod guards;
@@ -16,8 +19,8 @@ pub(crate) use extraction::authorized as authorized_extraction;
 pub(super) mod inductive;
 mod instantiate;
 pub(super) mod links;
-pub(crate) use inductive::SegmentExit;
 pub use inductive::{InductiveInput, InductiveReturn, InductiveSummary};
+pub(crate) use inductive::{SegmentExit, TreeExit};
 pub use links::{LinkTarget, RawLink};
 mod projection;
 pub(crate) use projection::aliases as scalar_aliases;
@@ -45,8 +48,20 @@ use std::{fmt, sync::Arc};
 pub(crate) use projection::project;
 pub use validate::SummaryValidationError;
 
-pub const SUMMARY_SCHEMA_VERSION: u32 = 201;
-pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v201";
+pub const SUMMARY_SCHEMA_VERSION: u32 = 210;
+pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v210";
+
+/// Private only. Four probes cover all occupancies of the two observed
+/// positions. Untouched subpackages never enter the physical result ABI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct GraftSummary {
+    pub predicate: crate::VirPredicateId,
+    pub positions: [u32; 2],
+    pub parent: u32,
+    pub cells: [(ByteRange, VirMemoryAccess); 3],
+    pub keys: [super::ResourcePayloadKey; 2],
+    pub exits: Vec<crate::VirBlockId>,
+}
 
 /// One typed implementation snapshot per report. Formatting is lazy and
 /// diagnostic only: neither a Debug string nor its checksum defines identity.
@@ -251,6 +266,9 @@ pub enum SummaryValue {
         expression: Option<SummaryBound>,
     },
     Bool(AbstractBool),
+    /// Exact null output of a checked empty constructor. No resource name,
+    /// allocation, pointer domain or permission accompanies this address.
+    Null,
     Pointer(Box<SummaryPointer>),
     Permission(Box<SummaryPermission>),
 }
@@ -444,6 +462,10 @@ pub struct FunctionSummary {
     pub(super) factory: Option<super::inductive::boundary::caller::factory::Factory>,
     pub(super) insertion: Option<super::inductive::extraction::Insertion>,
     insertion_shape: Option<Box<InsertionShape>>,
+    pub drain: Option<DrainSummary>,
+    pub(super) graft: Option<GraftSummary>,
+    graft_shape: Option<Box<graft::Shape>>,
+    drain_shape: Option<Box<drain::Shape>>,
     pub extraction: Option<ExtractionSummary>,
     extraction_shape: Option<Box<extraction::Shape>>,
     pub inductive: Option<InductiveSummary>,

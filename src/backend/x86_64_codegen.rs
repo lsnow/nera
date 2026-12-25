@@ -718,6 +718,8 @@ impl FunctionSelector<'_> {
             (
                 VirInstruction::PermissionSplit { .. }
                 | VirInstruction::PermissionJoin { .. }
+                | VirInstruction::PermissionAttachAt { .. }
+                | VirInstruction::PermissionDetachAt { .. }
                 | VirInstruction::PermissionAttach { .. }
                 | VirInstruction::PermissionDetach { .. }
                 | VirInstruction::PermissionMove { .. },

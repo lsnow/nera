@@ -155,7 +155,8 @@ pub(crate) fn project(
     let drain = inductive
         .as_ref()
         .filter(|p| p.consumes_segment)
-        .map(|p| p.inputs[0].pointer);
+        .map(|p| p.inputs[0].pointer)
+        .or_else(|| (cfg.drain.is_some() || cfg.graft.is_some()).then_some(0));
     let effects_fit = cfg
         .summary_events
         .events
@@ -305,7 +306,15 @@ pub(crate) fn project(
                     epoch: ValueEpoch::Post,
                     coordinate: ValueCoordinate::Result(index),
                 },
-                value: projector.value(*value, Some(*id), state),
+                value: if matches!(
+                    &factory,
+                    Some(crate::verifier::inductive::boundary::caller::factory::Factory::Empty(_))
+                ) && matches!(value,AbstractValue::Pointer(p) if p.is_exact_null())
+                {
+                    SummaryValue::Null
+                } else {
+                    projector.value(*value, Some(*id), state)
+                },
             })
             .collect::<Vec<_>>();
         // The branch guard, returned view and exported loan authority form one
@@ -391,7 +400,12 @@ pub(crate) fn project(
                 exit,
             });
         }
-        let links = if inductive.is_none() && cfg.extraction.is_none() && cfg.insertion.is_none() {
+        let links = if inductive.is_none()
+            && cfg.extraction.is_none()
+            && cfg.insertion.is_none()
+            && cfg.drain.is_none()
+            && cfg.graft.is_none()
+        {
             links::observe(
                 state,
                 program.runtime().memory,
@@ -403,7 +417,7 @@ pub(crate) fn project(
         };
         if factory
             .as_ref()
-            .is_some_and(|proof| !super::inductive::covers_chain(proof, &links))
+            .is_some_and(|proof| !super::inductive::covers_factory(proof, &links))
         {
             projector.losses.insert(SummaryLoss::ResourceProjection);
         }
@@ -544,6 +558,12 @@ pub(crate) fn project(
             return_guards[world.return_evidence] = alternative.guard.clone();
         }
     }
+    // A partial projection (including lost effects) must not carry the
+    // two-root disposition. Keep the loss for diagnostics instead.
+    let graft = cfg
+        .graft
+        .clone()
+        .filter(|_| state == SummaryState::Candidate);
     let summary = FunctionSummary {
         factory,
         insertion: cfg.insertion.clone(),
@@ -556,6 +576,23 @@ pub(crate) fn project(
                 resources: input_resources.clone(),
                 exits: [empty.block(), nonempty.block()],
             }))
+        }),
+        drain: cfg.drain.clone(),
+        graft_shape: graft.as_ref().map(|p| {
+            Box::new(graft::Shape {
+                proof: p.clone(),
+                inputs: inputs.clone(),
+                resources: input_resources.clone(),
+            })
+        }),
+        graft,
+        drain_shape: cfg.drain.as_ref().map(|p| {
+            Box::new(drain::Shape {
+                proof: p.clone(),
+                calls: cfg.summary_events.calls.clone(),
+                inputs: inputs.clone(),
+                resources: input_resources.clone(),
+            })
         }),
         extraction: cfg.extraction.clone(),
         extraction_shape: cfg.extraction.as_ref().map(|interface| {

@@ -753,6 +753,12 @@ impl<'environment> TransferBuilder<'environment> {
                     value
                 };
                 self.define(*result, value)?;
+                if matches!(value, AbstractValue::Pointer(_))
+                    && self.obligations.iter().all(|o| o.is_proven())
+                {
+                    self.state
+                        .record_descent(*permission, *pointer, *access, result.id);
+                }
                 self.bind_scalar_read_prefixes(*pointer, result.id, *access);
                 Ok(())
             }
@@ -1052,6 +1058,37 @@ impl<'environment> TransferBuilder<'environment> {
                 left,
                 right,
             } => self.permission_join(*result, *left, *right),
+            op @ (VirInstruction::PermissionAttachAt { .. }
+            | VirInstruction::PermissionDetachAt { .. }) => {
+                let (permission, result) = match *op {
+                    VirInstruction::PermissionAttachAt { child, .. } => (child, None),
+                    VirInstruction::PermissionDetachAt { parent, result, .. } => {
+                        (parent, Some(result))
+                    }
+                    _ => unreachable!(),
+                };
+                let moved = self.state.transport_position(op, &mut Default::default());
+                self.require(
+                    ResourceObligationKind::PredicateCarrierMovable { permission },
+                    if moved.is_ok() {
+                        ObligationStatus::Proven
+                    } else {
+                        ObligationStatus::Unknown
+                    },
+                );
+                if let Ok(next) = moved {
+                    self.state = next;
+                } else if let Some(result) = result {
+                    return self.define(
+                        result,
+                        AbstractValue::Permission(
+                            fresh_unknown_permission()
+                                .with_availability(PermissionAvailability::Consumed),
+                        ),
+                    );
+                }
+                Ok(())
+            }
             VirInstruction::PermissionAttach { parent, child } => {
                 let moved = self
                     .state

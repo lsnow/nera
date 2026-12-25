@@ -130,6 +130,31 @@ impl<'environment> TransferBuilder<'environment> {
         source_id: VirValueId,
     ) -> Result<(), TransferError> {
         let source = permission_fact(&self.state, source_id)?;
+        if self.state.composition_claims(source_id) {
+            let moved = self
+                .state
+                .try_replace(|s| s.move_composition(source_id, result.id, &mut Default::default()))
+                .is_ok();
+            self.require(
+                ResourceObligationKind::PredicateCarrierMovable {
+                    permission: source_id,
+                },
+                if moved {
+                    ObligationStatus::Proven
+                } else {
+                    ObligationStatus::Unknown
+                },
+            );
+            if moved {
+                return Ok(());
+            }
+            return self.define(
+                result,
+                AbstractValue::Permission(
+                    source.with_availability(PermissionAvailability::Consumed),
+                ),
+            );
+        }
         match self.state.move_predicate_carrier(source_id, result.id) {
             Ok(PredicateCarrierMove::Untracked) => {}
             moved => {

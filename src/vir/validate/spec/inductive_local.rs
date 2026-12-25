@@ -210,7 +210,7 @@ fn local_computation(unit: &crate::VirUnit, f: &crate::VirFunction) -> bool {
 
 /// Require a rooted DAG after removing only a local slot protocol's sole
 /// self edge. The ordinary SCC verifier still sees the actual recursive call.
-fn rooted_calls(unit: &crate::VirUnit) -> bool {
+pub(super) fn rooted_calls(unit: &crate::VirUnit) -> bool {
     use crate::VirInstruction as I;
     use std::collections::BTreeMap;
     let functions = &unit.runtime.functions;
@@ -236,7 +236,10 @@ fn rooted_calls(unit: &crate::VirUnit) -> bool {
             {
                 return false;
             }
-            if f.id == callee.id && crate::vir::inductive_interface::extraction_candidate(unit, f) {
+            if f.id == callee.id
+                && (crate::vir::inductive_interface::extraction_candidate(unit, f)
+                    || crate::vir::inductive_interface::position_drain(unit, f).is_some())
+            {
                 continue;
             }
             if f.id != unit.runtime.entry
@@ -304,7 +307,10 @@ fn owner_relay(unit: &crate::VirUnit, f: &crate::VirFunction, callee: &crate::Vi
 }
 
 /// Explicit invariant cuts or a checked destructive tail jump may break cycles.
-fn acyclic_between_invariants(unit: &crate::VirUnit, function: &crate::VirFunction) -> bool {
+pub(super) fn acyclic_between_invariants(
+    unit: &crate::VirUnit,
+    function: &crate::VirFunction,
+) -> bool {
     use crate::VirTerminator;
     use std::collections::BTreeMap;
     let cuts: std::collections::BTreeSet<_> = unit
@@ -377,7 +383,7 @@ fn covers_dag<T: Copy + Ord>(
     visited == incoming.len()
 }
 
-fn unchanged_interface(
+pub(super) fn unchanged_interface(
     unit: &crate::VirUnit,
     function: &crate::VirFunction,
     interfaces: &[&crate::VirPredicateInterface],

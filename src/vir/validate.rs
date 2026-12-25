@@ -2214,11 +2214,18 @@ fn validate_instruction(
             expect_permission(function, block, definitions, available, *left, span)?;
             expect_permission(function, block, definitions, available, *right, span)
         }
-        VirInstruction::PermissionAttach { parent, child } => {
+        VirInstruction::PermissionAttachAt { parent, child, .. }
+        | VirInstruction::PermissionAttach { parent, child } => {
             expect_permission(function, block, definitions, available, *parent, span)?;
             expect_permission(function, block, definitions, available, *child, span)
         }
-        VirInstruction::PermissionDetach {
+        VirInstruction::PermissionDetachAt {
+            parent,
+            pointer,
+            result,
+            ..
+        }
+        | VirInstruction::PermissionDetach {
             result,
             parent,
             pointer,

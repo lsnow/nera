@@ -4,9 +4,19 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
-- Added regression tests for the single-child ownership limit and for the
-  difference between explicit owner transfers in source and the transfers
-  executed during list operations. Two-child trees remain unsupported.
+- Added position-based ownership for recursive predicates with multiple
+  children. The verifier checks each child independently, including empty
+  positions, non-owning parent links and the original subtree permissions.
+- Added inferred owner transfers for supported list and tree operations.
+  Opaque list clients can match `take::Miss` and `take::Hit` directly.
+- Added parent-linked tree examples with single-root delivery, read-only
+  traversal, early returns and recursive destruction. Separate public operations
+  can return two newly constructed trees or transfer a branch between two
+  existing trees and return both original roots.
+- Updated HIR to V67, VIR to V73, the runtime dump to v29, resource summaries
+  to v210 and the relation kernel to v174.
+- Retained regression cases for the original single-slot limit and comparisons
+  between explicit transfers in source and transfers executed at runtime.
 
 - Added independent caller verification for opaque lists, including splitting
   and merging finite owner groups, traversing linked segments and destroying

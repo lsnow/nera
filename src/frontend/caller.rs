@@ -90,7 +90,7 @@ pub(crate) fn verify(
             .or_default()
             .push(t.span().start());
     }
-    lower::application(&mut ast, &imports, &mut calls, &identifiers, d)
+    lower::application(&mut ast, entry, &imports, &mut calls, &identifiers, d)
         .inspect_err(|_| d.import_sites(&declarations))?;
     // Only actual caller functions enter HIR/VIR. The proof unit is local
     // to this invocation; it has universally quantified inputs, not an ABI.

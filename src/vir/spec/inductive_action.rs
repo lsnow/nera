@@ -69,6 +69,28 @@ pub struct InductivePredicateAction<V, B> {
     pub kind: InductivePredicateActionKind<V, B>,
 }
 impl<V: Copy, B: Copy> InductivePredicateAction<V, B> {
+    /// An authority-free standalone Base in the branching profile. This
+    /// excludes step, helper and opaque requests, even with empty inputs.
+    pub(crate) fn position_base(&self) -> bool {
+        use InductivePredicateActionKind as K;
+        self.opened.is_empty()
+            && match &self.kind {
+                K::Fold {
+                    carrier: InductivePredicateCarrier::Base,
+                    witnesses,
+                } => witnesses.iter().all(Option::is_none),
+                K::Unfold {
+                    carrier: InductivePredicateCarrier::Base,
+                    witnesses,
+                } => witnesses.is_empty(),
+                K::Finish {
+                    head: None,
+                    tail: None,
+                } => true,
+                _ => false,
+            }
+    }
+
     pub(crate) fn uses_helper(&self) -> bool {
         matches!(
             self.kind,

@@ -30,6 +30,9 @@ impl PreparedCall {
     /// Read-only call evidence after checking the attached input. Never used
     /// to discover owners or decide which allocations can be retired.
     pub(in crate::verifier) fn attached_descendants(&self) -> Vec<AbstractAllocationId> {
+        if let Some(selected) = &self.positions {
+            return selected.members.iter().skip(1).map(|m| m.2).collect();
+        }
         self.hidden
             .iter()
             .filter_map(|id| {

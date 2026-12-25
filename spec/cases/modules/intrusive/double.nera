@@ -28,8 +28,7 @@ pub fn create()->Own<List> {
     fold Chain(last,nil,b);
     fold Chain(middle,nil,a);
     fold Chain(first,nil,nil);
-    attach_owner(middle,last);
-    attach_owner(first,middle);
+    // Deliver the whole sealed chain through its sole owner.
     return first;
 }
 
@@ -61,9 +60,8 @@ pub fn destroy(root:Own<List>,end:ptr<List>,before:ptr<List>)->u64
         unfold Chain(root,end,before);
         let saved=root.next;
         if saved!=end {
-            let rest=detach_owner(root,saved);
             free(root);
-            return destroy(rest,end,address);
+            return destroy(saved,end,address);
         } else {
             free(root);
             return 42;

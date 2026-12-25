@@ -41,13 +41,16 @@ fn search_conditional_result_keeps_the_selected_owner_and_the_other_live_list() 
             "{private}"
         );
     }
-    for (key, case, index) in [
+    for ((key, case, index), src) in [
         (42, ThereHit, 2),
         (11, Here, 1),
         (0, ThereMiss, 0),
         (99, ThereMiss, 0),
-    ] {
-        let app = FOUND.replace("left,42", &format!("left,{key}"));
+    ]
+    .into_iter()
+    .flat_map(|case| [FOUND, FOUND_MATCH].map(|src| (case, src)))
+    {
+        let app = src.replace("left,42", &format!("left,{key}"));
         let proof = application(&app)
             .verify_caller("found", &[provider.root()])
             .unwrap();

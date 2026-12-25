@@ -7,6 +7,7 @@ mod attachment;
 mod contract;
 #[cfg(test)]
 mod tests;
+mod transport;
 
 mod aggregate;
 mod assignment;
@@ -638,6 +639,7 @@ struct Lowerer<'hir> {
     abi_indirect_result: Option<HirLocalId>,
     memory: LoweredMemorySchema,
     known_drop_flags: BTreeMap<VirValueId, bool>,
+    descent_roots: BTreeMap<HirLocalId, HirLocalId>,
     next_loan: u32,
 }
 
@@ -844,6 +846,7 @@ impl<'hir> Lowerer<'hir> {
             abi_indirect_result,
             memory,
             known_drop_flags: BTreeMap::new(),
+            descent_roots: BTreeMap::new(),
             next_loan: 0,
         };
         lowerer.plan_aggregate_storage(body)?;
@@ -1068,6 +1071,7 @@ impl<'hir> Lowerer<'hir> {
             .into_iter()
             .collect::<Vec<_>>();
         let live_outs = statement_live_outs(block, &retained, &self.active_loop_liveness())?;
+        let mut transport = transport::Plan::default();
         for (index, (statement, live_after)) in block.statements.iter().zip(live_outs).enumerate() {
             if self.function.id != self.hir.entry_function_id()
                 && matches!(statement.kind, HirStatementKind::DetachOwner { .. })
@@ -1083,6 +1087,7 @@ impl<'hir> Lowerer<'hir> {
             if !self.cfg.has_open_block() {
                 return Err(invalid_hir(statement.span));
             }
+            transport.before(self, statement)?;
             // Only a complete initializer call: another operand in the same
             // expression must not lose a parent that it still needs.
             let cleanup = match &statement.kind {
@@ -1094,7 +1099,14 @@ impl<'hir> Lowerer<'hir> {
                 _ => None,
             };
             let previous = std::mem::replace(&mut self.call_cleanup, cleanup);
-            self.lower_statement(statement, block.span, &live_after)?;
+            if let HirStatementKind::AttachOwner { parent, child } = statement.kind
+                && let Some(prior) = block.statements[..index].last()
+                && let Some(field) = self.stored_position(parent, prior)
+            {
+                self.attach(parent, child, Some(field), statement.span)?;
+            } else {
+                self.lower_statement(statement, block.span, &live_after)?;
+            }
             self.call_cleanup = previous;
             if self.cfg.has_open_block() {
                 let parameters = &self
@@ -1221,24 +1233,13 @@ impl<'hir> Lowerer<'hir> {
                 self.lower_assign(destination, value, statement.span)
             }
             HirStatementKind::AttachOwner { parent, child } => {
-                let owner = |id| {
-                    self.lookup_local(id, statement.span)?
-                        .permission
-                        .ok_or_else(|| invalid_hir(statement.span))
-                };
-                self.emit(
-                    VirInstruction::PermissionAttach {
-                        parent: owner(*parent)?,
-                        child: owner(*child)?,
-                    },
-                    statement.span,
-                )?;
-                self.set_local_drop_flag(*child, false, statement.span)
+                self.attach(*parent, *child, None, statement.span)
             }
             HirStatementKind::DetachOwner {
                 parent,
                 pointer,
                 local,
+                ..
             } => self.lower_local_detach(*parent, *pointer, *local, statement.span),
             HirStatementKind::Free { pointer } => {
                 let pointer_type = self.local(*pointer, statement.span)?.ty;

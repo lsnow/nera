@@ -66,6 +66,7 @@ impl Elaborator {
     pub(super) fn elaborate_inductive_definition(
         &mut self,
         declaration: &AstPredicate,
+        local_positions: bool,
     ) -> Result<InductiveDefinition<HirTypeId>, FrontendFailure> {
         let AstPredicateBody::Inductive(cases) = &declaration.body else {
             unreachable!()
@@ -94,7 +95,11 @@ impl Elaborator {
             step,
         };
         definition
-            .validate(&SourceSchema(self), &mut LogicBudget::default())
+            .validate_positions(
+                &SourceSchema(self),
+                &mut LogicBudget::default(),
+                !local_positions,
+            )
             .map_err(|error| unsupported(declaration.span, definition_error(error)))?;
         Ok(definition)
     }
@@ -508,7 +513,7 @@ impl Elaborator {
     }
 }
 
-struct SourceSchema<'a>(&'a Elaborator);
+pub(in crate::frontend::hir) struct SourceSchema<'a>(pub(in crate::frontend::hir) &'a Elaborator);
 impl InductiveSchema<HirTypeId> for SourceSchema<'_> {
     fn address_type_valid(&self, pointee: HirTypeId) -> bool {
         self.0

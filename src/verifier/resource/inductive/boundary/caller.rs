@@ -11,6 +11,7 @@ mod tests;
 #[derive(Debug)]
 pub(in crate::verifier) struct PreparedCall {
     caller: ResourceState,
+    positions: Option<composition::reader::Selection>,
     // Only the unchanged-owner adapter can resume a suspended decomposition.
     resume: Option<(ResourceState, ConcatenationWitness)>,
     holder: PredicateHolder,
@@ -19,6 +20,29 @@ pub(in crate::verifier) struct PreparedCall {
     borrowed: Option<super::super::borrow::ClosedBorrow>,
     // Caller-owned, never a second input or part of the callee footprint.
     detached: Option<PredicateHolder>,
+}
+
+pub(in crate::verifier) fn prepare_positions(
+    caller: &ResourceState,
+    memory: &VirMemorySchema,
+    definition: &InductiveResourceDefinition,
+    parameters: &[VirValue],
+    binding: PredicateBinding,
+    budget: &mut LogicBudget,
+) -> Result<PreparedCall, PredicateError> {
+    let selected = composition::reader::Selection::prepare(
+        caller, memory, definition, parameters, binding, budget,
+    )?;
+    Ok(PreparedCall {
+        caller: caller.clone(),
+        resume: None,
+        holder: PredicateHolder(binding.pointer.get()),
+        head: selected.head.clone(),
+        positions: Some(selected),
+        hidden: vec![],
+        borrowed: None,
+        detached: None,
+    })
 }
 
 /// Accept the returned SSA coordinate instead of the original allocating
@@ -162,6 +186,7 @@ pub(in crate::verifier) fn prepare_with_frame<const UNCHANGED: bool>(
             caller, memory, definition, package, parameters, head, budget,
         )?,
         hidden,
+        positions: None,
         detached,
         borrowed: None,
     })
@@ -326,6 +351,11 @@ impl PreparedCall {
     /// permissions stay consumed; this view is never committed to the caller.
     pub(in crate::verifier) fn abi_view(&self) -> ResourceState {
         let mut view = self.caller.clone();
+        if let Some(selected) = &self.positions {
+            for (h, _, _) in &selected.members {
+                view.predicates.compositions.remove(h);
+            }
+        }
         view.predicates.inductive.remove(&self.holder);
         for id in &self.hidden {
             view.predicates.sealed_inductive.remove(id);
@@ -345,7 +375,8 @@ impl PreparedCall {
     /// Only a directly forwarded opaque owner anchors a caller-relative
     /// footprint. A concrete client or temporary concatenation is not a relay.
     pub(in crate::verifier) fn forwarded_owner(&self) -> Option<AbstractPointer> {
-        (self.resume.is_none()
+        (self.positions.is_none()
+            && self.resume.is_none()
             && self.borrowed.is_none()
             && matches!(
                 self.caller.predicates.inductive[&self.holder].construction,
@@ -555,6 +586,18 @@ impl PreparedCall {
         {
             return Err(invalid());
         }
+        if let Some(selected) = self.positions {
+            if self.resume.is_some()
+                || self.detached.is_some()
+                || self.head != selected.head
+                || !self.hidden.is_empty()
+            {
+                return Err(invalid());
+            }
+            return selected
+                .resume(&self.caller, self.holder, result, budget)
+                .map_err(InductiveCheckError::Resource);
+        }
         let imported = matches!(
             self.head.allocation,
             AbstractAllocationId::SummaryInstance { .. }
@@ -682,6 +725,7 @@ pub(in crate::verifier) fn prepare_borrow_call(
         holder,
         head: package.construction.carrier().unwrap().clone(),
         hidden,
+        positions: None,
         detached: None,
         borrowed: Some(borrowed),
     })

@@ -17,6 +17,14 @@ pub(crate) enum AddressOrigin {
         loan: crate::VirLoanId,
         depth: u32,
     },
+    // A direct, named descent from a shared cut of a branching package.
+    // Siblings must never compare equal merely because depth is the same.
+    PositionChild {
+        header: crate::VirBlockId,
+        instance: u64,
+        loan: crate::VirLoanId,
+        field: u32,
+    },
     // The frozen predecessor of a segment cut. It need not be live and
     // must never select a cursor view, even if it compares equal to a node.
     SegmentPrior {

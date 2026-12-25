@@ -1,0 +1,95 @@
+struct Node { key:u64, parent:ptr<Node>, left:ptr<Node>, right:ptr<Node>, }
+
+predicate Tree(root:ptr<Node>,end:ptr<Node>,prior:ptr<Node>) {
+    if (root==end) { }
+    else {
+        exists l:ptr<Node>=root.left;
+        exists r:ptr<Node>=root.right;
+        owns(root); initialized(root,0usize..1usize);
+        root.parent==prior;
+        Tree(l,end,root);
+        Tree(r,end,root);
+    }
+}
+
+fn main()->u64 {
+    let nil=null<Node>();
+    let first=make();
+    let second=make();
+    let x=first.left;
+    let from=&*x;
+    let saved=from.parent;
+    let original=from.right;
+    unfold Tree(first,nil,nil) as (branch,sibling);
+    let h=&raw mut *first;
+    assert saved==h;
+    unfold Tree(branch,nil,h) as (_,leaf);
+    let b=&raw mut *branch;
+    assert x==b;
+    first.left=nil;
+    branch.parent=nil;
+    fold Tree(first,nil,nil);
+    let remaining=first;
+    fold Tree(branch,nil,nil);
+    let moving=branch;
+
+    unfold Tree(second,nil,nil) as (other,kept);
+    let t=&raw mut *second;
+    let next=second.left;
+    unfold Tree(kept,nil,t);
+    let k=&raw mut *kept;
+    unfold Tree(moving,nil,nil);
+    assert kept.left==nil;
+    assert moving.parent==nil;
+    kept.left=b;
+    moving.parent=k;
+    fold Tree(moving,nil,k);
+    fold Tree(kept,nil,t);
+    fold Tree(second,nil,nil);
+    let joined=second;
+
+    let dest=joined.right;
+    let top=&*dest;
+    assert top.parent==t;
+    let moved=top.left;
+    let mid=&*moved;
+    assert mid.parent==dest;
+    let y=mid.right;
+    assert y==original;
+    let deep=&*y;
+    assert deep.parent==moved;
+    let value=deep.key;
+
+    unfold Tree(remaining,nil,nil);
+    unfold Tree(sibling,nil,h);
+    free(sibling); free(remaining);
+    unfold Tree(joined,nil,nil);
+    unfold Tree(other,nil,t) as (_,last);
+    unfold Tree(last,nil,next);
+    unfold Tree(kept,nil,t);
+    unfold Tree(moving,nil,k);
+    unfold Tree(leaf,nil,b);
+    free(last); free(other); free(leaf); free(moving); free(kept); free(joined);
+    return value;
+}
+
+fn make()->Own<Node> {
+    let nil=null<Node>();
+    let right=alloc<Node>(1);
+    let leaf=alloc<Node>(1);
+    let root=alloc<Node>(1);
+    let left=alloc<Node>(1);
+    let a=&raw mut *root;
+    let b=&raw mut *left;
+    let c=&raw mut *right;
+    let d=&raw mut *leaf;
+    root.key=1; root.parent=nil; root.left=b; root.right=c;
+    left.key=2; left.parent=a; left.left=nil; left.right=d;
+    right.key=3; right.parent=a; right.left=nil; right.right=nil;
+    leaf.key=42; leaf.parent=b; leaf.left=nil; leaf.right=nil;
+    fold Tree(leaf,nil,b);
+    fold Tree(right,nil,a);
+    fold Tree(left,nil,a);
+    fold Tree(root,nil,nil);
+    return root;
+}

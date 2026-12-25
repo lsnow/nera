@@ -14,7 +14,64 @@ use crate::verifier::{
 };
 use std::cell::RefCell;
 mod caller;
+use crate::verifier::inductive::composition::{drain, graft};
 pub(super) use caller::call;
+
+// Both structural protocols use the same production instruction transfer,
+// SSA projections, evidence limits and return checks. No list-specific
+// disposition is available on a branching path.
+enum Route {
+    Segment(Box<extraction::Path>),
+    Positions(Box<drain::Path>),
+    Graft(Box<graft::Path>),
+}
+impl Route {
+    fn state(&self) -> &ResourceState {
+        match self {
+            Self::Segment(p) => &p.state,
+            Self::Positions(p) => &p.state,
+            Self::Graft(p) => &p.state,
+        }
+    }
+    fn state_mut(&mut self) -> &mut ResourceState {
+        match self {
+            Self::Segment(p) => &mut p.state,
+            Self::Positions(p) => &mut p.state,
+            Self::Graft(p) => &mut p.state,
+        }
+    }
+    fn blocks(&mut self) -> Vec<VirBlockId> {
+        std::mem::take(match self {
+            Self::Segment(p) => &mut p.blocks,
+            Self::Positions(p) => &mut p.blocks,
+            Self::Graft(p) => &mut p.blocks,
+        })
+    }
+    fn transport(&mut self, i: &I) -> Option<()> {
+        match self {
+            Self::Segment(p) => p.transport(i),
+            Self::Positions(p) => p.transport(i),
+            Self::Graft(p) => p.transport(i),
+        }
+    }
+    fn edge(&mut self, target: &crate::VirBlockTarget, b: &VirBasicBlock) -> Option<()> {
+        let renames = target
+            .arguments
+            .iter()
+            .zip(&b.parameters)
+            .map(|(a, v)| (*a, v.id))
+            .collect::<Vec<_>>();
+        *self.state_mut() = self.state().project_cfg_case(&renames).ok()?;
+        Some(())
+    }
+    fn export(&self, values: &[VirValueId]) -> Option<BTreeSet<AbstractAllocationId>> {
+        match self {
+            Self::Segment(p) => p.export(values),
+            Self::Positions(p) => p.export(),
+            Self::Graft(p) => p.export(values),
+        }
+    }
+}
 
 pub(super) fn analyze(
     program: &ResolvedVirUnit<'_>,
@@ -25,17 +82,72 @@ pub(super) fn analyze(
     entry: &ResourceState,
 ) -> Option<FunctionCfgAnalysis> {
     crate::verifier::work::count(|w| w.cfg_attempts = w.cfg_attempts.saturating_add(1));
-    let (removal, insertion, paths, predicate) =
-        if crate::vir::inductive_interface::insertion_predicate(program.as_unit(), f).is_some() {
-            let (proof, paths) = extraction::insertion_paths(program, f, entry)?;
-            let predicate = proof.predicate;
-            (None, Some(proof), paths, predicate)
-        } else {
-            let (proof, paths) = extraction::paths(program, f, entry)?;
-            let predicate = proof.predicate;
-            (Some(proof), None, paths, predicate)
-        };
-    let count = if removal.is_some() { 5 } else { 2 };
+    let mut graft = None;
+    let (removal, insertion, drain, paths, predicate) = if let Some(predicate) =
+        crate::vir::inductive_interface::position_transfer(program.as_unit(), f)
+    {
+        let (proof, paths) = graft::paths(program, f, entry, config.max_guarded_cases_per_block)?;
+        graft = Some(proof);
+        (
+            None,
+            None,
+            None,
+            paths.into_iter().map(Box::new).map(Route::Graft).collect(),
+            predicate,
+        )
+    } else if let Some(predicate) =
+        crate::vir::inductive_interface::position_drain(program.as_unit(), f)
+    {
+        let (proof, paths) = drain::paths(program, f, entry, config.max_guarded_cases_per_block)?;
+        (
+            None,
+            None,
+            Some(proof),
+            paths
+                .into_iter()
+                .map(Box::new)
+                .map(Route::Positions)
+                .collect::<Vec<_>>(),
+            predicate,
+        )
+    } else if crate::vir::inductive_interface::insertion_predicate(program.as_unit(), f).is_some() {
+        let (proof, paths) = extraction::insertion_paths(program, f, entry)?;
+        let predicate = proof.predicate;
+        (
+            None,
+            Some(proof),
+            None,
+            paths
+                .into_iter()
+                .map(Box::new)
+                .map(Route::Segment)
+                .collect(),
+            predicate,
+        )
+    } else {
+        let (proof, paths) = extraction::paths(program, f, entry)?;
+        let predicate = proof.predicate;
+        (
+            Some(proof),
+            None,
+            None,
+            paths
+                .into_iter()
+                .map(Box::new)
+                .map(Route::Segment)
+                .collect(),
+            predicate,
+        )
+    };
+    let count = if graft.is_some() {
+        4
+    } else if let Some(p) = &drain {
+        p.exits.len()
+    } else if removal.is_some() {
+        5
+    } else {
+        2
+    };
     if paths.len() != count || config.max_guarded_cases_per_block < paths.len() {
         return None;
     }
@@ -64,7 +176,46 @@ pub(super) fn analyze(
     let AbstractValue::Pointer(root) = *entry.value(blocks[&f.entry].parameters[0].id)? else {
         return None;
     };
-    if let Some(insert) = &insertion {
+    if graft.is_some() {
+        for slot in [0, 2, 4] {
+            let AbstractValue::Pointer(p) = *entry.value(blocks[&f.entry].parameters[slot].id)?
+            else {
+                return None;
+            };
+            let AbstractProvenance::Known(id) = p.provenance() else {
+                return None;
+            };
+            let size = entry.allocation(id)?.size_bytes();
+            for kind in [summary::EffectKind::Read, summary::EffectKind::Write] {
+                if slot == 4 && kind == summary::EffectKind::Read {
+                    continue;
+                }
+                journal.record(summary::EffectEvent {
+                    kind,
+                    pointer: Some(p),
+                    range: crate::AbstractByteRange::Exact(crate::ByteRange::new(0, size).ok()?),
+                });
+            }
+        }
+    } else if let Some(proof) = &drain {
+        // The route checker restricts all memory operations to this whole
+        // root. Projection lifts these conservative bounds to every child.
+        let size = entry.allocations().values().next()?.size_bytes();
+        for kind in [
+            summary::EffectKind::Read,
+            summary::EffectKind::Write,
+            summary::EffectKind::Free,
+        ] {
+            journal.record(summary::EffectEvent {
+                kind,
+                pointer: Some(root),
+                range: crate::AbstractByteRange::Exact(crate::ByteRange::new(0, size).ok()?),
+            });
+        }
+        if proof.descents.is_empty() {
+            return None;
+        }
+    } else if let Some(insert) = &insertion {
         let AbstractValue::Pointer(item) = *entry.value(blocks[&f.entry].parameters[2].id)? else {
             return None;
         };
@@ -74,7 +225,7 @@ pub(super) fn analyze(
     }
     let mut descent = None;
     for mut path in paths {
-        let route = std::mem::take(&mut path.blocks);
+        let route = path.blocks();
         for (at, &id) in route.iter().enumerate() {
             crate::verifier::work::count(|w| w.block_visits = w.block_visits.saturating_add(1));
             visits += 1;
@@ -86,7 +237,7 @@ pub(super) fn analyze(
                 .entry(id)
                 .or_insert_with(|| vec![Vec::new(); b.instructions.len() + 1]);
             let case_ordinal = block[0].len();
-            block[0].push(path.state.clone());
+            block[0].push(path.state().clone());
             for (index, op) in b.instructions.iter().enumerate() {
                 let location = VirLocation::Instruction {
                     function: f.id,
@@ -125,7 +276,10 @@ pub(super) fn analyze(
                     Some(())
                 };
                 match &op.instruction {
-                    I::PermissionAttach { parent, .. } | I::PermissionDetach { parent, .. } => {
+                    I::PermissionAttach { parent, .. }
+                    | I::PermissionDetach { parent, .. }
+                    | I::PermissionAttachAt { parent, .. }
+                    | I::PermissionDetachAt { parent, .. } => {
                         path.transport(&op.instruction)?;
                         add(ResourceObligation::new(
                             ResourceObligationKind::PredicateCarrierMovable {
@@ -140,8 +294,11 @@ pub(super) fn analyze(
                         results,
                         target,
                     } => {
-                        let interface = removal.as_ref()?;
-                        if location != interface.descent {
+                        if !removal.as_ref().is_some_and(|e| location == e.descent)
+                            && !drain
+                                .as_ref()
+                                .is_some_and(|p| p.descents.contains_key(&location))
+                        {
                             return None;
                         }
                         let binding = if let Some(proposal) = &registry.proposing {
@@ -150,15 +307,20 @@ pub(super) fn analyze(
                             let hypothesis = registry.get(target)?;
                             if !registry.is_inductive(&target.symbol)
                                 || hypothesis.state != summary::SummaryState::Hypothesis
-                                || hypothesis.extraction.as_ref() != Some(interface)
+                                || hypothesis.extraction != removal
+                                || hypothesis.drain != drain
                             {
                                 return None;
                             }
                             hypothesis.binding.clone()
                         };
                         let contract = contracts.get(target.contract)?;
-                        let (_, checks) =
-                            contract::check_preconditions(&path.state, arguments, contract, config);
+                        let (_, checks) = contract::check_preconditions(
+                            path.state(),
+                            arguments,
+                            contract,
+                            config,
+                        );
                         for c in checks {
                             add(ResourceObligation::new(
                                 ResourceObligationKind::CallContractPrecondition {
@@ -170,7 +332,7 @@ pub(super) fn analyze(
                                 op.source_span,
                             ))?;
                         }
-                        let observation = CallObservation {
+                        let mut observation = CallObservation {
                             finding: Some(VerifierFinding::runtime(
                                 program,
                                 location,
@@ -178,23 +340,39 @@ pub(super) fn analyze(
                             )?),
                             case_ordinal: 0,
                             instance_site: sites[&(id, index)],
-                            guard: path.state.path_condition().clone(),
+                            guard: path.state().path_condition().clone(),
                             dependency: Some(binding),
                             arguments: arguments
                                 .iter()
-                                .map(|&a| (a, path.state.value(a).copied()))
+                                .map(|&a| (a, path.state().value(a).copied()))
                                 .collect(),
                             concatenation: None,
                             mapping_loss: None,
                             worlds: vec![],
                         };
-                        let suffix = substitution(&path.state, path.remainder()?, true)?;
-                        path.descend(arguments, results)?;
+                        let suffix = match &mut path {
+                            Route::Graft(_) => return None,
+                            Route::Segment(p) => {
+                                let suffix = substitution(&p.state, p.remainder()?, true)?;
+                                p.descend(arguments, results)?;
+                                suffix
+                            }
+                            Route::Positions(p) => {
+                                let input =
+                                    substitution(&p.state, observation.arguments[0].1?, false)?;
+                                p.descend(
+                                    *drain.as_ref()?.descents.get(&location)?,
+                                    arguments,
+                                    results,
+                                )?;
+                                input
+                            }
+                        };
                         let result = results
                             .iter()
-                            .map(|v| path.state.value(v.id).copied())
+                            .map(|v| path.state().value(v.id).copied())
                             .collect::<Option<Vec<_>>>()?;
-                        if contract::check_postconditions(&path.state, &result, contract)
+                        if contract::check_postconditions(path.state(), &result, contract)
                             .iter()
                             .any(|c| !c.status.is_proven())
                         {
@@ -202,7 +380,7 @@ pub(super) fn analyze(
                         }
                         add(ResourceObligation::new(
                             ResourceObligationKind::PredicateInterfaceValid {
-                                predicate: interface.predicate,
+                                predicate,
                                 ensures: false,
                             },
                             ObligationStatus::Proven,
@@ -215,45 +393,67 @@ pub(super) fn analyze(
                             ObligationStatus::Proven,
                             op.source_span,
                         ))?;
-                        let (prior, worlds) =
-                            descent.get_or_insert_with(|| (observation.clone(), Vec::new()));
-                        if *prior != observation {
-                            return None;
-                        }
-                        // A direct child with a nonempty Rest cannot be a singleton.
-                        // Cover each remaining candidate exit in its own namespace.
-                        for (i, (case, _)) in interface.exits.iter().enumerate() {
-                            if *case == Case::Singleton
-                                || matches!(case, Case::Here | Case::ThereHit)
-                                    != (path.case == Some(Case::ThereHit))
-                            {
-                                continue;
+                        match &path {
+                            Route::Graft(_) => return None,
+                            Route::Positions(_) => {
+                                let interface = drain.as_ref()?;
+                                for i in 0..count {
+                                    observation.worlds.push(summary::audit::WorldInstantiation {
+                                        alternative: 0,
+                                        return_evidence: i,
+                                        entry_links: vec![],
+                                        exit_links: vec![],
+                                        guard: vec![],
+                                        resources: vec![suffix.clone()],
+                                        effects: interface.effects.clone(),
+                                        results: result.clone(),
+                                    });
+                                }
+                                journal.call(&f.name, CallSummaryOutcome::Inductive, observation);
                             }
-                            let mut resources = vec![substitution(
-                                &path.state,
-                                observation.arguments[0].1?,
-                                false,
-                            )?];
-                            if path.case == Some(Case::ThereHit) {
-                                resources.push(substitution(&path.state, result[0], true)?);
-                            } else {
-                                resources.push(suffix.clone());
+                            Route::Segment(path) => {
+                                let interface = removal.as_ref()?;
+                                let (prior, worlds) = descent
+                                    .get_or_insert_with(|| (observation.clone(), Vec::new()));
+                                if *prior != observation {
+                                    return None;
+                                }
+                                // A direct child with a nonempty Rest cannot be a singleton.
+                                // Cover each remaining candidate exit in its own namespace.
+                                for (i, (case, _)) in interface.exits.iter().enumerate() {
+                                    if *case == Case::Singleton
+                                        || matches!(case, Case::Here | Case::ThereHit)
+                                            != (path.case == Some(Case::ThereHit))
+                                    {
+                                        continue;
+                                    }
+                                    let mut resources = vec![substitution(
+                                        &path.state,
+                                        observation.arguments[0].1?,
+                                        false,
+                                    )?];
+                                    if path.case == Some(Case::ThereHit) {
+                                        resources.push(substitution(&path.state, result[0], true)?);
+                                    } else {
+                                        resources.push(suffix.clone());
+                                    }
+                                    worlds.push(summary::audit::WorldInstantiation {
+                                        alternative: 0,
+                                        return_evidence: i,
+                                        entry_links: vec![],
+                                        exit_links: vec![],
+                                        guard: vec![],
+                                        resources,
+                                        effects: interface.effects.clone(),
+                                        results: result.clone(),
+                                    });
+                                }
                             }
-                            worlds.push(summary::audit::WorldInstantiation {
-                                alternative: 0,
-                                return_evidence: i,
-                                entry_links: vec![],
-                                exit_links: vec![],
-                                guard: vec![],
-                                resources,
-                                effects: interface.effects.clone(),
-                                results: result.clone(),
-                            });
                         }
                     }
                     _ => {
                         let t = transfer::transfer_instruction_with_loans_and_memory(
-                            &path.state,
+                            path.state(),
                             op,
                             memory,
                             config.relation_limits,
@@ -289,7 +489,7 @@ pub(super) fn analyze(
                                 ordinal,
                                 &op.instruction,
                                 memory,
-                                &path.state,
+                                path.state(),
                                 t.states.first(),
                                 o,
                             )
@@ -298,7 +498,7 @@ pub(super) fn analyze(
                                 relations.push(r);
                             }
                         }
-                        path.state = t.states.into_iter().next()?;
+                        *path.state_mut() = t.states.into_iter().next()?;
                     }
                 }
                 if let Some(evidence) = (crate::verifier::provenance::Capture {
@@ -308,7 +508,7 @@ pub(super) fn analyze(
                     outcome_ordinal: 0,
                     instruction: &op.instruction,
                     before: block[index].last()?,
-                    after: &path.state,
+                    after: path.state(),
                     obligations: &obligations[prior_checks..]
                         .iter()
                         .map(CfgObligation::obligation)
@@ -328,7 +528,7 @@ pub(super) fn analyze(
                 {
                     return None;
                 }
-                block[index + 1].push(path.state.clone());
+                block[index + 1].push(path.state().clone());
             }
             let next = route.get(at + 1).copied();
             let span = b.terminator.source_span;
@@ -349,7 +549,7 @@ pub(super) fn analyze(
                     let target = if yes { then_target } else { else_target };
                     if then_target.block == else_target.block
                         || Some(target.block) != next
-                        || !path.state.narrow_bool_value(*condition, yes)
+                        || !path.state_mut().narrow_bool_value(*condition, yes)
                     {
                         return None;
                     }
@@ -362,7 +562,7 @@ pub(super) fn analyze(
                     };
                     let t = transfer_return(
                         id,
-                        &path.state,
+                        path.state(),
                         values,
                         &exports,
                         &BTreeMap::new(),
@@ -394,7 +594,7 @@ pub(super) fn analyze(
                         block: id,
                         source_span: span,
                         state: t.state,
-                        observation_state: Some(path.state.clone()),
+                        observation_state: Some(path.state().clone()),
                         field_exports: BTreeMap::new(),
                         values: t.values,
                     });
@@ -444,7 +644,9 @@ pub(super) fn analyze(
         );
     }
     Some(FunctionCfgAnalysis {
+        graft,
         insertion,
+        drain,
         extraction: removal,
         closure_audited: false,
         loop_candidate_attempts: vec![],

@@ -1,4 +1,4 @@
-vir-unit-v72
+vir-unit-v73
 memory {
 target little pointer 8/8 usize 8/8
 type type0 = unit layout layout0 capabilities copy/trivial-drop/resource-free/sized

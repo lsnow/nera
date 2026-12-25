@@ -55,6 +55,11 @@ pub struct BranchEvaluation<T, A: Ord, P> {
     pub child_arguments: Option<Vec<BranchValue<T, A, P>>>,
 }
 
+pub(crate) struct PositionEvaluation<T, A: Ord, P> {
+    pub witnesses: Vec<BranchValue<T, A, P>>,
+    pub children: Vec<Vec<BranchValue<T, A, P>>>,
+}
+
 impl<T: Copy + Eq> InductiveDefinition<T> {
     /// Instantiate child actuals from observations of an already held step.
     /// Unlike introduction this does not prove the branch's pure constraints.
@@ -144,6 +149,50 @@ impl<T: Copy + Eq> InductiveDefinition<T> {
     ) -> Result<BranchEvaluation<T, A, P>, BranchError> {
         self.validate(schema, budget)
             .map_err(BranchError::Definition)?;
+        let mut result =
+            self.evaluate_validated(schema, branch, parameters, supplied, observations, budget)?;
+        Ok(BranchEvaluation {
+            branch,
+            witnesses: result.witnesses,
+            child_arguments: result.children.pop(),
+        })
+    }
+
+    /// One shared witness environment for every declared child. No explicit
+    /// witness overrides in the local composition profile.
+    pub(crate) fn evaluate_positions<A: Ord + Clone, P: Clone>(
+        &self,
+        schema: &impl InductiveSchema<T>,
+        branch: BranchId,
+        parameters: &[BranchValue<T, A, P>],
+        observations: &impl BranchObservations<T, A, P>,
+        budget: &mut LogicBudget,
+    ) -> Result<PositionEvaluation<T, A, P>, BranchError> {
+        self.validate_positions(schema, budget, false)
+            .map_err(BranchError::Definition)?;
+        let n = match branch {
+            BranchId::Step => self.step.witnesses.len(),
+            BranchId::Base => self.base.witnesses.len(),
+        };
+        self.evaluate_validated(
+            schema,
+            branch,
+            parameters,
+            &vec![None; n],
+            observations,
+            budget,
+        )
+    }
+
+    fn evaluate_validated<A: Ord + Clone, P: Clone>(
+        &self,
+        schema: &impl InductiveSchema<T>,
+        branch: BranchId,
+        parameters: &[BranchValue<T, A, P>],
+        supplied: &[Option<BranchValue<T, A, P>>],
+        observations: &impl BranchObservations<T, A, P>,
+        budget: &mut LogicBudget,
+    ) -> Result<PositionEvaluation<T, A, P>, BranchError> {
         let body = match branch {
             BranchId::Base => &self.base,
             BranchId::Step => &self.step,
@@ -201,20 +250,19 @@ impl<T: Copy + Eq> InductiveDefinition<T> {
                 return Err(BranchError::Constraint(index as u32));
             }
         }
-        let child_arguments = body
+        let children = body
             .children
-            .first()
+            .iter()
             .map(|terms| {
                 terms
                     .iter()
                     .map(|t| context.term(t, budget))
                     .collect::<Result<Vec<_>, _>>()
             })
-            .transpose()?;
-        Ok(BranchEvaluation {
-            branch,
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(PositionEvaluation {
             witnesses: context.witnesses,
-            child_arguments,
+            children,
         })
     }
 }

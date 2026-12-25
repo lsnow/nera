@@ -20,6 +20,17 @@ impl Lowerer<'_> {
         }
         let HirPlaceBase::Local(raw) = place.base;
         let pointer = self.lookup_local(raw, span)?;
+        if let Some(root) = self.descent_roots.get(&raw) {
+            return Ok(LoweredAddress {
+                pointer: pointer.value,
+                permission: self
+                    .lookup_local(*root, span)?
+                    .permission
+                    .ok_or_else(|| invalid_hir(span))?,
+                metadata: None,
+                ty: place.ty,
+            });
+        }
         let body = self.function.body().ok_or_else(|| invalid_hir(span))?;
         let mut candidates = body.locals.iter().filter_map(|local| {
             if !self.active_scopes.contains(&local.scope) {

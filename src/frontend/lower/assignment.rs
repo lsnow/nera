@@ -533,6 +533,7 @@ fn apply_ready(memory: &VirMemorySchema, state: &mut FlowState, instruction: &Vi
         | VirInstruction::Load { result, .. }
         | VirInstruction::EnumDiscriminant { result, .. }
         | VirInstruction::PermissionJoin { result, .. }
+        | VirInstruction::PermissionDetachAt { result, .. }
         | VirInstruction::PermissionDetach { result, .. }
         | VirInstruction::PermissionMove { result, .. } => {
             state.values.insert(result.id, ValueFact::Unknown);
@@ -984,6 +985,7 @@ fn apply_ready(memory: &VirMemorySchema, state: &mut FlowState, instruction: &Vi
         | VirInstruction::LoanEndAuthority { .. }
         | VirInstruction::DropOwn { .. }
         | VirInstruction::Free { .. }
+        | VirInstruction::PermissionAttachAt { .. }
         | VirInstruction::PermissionAttach { .. }
         | VirInstruction::Check { .. } => {}
     }

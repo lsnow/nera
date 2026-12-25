@@ -306,6 +306,8 @@ impl SummaryTransferContext<'_> {
             | I::PointerOffset { .. }
             | I::PermissionSplit { .. }
             | I::PermissionJoin { .. }
+            | I::PermissionAttachAt { .. }
+            | I::PermissionDetachAt { .. }
             | I::PermissionAttach { .. }
             | I::PermissionDetach { .. }
             | I::PermissionMove { .. }

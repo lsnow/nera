@@ -13,7 +13,9 @@ impl<'a> HirVisitor<'a> for Written {
     fn visit_statement(&mut self, stmt: &'a HirStatement) {
         match stmt.kind {
             HirStatementKind::AttachOwner { .. } => self.attach += 1,
-            HirStatementKind::DetachOwner { .. } => self.detach += 1,
+            HirStatementKind::DetachOwner {
+                inferred: false, ..
+            } => self.detach += 1,
             _ => walk_statement(self, stmt),
         }
     }
@@ -53,8 +55,8 @@ fn check(frontend: &FrontendOutput, expected: &[(&str, usize, usize)], trace: &s
             .unwrap();
         let b = f.blocks.iter().find(|b| b.id == e.block).unwrap();
         let op = match b.instructions[i as usize].instruction {
-            I::PermissionAttach { .. } => '+',
-            I::PermissionDetach { .. } => '-',
+            I::PermissionAttach { .. } | I::PermissionAttachAt { .. } => '+',
+            I::PermissionDetach { .. } | I::PermissionDetachAt { .. } => '-',
             I::Free { .. } => '!',
             _ => continue,
         };
@@ -85,6 +87,54 @@ fn explicit_owner_transport_distinguishes_written_sites_from_executed_operations
         &[("destroy", 0, 1), ("main", 2, 0)],
         "main:++ destroy:-!-!!",
     );
+    let trees = CompilerSession::single(
+        SourceFile::from_text(
+            "input.nera",
+            include_str!("../../../spec/cases/verify/intrusive-tree-factory.nera"),
+        ),
+        Default::default(),
+    );
+    check(
+        trees.analyze("input.nera").unwrap().frontend(),
+        &[("main", 0, 0), ("make", 0, 0)],
+        "make:++++++ main:---++---++++-!!-----!!!!!!",
+    );
+    let destroy = CompilerSession::single(
+        SourceFile::from_text(
+            "input.nera",
+            include_str!("../../../spec/cases/verify/intrusive-tree-destroy.nera"),
+        ),
+        Default::default(),
+    );
+    check(
+        destroy.analyze("input.nera").unwrap().frontend(),
+        &[("destroy", 0, 0), ("main", 0, 0), ("make", 0, 0)],
+        "make:++++ destroy:---!!!-!!",
+    );
+    let walk = CompilerSession::single(
+        SourceFile::from_text(
+            "input.nera",
+            include_str!("../../../spec/cases/verify/intrusive-tree-walk.nera"),
+        ),
+        Default::default(),
+    );
+    check(
+        walk.analyze("input.nera").unwrap().frontend(),
+        &[("main", 0, 0), ("make", 0, 0), ("walk", 0, 0)],
+        "make:++++ main:----!!!!!",
+    );
+    let empty = CompilerSession::single(
+        SourceFile::from_text(
+            "input.nera",
+            include_str!("../../../spec/cases/verify/intrusive-tree-empty.nera"),
+        ),
+        Default::default(),
+    );
+    check(
+        empty.analyze("input.nera").unwrap().frontend(),
+        &[("empty", 0, 0), ("main", 0, 0), ("make", 0, 0)],
+        "make:+ main:-!!",
+    );
     fn module(name: &str, source: &str) -> SourceInput {
         SourceInput::new(name, SourceFile::from_text(format!("{name}.nera"), source))
     }
@@ -97,10 +147,83 @@ fn explicit_owner_transport_distinguishes_written_sites_from_executed_operations
         .unwrap();
         session.analyze(name).unwrap()
     };
-    let double = pair(
+    let garden = pair(
+        module(
+            "nursery",
+            include_str!("../../../spec/cases/modules/intrusive/nursery.nera"),
+        ),
+        "garden",
+        include_str!("../../../spec/cases/modules/intrusive/garden.nera"),
+    );
+    check(
+        garden.frontend(),
+        &[
+            ("create", 0, 0),
+            ("destroy", 0, 0),
+            ("graft", 1, 1),
+            ("main", 0, 0),
+            ("walk", 0, 0),
+        ],
+        "create:++++ graft:-+ destroy:!--!!--!!!",
+    );
+    let harvest = pair(
+        module(
+            "orchard",
+            include_str!("../../../spec/cases/modules/intrusive/orchard.nera"),
+        ),
+        "harvest",
+        include_str!("../../../spec/cases/modules/intrusive/harvest.nera"),
+    );
+    check(
+        harvest.frontend(),
+        &[
+            ("destroy", 0, 0),
+            ("main", 0, 0),
+            ("transplant", 0, 0),
+            ("walk", 0, 0),
+        ],
+        "transplant:+++++---++--+++ destroy:-!!-!---!!!!",
+    );
+    let grove = pair(
+        module(
+            "forest",
+            include_str!("../../../spec/cases/modules/intrusive/forest.nera"),
+        ),
+        "grove",
+        include_str!("../../../spec/cases/modules/intrusive/grove.nera"),
+    );
+    check(
+        grove.frontend(),
+        &[
+            ("create", 0, 0),
+            ("destroy", 0, 0),
+            ("main", 0, 0),
+            ("walk", 0, 0),
+        ],
+        "create:++++++++ destroy:---!!!-!!---!!!-!!",
+    );
+    let inferred = pair(
         module(
             "double",
             include_str!("../../../spec/cases/modules/intrusive/double.nera"),
+        ),
+        "held",
+        include_str!("../../../spec/cases/modules/intrusive/held.nera"),
+    );
+    check(
+        inferred.frontend(),
+        &[
+            ("create", 0, 0),
+            ("destroy", 0, 0),
+            ("main", 0, 0),
+            ("walk", 0, 0),
+        ],
+        "create:++++ destroy:-!-!!-!-!!",
+    );
+    let double = pair(
+        module(
+            "double",
+            include_str!("../../../tests/support/double-explicit.nera"),
         ),
         "held",
         include_str!("../../../spec/cases/modules/intrusive/held.nera"),
@@ -115,24 +238,65 @@ fn explicit_owner_transport_distinguishes_written_sites_from_executed_operations
         ],
         "create:++++ destroy:-!-!!-!-!!",
     );
-    let move_node = pair(
-        module(
-            "relocate",
-            include_str!("../../../spec/cases/modules/intrusive/relocate.nera"),
+    for (client, written) in [
+        (
+            include_str!("../../../tests/support/found-explicit.nera"),
+            1,
         ),
-        "rehome",
-        include_str!("../../../spec/cases/modules/intrusive/rehome.nera"),
-    );
-    check(
-        move_node.frontend(),
-        &[
-            ("create", 3, 0),
-            ("destroy", 0, 1),
-            ("empty", 1, 0),
-            ("insert", 3, 1),
-            ("main", 0, 3),
-            ("take", 6, 3),
-        ],
-        "create:+++ empty:+ take:---++-++ main:- insert:-++ take:--++ destroy:-!-!! take:--++ main:-! destroy:-!!",
-    );
+        (
+            include_str!("../../../spec/cases/modules/intrusive/found.nera"),
+            0,
+        ),
+    ] {
+        let selected = pair(
+            module(
+                "search",
+                include_str!("../../../spec/cases/modules/intrusive/search.nera"),
+            ),
+            "found",
+            client,
+        );
+        check(
+            selected.frontend(),
+            &[
+                ("create", 3, 0),
+                ("destroy", 0, 1),
+                ("main", 0, written),
+                ("take", 6, 3),
+                ("walk", 0, 0),
+            ],
+            "create:++++++ take:---++-++ main:-! destroy:-!-!-!!-!-!!",
+        );
+    }
+    for (client, written) in [
+        (
+            include_str!("../../../tests/support/rehome-explicit.nera"),
+            3,
+        ),
+        (
+            include_str!("../../../spec/cases/modules/intrusive/rehome.nera"),
+            0,
+        ),
+    ] {
+        let move_node = pair(
+            module(
+                "relocate",
+                include_str!("../../../spec/cases/modules/intrusive/relocate.nera"),
+            ),
+            "rehome",
+            client,
+        );
+        check(
+            move_node.frontend(),
+            &[
+                ("create", 3, 0),
+                ("destroy", 0, 1),
+                ("empty", 1, 0),
+                ("insert", 3, 1),
+                ("main", 0, written),
+                ("take", 6, 3),
+            ],
+            "create:+++ empty:+ take:---++-++ main:- insert:-++ take:--++ destroy:-!-!! take:--++ main:-! destroy:-!!",
+        );
+    }
 }

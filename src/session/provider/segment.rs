@@ -90,6 +90,38 @@ pub(super) fn keyed_component(
         })
 }
 
+// Accept only one recursive consumer with independently checked factories
+// and readers of the same definition. This is not an SCC authorization.
+pub(super) fn branching_component(
+    program: &ResolvedVirUnit<'_>,
+    hir: Option<&HirProgram>,
+    members: &[VirFunctionId],
+) -> bool {
+    use crate::vir::inductive_interface::{position_drain, segment_factory, segment_reader};
+    let (Some(hir), [id]) = (hir, members) else {
+        return false;
+    };
+    let unit = program.as_unit();
+    let functions = program.runtime().functions;
+    let Some(drain) = functions.iter().find(|f| f.id == *id) else {
+        return false;
+    };
+    let Some(predicate) = position_drain(unit, drain) else {
+        return false;
+    };
+    let Some(decl) = hir.predicate(crate::HirPredicateId::new(predicate.get())) else {
+        return false;
+    };
+    functions.iter().all(|f| {
+        hir.function_by_id(HirFunctionId::new(f.id.get()))
+            .is_some_and(|h| h.visibility == HirVisibility::Public && h.module == decl.module)
+            && (f.id == *id
+                || segment_factory(unit, f) == Some(predicate)
+                || crate::vir::inductive_interface::position_transfer(unit, f) == Some(predicate)
+                || segment_reader(unit, f.id, predicate))
+    })
+}
+
 pub(super) fn discharged(f: &VirFunction, verified: &FunctionVerification) -> bool {
     audit(
         f,

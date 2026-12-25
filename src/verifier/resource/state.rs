@@ -756,6 +756,7 @@ impl ResourceState {
             predicates: PredicateLedger {
                 extraction: self.predicates.extraction.clone(),
                 finite: predicates.instances,
+                compositions: self.predicates.compositions.clone(),
                 inductive: self.predicates.inductive.clone(),
                 sealed_inductive: self.predicates.sealed_inductive.clone(),
             },
@@ -832,6 +833,7 @@ impl ResourceState {
             predicates: PredicateLedger {
                 extraction: self.predicates.extraction.clone(),
                 finite: predicates.instances,
+                compositions: self.predicates.compositions.clone(),
                 inductive: self.predicates.inductive.clone(),
                 sealed_inductive: self.predicates.sealed_inductive.clone(),
             },

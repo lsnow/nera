@@ -7,6 +7,9 @@ impl ResourceState {
         source: VirValueId,
         pointer: AbstractPointer,
     ) -> Option<(PredicateHolder, AbstractPermission)> {
+        if self.composition_claims(source) {
+            return self.composition_to_store(source, pointer);
+        }
         if self.inductive_carrier_claims(source) != 0 {
             return self.inductive_carrier_to_store(source, pointer);
         }
@@ -47,6 +50,9 @@ impl ResourceState {
         allocation: AbstractAllocationId,
         key: ResourcePayloadKey,
     ) -> bool {
+        if self.composition_claims(source) {
+            return self.store_composition(source, allocation, key).is_ok();
+        }
         if self.inductive_carrier_claims(source) != 0 {
             return self.store_inductive_carrier(source, allocation, key);
         }

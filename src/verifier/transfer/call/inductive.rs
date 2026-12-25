@@ -122,6 +122,7 @@ impl TransferBuilder<'_> {
                 let forwarded = prepared.forwarded_owner();
                 let witness = prepared.concatenation().cloned();
                 let descendants = if interface.consumes_segment
+                    || interface.branching()
                     || matches!(
                         root,
                         crate::verifier::AbstractAllocationId::SummaryInstance { .. }

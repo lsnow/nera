@@ -162,6 +162,9 @@ fn matches_contract(f: &AstFunction, protocol: usize, action: Action, imports: &
         | Action::PackageMerge { .. }
         | Action::SegmentRelease(_)
         | Action::SegmentReturn
+        | Action::TreeReturn
+        | Action::TreePair(_)
+        | Action::TreeTransfer(_)
         | Action::SegmentInsert
         | Action::SegmentExtract
         | Action::PackageRelease => return false,

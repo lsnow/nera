@@ -892,6 +892,17 @@ pub(super) fn check_postconditions(
         .copied()
         .map(|resource| (resource, AbstractAllocationId::new(resource.get())))
         .collect();
+    check_mapped_postconditions(state, values, contract, seed)
+}
+
+/// At a caller the returned buffer permission must name the precise storage
+/// established by the precondition, not the callee's External coordinate.
+pub(super) fn check_mapped_postconditions(
+    state: &ResourceState,
+    values: &[AbstractValue],
+    contract: &InstantiatedContract,
+    seed: ResourceInstantiation,
+) -> Vec<ContractCheck> {
     check_contract_state(
         state,
         &values.iter().copied().map(Some).collect::<Vec<_>>(),

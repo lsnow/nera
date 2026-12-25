@@ -1003,7 +1003,7 @@ struct Interpreter {
     loan_frame_instances: allocation_instance::RuntimeInstanceSequence,
     allocations: BTreeMap<u64, Allocation>,
     // Keyed by a whole owner's allocation instance, never an address operand.
-    attachments: BTreeMap<u64, VirRuntimePermission>,
+    attachments: BTreeMap<u64, BTreeMap<Option<u32>, VirRuntimePermission>>,
     trace: Vec<VirTraceEvent>,
 }
 
@@ -2386,14 +2386,33 @@ impl Interpreter {
                 frame.insert(*result, VirRuntimeValue::Permission(joined), span)
             }
             VirInstruction::PermissionAttach { parent, child } => {
-                self.attach(frame, *parent, *child, span)
+                self.attach(frame, *parent, None, *child, span)
             }
             VirInstruction::PermissionDetach {
                 parent,
                 pointer,
                 result,
-            } => self.detach(frame, *parent, *pointer, *result, span),
+            } => self.detach(frame, *parent, None, *pointer, *result, span),
+            VirInstruction::PermissionAttachAt {
+                parent,
+                field,
+                child,
+            } => {
+                self.check_positioned_transport(frame, loan_shadow, *parent, span)?;
+                self.check_positioned_transport(frame, loan_shadow, *child, span)?;
+                self.attach(frame, *parent, Some(*field), *child, span)
+            }
+            VirInstruction::PermissionDetachAt {
+                parent,
+                field,
+                pointer,
+                result,
+            } => {
+                self.check_positioned_transport(frame, loan_shadow, *parent, span)?;
+                self.detach(frame, *parent, Some(*field), *pointer, *result, span)
+            }
             VirInstruction::PermissionMove { result, source } => {
+                self.check_positioned_transport(frame, loan_shadow, *source, span)?;
                 let loan_authority = frame.loan_authority(*source);
                 let permission = frame.consume_permission(*source, span)?;
                 frame.insert(*result, VirRuntimeValue::Permission(permission), span)?;
@@ -4610,11 +4629,13 @@ fn check_loan_instruction_access(
                 source_span,
             )
         }
-        VirInstruction::PermissionAttach { parent, child } => {
+        VirInstruction::PermissionAttachAt { parent, child, .. }
+        | VirInstruction::PermissionAttach { parent, child } => {
             shadow.check_owner_transport(frame, *parent, source_span)?;
             shadow.check_owner_transport(frame, *child, source_span)
         }
-        VirInstruction::PermissionDetach { parent, .. } => {
+        VirInstruction::PermissionDetachAt { parent, .. }
+        | VirInstruction::PermissionDetach { parent, .. } => {
             shadow.check_owner_transport(frame, *parent, source_span)
         }
         VirInstruction::PermissionSplit { source, .. } => {

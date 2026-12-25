@@ -8,6 +8,35 @@ const SOURCE: &str = "struct Node { value:u64, next:ptr<Node>, }
     predicate Seed(p:ptr<Node>) { owns(p); initialized(p,0usize..1usize); }
     fn main()->u64 { return 0; }";
 
+#[test]
+fn composition_rechecks_descent_order_owner_inputs_and_lexical_uses() {
+    let base = accepted_program(include_str!(
+        "../../../../spec/cases/verify/intrusive-compose.nera"
+    ));
+    let valid = program_tables(&base);
+    assert!(hir_from_tables(valid).is_ok());
+    for case in 0..5 {
+        let mut bad = program_tables(&base);
+        let crate::HirPredicateActionKind::Compose {
+            head,
+            arguments,
+            positions,
+            ..
+        } = &mut bad.specs.predicate_actions[2].kind
+        else {
+            panic!()
+        };
+        match case {
+            0 => positions.reverse(),
+            1 => positions[0].0 = 0,
+            2 => positions[0].1 = Some(arguments[1]),
+            3 => *head = arguments[1],
+            _ => positions[0].1 = None,
+        }
+        assert!(hir_from_tables(bad).is_err(), "case {case}");
+    }
+}
+
 fn definition(node: HirTypeId, word: HirTypeId) -> InductiveDefinition<HirTypeId> {
     InductiveDefinition {
         parameters: vec![

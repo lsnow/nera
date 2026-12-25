@@ -4,7 +4,8 @@ use nera::{
     source::{SourceDatabase, SourceInput},
 };
 pub const RELOCATE: &str = include_str!("../../spec/cases/modules/intrusive/relocate.nera");
-pub const REHOME: &str = include_str!("../../spec/cases/modules/intrusive/rehome.nera");
+pub const REHOME: &str = include_str!("rehome-explicit.nera");
+pub const REHOME_MATCH: &str = include_str!("../../spec/cases/modules/intrusive/rehome.nera");
 pub fn rehome(provider: &str, client: &str) -> CompilerSession {
     CompilerSession::modules(
         db(&[("relocate", provider), ("rehome", client)]),
@@ -12,6 +13,11 @@ pub fn rehome(provider: &str, client: &str) -> CompilerSession {
         "rehome::main",
     )
     .unwrap()
+}
+pub fn same_match() -> String {
+    REHOME_MATCH
+        .replace("insert(right,item)", "insert(rest,item)")
+        .replace("take(rest,42)", "take(right,42)")
 }
 pub fn rehome_same() -> String {
     REHOME
@@ -109,7 +115,8 @@ pub fn take({tail}"
     )
 }
 pub const SEARCH: &str = include_str!("../../spec/cases/modules/intrusive/search.nera");
-pub const FOUND: &str = include_str!("../../spec/cases/modules/intrusive/found.nera");
+pub const FOUND: &str = include_str!("found-explicit.nera");
+pub const FOUND_MATCH: &str = include_str!("../../spec/cases/modules/intrusive/found.nera");
 pub fn search(provider: &str, client: &str) -> CompilerSession {
     CompilerSession::modules(
         db(&[("search", provider), ("found", client)]),
@@ -139,8 +146,48 @@ pub fn again(key: u64) -> String {
 }}\n"
     )
 }
+/// The saved coordinate names the child needed at the tail call.
+pub fn inferred_drain(src: &str) -> String {
+    src.lines()
+        .filter(|s| {
+            !s.trim_start().starts_with("attach_owner(")
+                && !s.contains("let rest=detach_owner(root,saved);")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("(rest,end,address,last)", "(saved,end,address,last)")
+}
+
+pub const DOUBLE_EXPLICIT: &str = include_str!("double-explicit.nera");
 pub const DOUBLE: &str = include_str!("../../spec/cases/modules/intrusive/double.nera");
 pub const HELD: &str = include_str!("../../spec/cases/modules/intrusive/held.nera");
+pub fn garden(provider: &str, client: &str) -> CompilerSession {
+    CompilerSession::modules(
+        db(&[("nursery", provider), ("garden", client)]),
+        Default::default(),
+        "garden::main",
+    )
+    .unwrap()
+}
+
+pub fn harvest(provider: &str, client: &str) -> CompilerSession {
+    CompilerSession::modules(
+        db(&[("orchard", provider), ("harvest", client)]),
+        Default::default(),
+        "harvest::main",
+    )
+    .unwrap()
+}
+
+pub fn grove(provider: &str, client: &str) -> CompilerSession {
+    CompilerSession::modules(
+        db(&[("forest", provider), ("grove", client)]),
+        Default::default(),
+        "grove::main",
+    )
+    .unwrap()
+}
+
 pub fn held(provider: &str, client: &str) -> CompilerSession {
     CompilerSession::modules(
         db(&[("double", provider), ("held", client)]),
@@ -168,10 +215,6 @@ pub fn longer_double() -> String {
         .replace(
             "fold PrivatePath(last,nil,b);",
             "fold PrivatePath(last,nil,d); fold PrivatePath(extra,nil,b);",
-        )
-        .replace(
-            "attach_owner(middle,last);",
-            "attach_owner(extra,last); attach_owner(middle,extra);",
         )
         .replace("return 42;", "return 43;")
 }

@@ -15,6 +15,8 @@ pub(super) enum Action {
     PackageCreate,
     PackageMove(usize),
     PackageSplit(usize),
+    TreePair(usize),
+    TreeTransfer(usize),
     PackageMerge {
         second: usize,
         dest: usize,
@@ -22,6 +24,7 @@ pub(super) enum Action {
     PackageRelease,
     SegmentRelease(usize),
     SegmentReturn,
+    TreeReturn,
     SegmentExtract,
     SegmentInsert,
 }
@@ -76,6 +79,7 @@ impl Imports {
             if module.summary.opaque_types().contains(&key) {
                 if module.summary.contracts().packages.contains(&key)
                     || module.summary.contracts().segments.contains(&key)
+                    || module.summary.contracts().trees.contains(&key)
                 {
                     protocols.push(Protocol {
                         ty: local.into(),
@@ -259,6 +263,84 @@ fn package_action(
         (m.summary.opaque_types().contains(key) && m.summary.contracts().packages.contains(key))
             .then_some(index)
     };
+    if matches!(
+        exit,
+        SealedExit::TreePairCreated | SealedExit::TreeTransferred
+    ) {
+        let Ty::Nominal(dest) = &f.result else {
+            return None;
+        };
+        let product = products.iter().position(|(k, _)| k == dest)?;
+        let [(_, a), (_, b)] = &products[product].1;
+        let key = &protocols[*a].nominal;
+        if *exit == SealedExit::TreeTransferred {
+            let owner = Ty::Own(Box::new(Ty::Nominal(key.clone())));
+            return (a == b
+                && f.parameters == [owner.clone(), owner]
+                && m.summary.contracts().products.contains_key(dest)
+                && m.summary.contracts().trees.contains(key)
+                && m.summary.opaque_types().contains(key)
+                && e.may_free.is_empty()
+                && e.may_read == [Input(0), Input(1)].into()
+                && e.may_write == [Input(0), Input(1), ResultBuffer(0)].into())
+            .then_some((*a, Action::TreeTransfer(product)));
+        }
+        return (a == b
+            && f.parameters.is_empty()
+            && m.summary.contracts().products.contains_key(dest)
+            && m.summary.contracts().trees.contains(key)
+            && m.summary.opaque_types().contains(key)
+            && e.may_free.is_empty()
+            && e.may_write == [Fresh, ResultBuffer(0)].into()
+            && e.may_read.iter().all(|x| *x == Fresh))
+        .then_some((*a, Action::TreePair(product)));
+    }
+    if matches!(
+        exit,
+        SealedExit::TreeCreated | SealedExit::TreeReturned | SealedExit::TreeReleased
+    ) {
+        let (ty, action) = match (f.parameters.as_slice(), &f.result, exit) {
+            ([], Ty::Own(t), SealedExit::TreeCreated)
+                if e.may_free.is_empty() && touched.clone().all(|x| *x == Fresh) =>
+            {
+                (t, Action::PackageCreate)
+            }
+            ([Ty::Own(t)], Ty::Integer(I::U64), SealedExit::TreeReleased)
+                if e.may_free == [Input(0)].into() && touched.clone().all(|x| *x == Input(0)) =>
+            {
+                (t, Action::PackageRelease)
+            }
+            (
+                [
+                    Ty::Own(t),
+                    Ty::RawPointer { pointee: end, .. },
+                    Ty::RawPointer { pointee: prior, .. },
+                    Ty::Integer(I::U64),
+                    Ty::Integer(I::U64),
+                ],
+                Ty::Own(dest),
+                SealedExit::TreeReturned,
+            ) if t == dest
+                && t == end
+                && t == prior
+                && e.may_free.is_empty()
+                && e.may_write.is_empty()
+                && e.may_read.iter().all(|x| *x == Input(0)) =>
+            {
+                (t, Action::TreeReturn)
+            }
+            _ => return None,
+        };
+        let Ty::Nominal(key) = ty.as_ref() else {
+            return None;
+        };
+        let index = protocols
+            .iter()
+            .position(|p| p.predicate.is_none() && &p.nominal == key)?;
+        return (m.summary.opaque_types().contains(key)
+            && m.summary.contracts().trees.contains(key))
+        .then_some((index, action));
+    }
     if matches!(
         exit,
         SealedExit::SegmentCreated

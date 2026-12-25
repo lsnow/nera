@@ -361,6 +361,8 @@ impl FunctionReturnState {
 pub struct FunctionCfgAnalysis {
     pub(super) insertion: Option<super::inductive::extraction::Insertion>,
     pub(crate) extraction: Option<super::summary::ExtractionSummary>,
+    pub(crate) drain: Option<super::summary::DrainSummary>,
+    pub(super) graft: Option<super::summary::GraftSummary>,
     closure_audited: bool,
     loop_candidate_attempts: Vec<LoopCandidateAttempt>,
     pub(crate) summary_events: super::summary::EffectJournal,
@@ -979,8 +981,10 @@ pub(super) fn analyze_function_cfg_with_summaries(
     }
     supplied.seed_scalar_origins();
     if let Some(registry) = registry
-        && crate::vir::inductive_interface::insertion_predicate(program.as_unit(), function)
+        && (crate::vir::inductive_interface::insertion_predicate(program.as_unit(), function)
             .is_some()
+            || crate::vir::inductive_interface::position_transfer(program.as_unit(), function)
+                .is_some())
         && let Some(proof) =
             extraction::analyze(program, function, contracts, config, registry, &supplied)
     {
@@ -988,7 +992,9 @@ pub(super) fn analyze_function_cfg_with_summaries(
     }
     if let Some(registry) = registry
         && (registry.proposing.is_some() || registry.is_inductive(&function.name))
-        && crate::vir::inductive_interface::extraction_candidate(program.as_unit(), function)
+        && (crate::vir::inductive_interface::extraction_candidate(program.as_unit(), function)
+            || crate::vir::inductive_interface::position_drain(program.as_unit(), function)
+                .is_some())
     {
         return extraction::analyze(program, function, contracts, config, registry, &supplied)
             .ok_or(CfgAnalysisError::ContractInstantiation);
@@ -1329,6 +1335,8 @@ fn analyze_function_cfg_attempt(
     Ok(FunctionCfgAnalysis {
         insertion: None,
         extraction: None,
+        drain: None,
+        graft: None,
         closure_audited,
         loop_candidate_attempts: Vec::new(),
         summary_events: summary_events.into_inner(),
@@ -2032,9 +2040,7 @@ fn evaluate_block_step(
                         values,
                     )
                     .map(|(factory, view)| {
-                        predicate_exports
-                            .attached
-                            .extend(factory.allocations().skip(1));
+                        predicate_exports.attached.extend(factory.attached());
                         return_view = view;
                     });
                     obligations.push(cfg_obligation(

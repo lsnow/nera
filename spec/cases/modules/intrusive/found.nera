@@ -8,20 +8,18 @@ use search::destroy;
 fn main()->u64 {
     let left=create();
     let right=create();
-    let h=&raw mut *left;
-    let answer=take(left,42);
-    let addr=&raw mut *answer;
-    if addr==h {
-        let missed=destroy(answer,null<List>(),null<List>());
-        let other=destroy(right,null<List>(),null<List>());
-        return 0;
-    } else {
-        let rest=detach_owner(answer,h);
-        let item=answer;
-        free(item);
-        let shorter=walk(rest,null<List>(),null<List>(),8);
-        let done=destroy(right,null<List>(),null<List>());
-        let value=destroy(shorter,null<List>(),null<List>());
-        return value;
+    match take(left,42) {
+        take::Miss(intact) => {
+            let missed=destroy(intact,null<List>(),null<List>());
+            let other=destroy(right,null<List>(),null<List>());
+            return 0;
+        },
+        take::Hit(rest,item) => {
+            free(item);
+            let shorter=walk(rest,null<List>(),null<List>(),8);
+            let done=destroy(right,null<List>(),null<List>());
+            let value=destroy(shorter,null<List>(),null<List>());
+            return value;
+        },
     }
 }

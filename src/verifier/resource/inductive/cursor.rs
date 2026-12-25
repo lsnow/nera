@@ -1,4 +1,4 @@
-//! A restoring cut in a sealed, finite, single-tail segment. The existential
+//! A restoring cut in a sealed segment or a shared branching path. The existential
 //! prefix and suffix are a decomposition of ONE package, not two extra owners.
 //! A window extends only through a live, unchanged predecessor's recursive
 //! field and a proved Step guard. Each view owes its full, original snapshot;
@@ -46,8 +46,7 @@ struct Segment<'a> {
     record: &'a InductiveInstance,
     head: &'a step::HeadCarrier,
     end: AbstractPointer,
-    link: ByteRange,
-    cell: VirMemoryAccess,
+    links: Vec<(u32, ByteRange, VirMemoryAccess)>,
     access: VirMemoryAccess,
     back: Option<BackLink>,
 }
@@ -93,15 +92,62 @@ impl ResourceState {
         }
         closed::check_ledger(self, record, budget).ok()?;
         let definition = &record.definition.body;
-        let segment = traversal_shape(definition)?;
-        let shape = definition
-            .validate(
+        let positions = definition
+            .validate_positions(
                 &crate::vir::inductive_schema::Schema(&record.memory),
                 budget,
+                false,
             )
             .ok()?;
+        let shape = positions.first()?;
+        // An arbitrary cut is either Base or Step. Every possible Step
+        // preserves the same end, and supplies the *current* root as prior
+        // at every strict child. No sibling or last-coordinate equality.
+        let (end_slot, before_slot, back_field, last_slot) = if positions.len() == 1 {
+            let segment = traversal_shape(definition)?;
+            if segment.field != shape.child_field || segment.ty != shape.pointee {
+                return None;
+            }
+            (
+                segment.end,
+                segment.before,
+                segment.back_field,
+                segment.last,
+            )
+        } else {
+            use InductiveTerm::{Field, Parameter};
+            let [relation] = definition.step.relations.as_slice() else {
+                return None;
+            };
+            let field = match (&relation.left, &relation.right) {
+                (Field { root: 0, field }, Parameter(2))
+                | (Parameter(2), Field { root: 0, field })
+                    if relation.equal =>
+                {
+                    *field
+                }
+                _ => return None,
+            };
+            if shape.root != 0
+                || shape.endpoint != Parameter(1)
+                || definition.parameters.len() != 3
+                || definition
+                    .parameters
+                    .iter()
+                    .any(|p| p.ty != LogicType::Address(shape.pointee))
+                || positions.iter().any(|s| s.child_field == field)
+                || !definition
+                    .step
+                    .children
+                    .iter()
+                    .all(|args| matches!(args.as_slice(), [_, Parameter(1), Parameter(0)]))
+            {
+                return None;
+            }
+            (1, Some(2), Some(field), None)
+        };
         let BranchValue::Address { value: end, .. } =
-            witness::value(record.arguments.get(segment.end)?, budget).ok()?
+            witness::value(record.arguments.get(end_slot)?, budget).ok()?
         else {
             return None;
         };
@@ -109,12 +155,20 @@ impl ResourceState {
             retired_back_link: None,
             state: self,
             memory: &record.memory,
-            shape: &shape,
+            shape,
             head: None,
         };
-        let (ty, link, cell) = observations.address_cell(segment.field).ok()?;
-        let back = if let Some(before) = segment.before {
-            let (pointee, range, cell) = observations.address_cell(segment.back_field?).ok()?;
+        let ty = shape.pointee;
+        let mut links = Vec::new();
+        for position in &positions {
+            let (target, range, cell) = observations.address_cell(position.child_field).ok()?;
+            if target != ty {
+                return None;
+            }
+            links.push((position.child_field, range, cell));
+        }
+        let back = if let Some(before) = before_slot {
+            let (pointee, range, cell) = observations.address_cell(back_field?).ok()?;
             let mut address =
                 |index: usize| match witness::value(record.arguments.get(index)?, budget).ok()? {
                     BranchValue::Address { value, .. } => Some(value),
@@ -127,7 +181,7 @@ impl ResourceState {
                 range,
                 cell,
                 before: address(before)?,
-                last: match segment.last {
+                last: match last_slot {
                     Some(index) => Some(address(index)?),
                     None => None,
                 },
@@ -135,12 +189,11 @@ impl ResourceState {
         } else {
             None
         };
-        (ty == segment.ty && shape.pointee == ty).then_some(Segment {
+        Some(Segment {
             record,
             head,
             end,
-            link,
-            cell,
+            links,
             access: ty,
             back,
         })
@@ -278,13 +331,9 @@ impl ResourceState {
             && self.allocation(view).is_none()
             && self.allocations.values().all(|a| a.cursor.is_none())
             && next.has_address_identity()
-            && next.address_origin
-                == Some(AddressOrigin::SegmentCut {
-                    header,
-                    instance,
-                    loan,
-                    depth: 1,
-                })
+            && segment.links.iter().any(|&(field, _, _)| {
+                next.address_origin == Some(segment.successor(header, instance, loan, 0, field))
+            })
             && self.loan(loan).is_some_and(|l| {
                 l.provenance() == AbstractProvenance::Known(view)
                     && l.activity() == LoanActivity::Ended
@@ -319,6 +368,8 @@ impl ResourceState {
         };
         let layout = memory.layout(access.layout)?;
         if !source.has_address_identity()
+            || (segment.links.len() > 1
+                && (depth != 0 || effect.kind != crate::VirLoanKind::Shared))
             || segment.record.id.0 != instance
             || segment.head.binding?.permission != effect.source_permission
             || memory != &segment.record.memory
@@ -358,6 +409,31 @@ impl ResourceState {
 }
 
 impl Segment<'_> {
+    fn successor(
+        &self,
+        header: VirBlockId,
+        instance: u64,
+        loan: VirLoanId,
+        depth: u32,
+        field: u32,
+    ) -> AddressOrigin {
+        if self.links.len() > 1 {
+            AddressOrigin::PositionChild {
+                header,
+                instance,
+                loan,
+                field,
+            }
+        } else {
+            AddressOrigin::SegmentCut {
+                header,
+                instance,
+                loan,
+                depth: depth + 1,
+            }
+        }
+    }
+
     // A window can only grow at its right edge. A second borrow of the same
     // depth, a gap, or a link modified before its child is reserved fails.
     // Distinctness follows by Step separation, never by comparing addresses.
@@ -422,7 +498,7 @@ impl Segment<'_> {
             return None;
         }
         view.cursor = Some(Box::new(slot));
-        let next = slot.coordinate(slot.depth.checked_add(1)?);
+        slot.depth.checked_add(1)?;
         if let Some(back) = &self.back {
             let prior = match slot.depth.checked_sub(1) {
                 Some(previous) => slot.coordinate(previous),
@@ -441,13 +517,12 @@ impl Segment<'_> {
                 return None;
             }
         }
-        view.record_address_content(
-            self.link,
-            self.cell,
-            StoredAddress::Symbolic(next).pointer(),
-        );
-        if view.address_content(self.link, self.cell)?.address_origin != Some(next) {
-            return None;
+        for &(field, range, cell) in &self.links {
+            let next = self.successor(slot.header, slot.instance, slot.anchor, slot.depth, field);
+            view.record_address_content(range, cell, StoredAddress::Symbolic(next).pointer());
+            if view.address_content(range, cell)?.address_origin != Some(next) {
+                return None;
+            }
         }
         Some(view)
     }

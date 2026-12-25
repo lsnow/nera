@@ -1,14 +1,22 @@
 //! Intrusive lists, scalar exports and independently verified sealed packages.
+#[path = "support/composition.rs"]
+mod composition;
+#[path = "intrusive/conditional.rs"]
+mod conditional;
 #[path = "intrusive/double.rs"]
 mod double_tests;
 #[path = "intrusive/enclosed.rs"]
 mod enclosed_tests;
 #[path = "support/intrusive.rs"]
 mod fixture;
+#[path = "intrusive/inferred.rs"]
+mod inferred;
 #[path = "intrusive/package.rs"]
 mod package_tests;
 #[path = "support/parent_tree.rs"]
 mod parent_tree;
+#[path = "intrusive/positions.rs"]
+mod positions;
 #[path = "intrusive/relocate.rs"]
 mod relocate_tests;
 #[path = "intrusive/search.rs"]
@@ -19,6 +27,22 @@ mod splice_tests;
 mod stream_tests;
 #[path = "intrusive/tree_baseline.rs"]
 mod tree_baseline;
+#[path = "intrusive/tree_destroy.rs"]
+mod tree_destroy;
+#[path = "intrusive/tree_empty.rs"]
+mod tree_empty;
+#[path = "intrusive/tree_factory.rs"]
+mod tree_factory;
+#[path = "intrusive/tree_graft.rs"]
+mod tree_graft;
+#[path = "intrusive/tree_move.rs"]
+mod tree_move;
+#[path = "intrusive/tree_product.rs"]
+mod tree_product;
+#[path = "intrusive/tree_public.rs"]
+mod tree_public;
+#[path = "intrusive/tree_walk.rs"]
+mod tree_walk;
 use ObligationStatus::{Refuted, Unknown};
 use ResourceObligationKind as K;
 use fixture::*;

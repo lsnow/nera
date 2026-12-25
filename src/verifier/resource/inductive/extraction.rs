@@ -13,6 +13,7 @@ mod caller;
 mod induction;
 pub use caller::{ExtractionBoundary, OutputSites, replay_extraction_boundary};
 pub(in crate::verifier) use induction::{
+    Path,
     insert::{Insertion, insertion_paths},
     paths,
 };
@@ -24,7 +25,7 @@ pub use step::Case;
 use step::{Frame, Term};
 mod boundary;
 pub(in crate::verifier::resource) use boundary::Obligation;
-pub(in crate::verifier) use boundary::begin;
+pub(in crate::verifier) use boundary::{Call, begin};
 mod transition;
 pub(super) use transition::Residual;
 pub(in crate::verifier) use transition::insert;

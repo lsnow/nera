@@ -145,11 +145,13 @@ pub enum HirVersion {
     V65,
     /// Finite resource groups can constrain initialized raw fields.
     V66,
+    /// Local multi-position compositions and attributed owner recovery.
+    V67,
 }
 
 impl HirVersion {
     /// The only supported in-memory schema. Older tags are not compatibility modes.
-    pub const CURRENT: Self = Self::V66;
+    pub const CURRENT: Self = Self::V67;
 
     /// Manifest numbering starts at 1. Tags are contiguous and append-only;
     /// keep their historical zero-based Rust discriminants unchanged.
@@ -2683,6 +2685,8 @@ mod version_tests {
             HirVersion::V62,
             HirVersion::V63,
             HirVersion::V64,
+            HirVersion::V65,
+            HirVersion::V66,
         ] {
             assert_eq!(format!("{old:?}"), format!("V{}", old.schema_number()));
             program.version = old;

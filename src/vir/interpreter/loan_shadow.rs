@@ -840,8 +840,17 @@ impl RuntimeLoanShadow {
     ) -> Result<(), VirExecutionError> {
         self.reject_permission_transform(frame, permission, span)?;
         let owner = frame.permission(permission, span)?;
+        self.check_transport_allocation(owner.allocation, permission, span)
+    }
+
+    pub(super) fn check_transport_allocation(
+        &self,
+        allocation: u64,
+        permission: VirValueId,
+        span: ByteSpan,
+    ) -> Result<(), VirExecutionError> {
         if let Some((&loan, _)) = self.loans.iter().find(|(_, loan)| {
-            loan.allocation == owner.allocation && loan.activity != RuntimeLoanActivity::Ended
+            loan.allocation == allocation && loan.activity != RuntimeLoanActivity::Ended
         }) {
             return Err(error(
                 VirExecutionErrorKind::LoanAccessConflict { loan, permission },

@@ -89,6 +89,7 @@ impl SummaryRegistry {
                                 candidates.values().any(|s| {
                                     s.binding.function == c.function
                                         && s.extraction == c.extraction
+                                        && s.drain == c.drain
                                         && s.normal_returns == c.normal_returns
                                 })
                             })
@@ -203,6 +204,9 @@ impl SummaryRegistry {
                 .as_ref()
                 .is_none_or(|proof| summary.factory_world(proof.allocations().count()))
             && (summary.insertion.is_none() || summary.insertion_worlds())
+            && (summary.graft.is_none() || summary.graft_worlds())
+            && (summary.drain.is_none()
+                || (super::drain::profile(summary) && summary.recursion.is_some()))
             && (summary.extraction.is_none()
                 || (super::extraction::profile(summary) && summary.recursion.is_some()))
             && (summary.inductive.is_none()

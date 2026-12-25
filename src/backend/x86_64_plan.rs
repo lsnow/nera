@@ -914,6 +914,8 @@ impl FunctionPlanner<'_> {
                 }
                 VirInstruction::PermissionSplit { .. }
                 | VirInstruction::PermissionJoin { .. }
+                | VirInstruction::PermissionAttachAt { .. }
+                | VirInstruction::PermissionDetachAt { .. }
                 | VirInstruction::PermissionAttach { .. }
                 | VirInstruction::PermissionDetach { .. }
                 | VirInstruction::PermissionMove { .. } => {
@@ -1866,6 +1868,7 @@ fn instruction_results(instruction: &VirInstruction) -> Vec<VirValue> {
         | VirInstruction::PointerOffset { result, .. }
         | VirInstruction::RawAddress { result, .. }
         | VirInstruction::PermissionJoin { result, .. }
+        | VirInstruction::PermissionDetachAt { result, .. }
         | VirInstruction::PermissionDetach { result, .. }
         | VirInstruction::PermissionMove { result, .. } => vec![*result],
         VirInstruction::ResourceTake {
@@ -1942,6 +1945,7 @@ fn instruction_results(instruction: &VirInstruction) -> Vec<VirValue> {
         | VirInstruction::ObjectDrop { .. }
         | VirInstruction::EnumSetDiscriminant { .. }
         | VirInstruction::Free { .. }
+        | VirInstruction::PermissionAttachAt { .. }
         | VirInstruction::PermissionAttach { .. }
         | VirInstruction::LoanEnd { .. }
         | VirInstruction::LoanEndAuthority { .. }

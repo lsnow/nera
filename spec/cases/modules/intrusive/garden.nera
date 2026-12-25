@@ -1,0 +1,20 @@
+module garden;
+use nursery::Node;
+use nursery::Roots;
+use nursery::create;
+use nursery::walk;
+use nursery::graft;
+use nursery::destroy;
+
+fn main()->u64 {
+    let a=create();
+    let b=create();
+    let pair=graft(a,b);
+    let joined=pair.joined;
+    let remaining=pair.remaining;
+    let visited=walk(joined,null<Node>(),null<Node>(),70,8);
+    let rest=walk(remaining,null<Node>(),null<Node>(),42,8);
+    let done=destroy(rest);
+    let value=destroy(visited);
+    return value;
+}

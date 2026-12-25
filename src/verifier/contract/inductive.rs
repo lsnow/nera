@@ -33,6 +33,10 @@ struct Concatenation {
 }
 
 impl Interface {
+    pub(in crate::verifier) fn branching(&self) -> bool {
+        self.definition.body.step.children.len() > 1
+    }
+
     pub(in crate::verifier) fn is_borrowed(&self) -> bool {
         self.ensures.as_ref().is_some_and(|post| post.in_place)
     }
@@ -67,6 +71,19 @@ impl Interface {
         arguments: &[VirValueId],
         budget: &mut LogicBudget,
     ) -> Result<boundary::PreparedCall, PredicateError> {
+        if self.branching() {
+            if self.ensures.is_none() || self.is_borrowed() || self.concatenation.is_some() {
+                return Err(PredicateError::InvalidBinding);
+            }
+            return boundary::caller::prepare_positions(
+                caller,
+                &self.memory,
+                &self.definition,
+                &self.entry_parameters(arguments)?,
+                binding(&self.requires, arguments)?,
+                budget,
+            );
+        }
         if let Some(rule) = &self.concatenation {
             let actuals = rule
                 .slots

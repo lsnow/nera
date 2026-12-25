@@ -56,6 +56,11 @@ impl ResourceState {
         let Some(AbstractValue::Pointer(pointer)) = self.value(effect.source_pointer) else {
             return Err(invalid());
         };
+        if !self.predicates.compositions.is_empty() {
+            return self
+                .begin_position_read(memory, effect, access, budget)
+                .map_err(InductiveCheckError::Resource);
+        }
         if matches!(
             pointer.address_origin,
             Some(AddressOrigin::SegmentCut { .. })
@@ -207,6 +212,9 @@ impl ResourceState {
         &mut self,
         loan: crate::VirLoanId,
     ) -> Result<(), PredicateError> {
+        if !self.predicates.compositions.is_empty() {
+            return self.end_position_read(loan);
+        }
         let mut matches = self
             .predicates
             .inductive

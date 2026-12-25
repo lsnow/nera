@@ -131,7 +131,9 @@ fn segment_factory_replays_the_real_substitution_and_checks_the_entire_frame_ato
         );
     }
     for case in 0..10 {
-        let mut damaged = proof.clone();
+        let Factory::Chain(mut damaged) = proof.clone() else {
+            panic!()
+        };
         let mut map = mapped.clone();
         let mut input = before.clone();
         match case {
@@ -322,7 +324,10 @@ fn double_all_backlinks_and_both_exit_worlds_are_mandatory() {
     };
     let create = find(SegmentExit::Created);
     let walk = find(SegmentExit::Returned);
-    let (back, _) = create.factory.as_ref().unwrap().back_link().unwrap();
+    let Factory::Chain(spine) = create.factory.as_ref().unwrap() else {
+        panic!()
+    };
+    let (back, _) = spine.back_link().unwrap();
     for case in 0..10 {
         let mut bad = if case < 4 { create } else { walk }.clone();
         let Knowledge::Known(returns) = &mut bad.normal_returns else {
@@ -343,7 +348,7 @@ fn double_all_backlinks_and_both_exit_worlds_are_mandatory() {
             } else {
                 link.target = LinkTarget::Base(ResourceName::Fresh(index));
             }
-            assert!(!crate::verifier::summary::inductive::covers_chain(
+            assert!(!crate::verifier::summary::inductive::covers_factory(
                 create.factory.as_ref().unwrap(),
                 &first.links
             ));

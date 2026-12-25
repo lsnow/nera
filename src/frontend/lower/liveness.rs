@@ -95,6 +95,7 @@ fn statement_live_in(
             parent,
             pointer,
             local,
+            ..
         } => {
             live.remove(local);
             live.extend([*parent, *pointer]);

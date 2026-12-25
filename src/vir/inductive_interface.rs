@@ -15,13 +15,194 @@ pub(crate) fn result_receipt_holder(root: u32) -> u32 {
     }
 }
 
-/// A closed construction returning one owner. No pointer argument can
+/// Empty constructors have a distinct physical interface. A raw pointer
+/// with an unknown summary is never sufficient: discharge the actual Base
+/// on the returned SSA, and reconstruct it at each call.
+fn empty_factory(
+    unit: &crate::VirUnit,
+    f: &crate::VirFunction,
+    access: VirMemoryAccess,
+) -> Option<crate::VirPredicateId> {
+    let [block] = f.blocks.as_slice() else {
+        return None;
+    };
+    let [result] = unit.runtime.abis.function(f.id)?.signature.results() else {
+        return None;
+    };
+    let [predicate] = unit.specs.predicates() else {
+        return None;
+    };
+    let crate::PredicateBody::Inductive(body) = predicate.representation.as_ref()? else {
+        return None;
+    };
+    let mut actions = unit
+        .specs
+        .predicate_actions()
+        .iter()
+        .filter(|a| a.location.function() == f.id)
+        .peekable();
+    actions.peek()?;
+    let VirAbiValue::Scalar { access: ty, .. } = result.value() else {
+        return None;
+    };
+    let VirMemoryTypeKind::Pointer {
+        kind: VirPointerKind::Raw,
+        pointee,
+        ..
+    } = unit.memory.kind(ty.ty)?
+    else {
+        return None;
+    };
+    let folded = actions.all(|a| {
+        let crate::VirPredicateActionKind::Inductive(r) = &a.kind else {
+            return false;
+        };
+        a.predicate == predicate.id
+            && r.position_base()
+            && matches!(r.kind, crate::InductivePredicateActionKind::Fold { .. })
+    });
+    (folded
+        && body.step.children.len() > 1
+        && f.signature.parameters.is_empty()
+        && body
+            .parameters
+            .iter()
+            .all(|p| p.ty == LogicType::Address(access))
+        && result.interface().transfer == VirInterfaceTransfer::Copy
+        && result.result_slots() == [0]
+        && *pointee == access.ty
+        && unit.specs.contract(f.contract)?.clauses.is_empty()
+        && !unit
+            .specs
+            .predicate_interfaces()
+            .iter()
+            .any(|i| i.function == f.id)
+        && matches!(
+            block.terminator.terminator,
+            crate::VirTerminator::Return { .. }
+        )
+        && block
+            .instructions
+            .iter()
+            .all(|i| matches!(i.instruction, crate::VirInstruction::Constant { .. })))
+    .then_some(predicate.id)
+}
+
+/// Two complete packages in the existing indirect aggregate ABI. The only
+/// physical input is the uninitialized result buffer, never an input tree.
+pub(crate) fn pair_factory(
+    unit: &crate::VirUnit,
+    f: &crate::VirFunction,
+) -> Option<crate::VirPredicateId> {
+    use crate::{VirInstruction as I, VirType};
+    let [VirType::Pointer { access }, VirType::Permission] = f.signature.parameters.as_slice()
+    else {
+        return None;
+    };
+    let abi = &unit.runtime.abis.function(f.id)?.signature;
+    let [out] = abi.results() else { return None };
+    let [block] = f.blocks.as_slice() else {
+        return None;
+    };
+    let [decl] = unit.specs.predicates() else {
+        return None;
+    };
+    let Some(crate::PredicateBody::Inductive(body)) = &decl.representation else {
+        return None;
+    };
+    if !abi.parameters().is_empty()
+        || f.signature.results != [VirType::Permission]
+        || out.parameter_slots() != [0, 1]
+        || out.result_slots() != [0]
+        || out.interface().transfer != VirInterfaceTransfer::Move
+        || out.value() != &(VirAbiValue::IndirectAggregate { access: *access })
+        || body.step.children.len() < 2
+        || unit
+            .specs
+            .predicate_interfaces()
+            .iter()
+            .any(|i| i.function == f.id)
+        || !unit.specs.contract(f.contract)?.clauses.iter().all(|id| {
+            unit.specs.clause(*id).is_some_and(|c| {
+                matches!(c.origin, crate::VirSpecClauseOrigin::InferredType { .. })
+            })
+        })
+        || !matches!(
+            block.terminator.terminator,
+            crate::VirTerminator::Return { .. }
+        )
+    {
+        return None;
+    }
+    let positions = body
+        .validate_positions(
+            &crate::vir::inductive_schema::Schema(&unit.memory),
+            &mut Default::default(),
+            false,
+        )
+        .ok()?;
+    let shape = unit.memory.object_shape(*access).ok()?;
+    let [a, b] = shape.resource_leaves() else {
+        return None;
+    };
+    if positions[0].root != 0
+        || !shape.variants().is_empty()
+        || a.access() != b.access()
+        || !matches!(unit.memory.kind(a.access().ty), Some(VirMemoryTypeKind::Pointer{kind:VirPointerKind::Own,pointee,..}) if *pointee==positions[0].pointee.ty)
+    {
+        return None;
+    }
+    let mut actions = unit
+        .specs
+        .predicate_actions()
+        .iter()
+        .filter(|a| a.location.function() == f.id)
+        .peekable();
+    (actions.peek().is_some()
+        && actions.all(|a| {
+            a.predicate == decl.id
+                && matches!(a.kind, crate::VirPredicateActionKind::Compose { .. })
+        })
+        && block.instructions.iter().all(|op| {
+            matches!(
+                op.instruction,
+                I::LocalStorage { .. }
+                    | I::ObjectTransfer {
+                        source_mode: crate::VirObjectSourceMode::Move,
+                        ..
+                    }
+                    | I::ResourceInitialize { .. }
+                    | I::Allocate { .. }
+                    | I::Constant { .. }
+                    | I::RawAddress { .. }
+                    | I::FieldAddress { .. }
+                    | I::Initialize { .. }
+                    | I::Write { .. }
+                    | I::Store { .. }
+                    | I::Load { .. }
+                    | I::Check { .. }
+                    | I::PointerCompare { .. }
+                    | I::PermissionMove { .. }
+                    | I::PermissionAttachAt { .. }
+                    | I::PermissionDetachAt { .. }
+            )
+        }))
+    .then_some(decl.id)
+}
+
+/// A closed construction returning one owner, a pair or a standalone Base. No pointer argument can
 /// supply an external suffix. This selects a proof obligation, not a proof.
 pub(crate) fn segment_factory(
     unit: &crate::VirUnit,
     f: &crate::VirFunction,
 ) -> Option<crate::VirPredicateId> {
     use crate::{VirInstruction as I, VirType};
+    if f.signature.results == [VirType::Permission] {
+        return pair_factory(unit, f);
+    }
+    if let [VirType::Pointer { access }] = f.signature.results.as_slice() {
+        return empty_factory(unit, f, *access);
+    }
     let [VirType::Pointer { access }, VirType::Permission] = f.signature.results.as_slice() else {
         return None;
     };
@@ -60,6 +241,7 @@ pub(crate) fn segment_factory(
                     | I::Store { .. }
                     | I::PermissionMove { .. }
                     | I::PermissionAttach { .. }
+                    | I::PermissionAttachAt { .. }
                     | I::DropOwn { .. }
                     | I::ObjectDrop { .. }
                     | I::Free { .. }
@@ -86,6 +268,29 @@ pub(crate) fn segment_factory(
     else {
         return None;
     };
+    if body.step.children.len() > 1 {
+        let shapes = body
+            .validate_positions(
+                &crate::vir::inductive_schema::Schema(&unit.memory),
+                &mut Default::default(),
+                false,
+            )
+            .ok()?;
+        return (shapes[0].pointee == *access
+            && shapes[0].root == 0
+            && unit
+                .specs
+                .predicate_actions()
+                .iter()
+                .filter(|a| a.location.function() == f.id)
+                .all(|a| {
+                    matches!(
+                        a.kind,
+                        crate::VirPredicateActionKind::Compose { open: false, .. }
+                    )
+                }))
+        .then_some(predicate);
+    }
     let segment = crate::predicate_logic::auxiliary::induction::traversal_shape(body)?;
     (segment.ty == *access && segment.root == 0 && segment.end == 1 && segment.last.is_none())
         .then_some(predicate)
@@ -378,8 +583,200 @@ pub(crate) fn isolated_extraction(unit: &crate::VirUnit, f: &crate::VirFunction)
         })
 }
 
+/// Two logical Move owners and an indirect product. Admission selects
+/// the frame proof; neither the ABI nor a field name proves a transfer.
+pub(crate) fn position_transfer(
+    unit: &crate::VirUnit,
+    f: &crate::VirFunction,
+) -> Option<crate::VirPredicateId> {
+    use crate::{VirInstruction as I, VirType};
+    let [decl] = unit.specs.predicates() else {
+        return None;
+    };
+    let crate::PredicateBody::Inductive(body) = decl.representation.as_ref()? else {
+        return None;
+    };
+    let abi = &unit.runtime.abis.function(f.id)?.signature;
+    let [left, right] = abi.parameters() else {
+        return None;
+    };
+    let [out] = abi.results() else { return None };
+    let VirAbiValue::IndirectAggregate { access } = out.value() else {
+        return None;
+    };
+    let shape = unit.memory.object_shape(*access).ok()?;
+    let [a, b] = shape.resource_leaves() else {
+        return None;
+    };
+    let VirMemoryTypeKind::Struct { fields } = unit.memory.kind(access.ty)? else {
+        return None;
+    };
+    let VirAbiValue::Pointer {
+        access: ty,
+        pointee,
+    } = left.value()
+    else {
+        return None;
+    };
+    if body.step.children.len() < 2
+        || fields.len() != 2
+        || fields
+            .iter()
+            .any(|id| unit.memory.field(*id).is_none_or(|f| f.ty != ty.ty))
+        || f.id == unit.runtime.entry
+        || f.signature.results != [VirType::Permission]
+        || left.parameter_slots() != [0, 1]
+        || right.parameter_slots() != [2, 3]
+        || out.parameter_slots() != [4, 5]
+        || out.result_slots() != [0]
+        || [left, right, out]
+            .iter()
+            .any(|v| v.interface().transfer != VirInterfaceTransfer::Move)
+        || left.value() != right.value()
+        || !shape.variants().is_empty()
+        || a.access() != b.access()
+        || *ty != a.access()
+        || body.parameters.first()?.ty != LogicType::Address(*pointee)
+        || !matches!(
+            unit.memory.kind(ty.ty),
+            Some(VirMemoryTypeKind::Pointer {
+                kind: VirPointerKind::Own,
+                ..
+            })
+        )
+        || unit
+            .specs
+            .predicate_actions()
+            .iter()
+            .any(|a| a.location.function() == f.id)
+        || unit
+            .specs
+            .predicate_interfaces()
+            .iter()
+            .any(|p| p.function == f.id)
+        || unit
+            .specs
+            .loop_invariants()
+            .iter()
+            .any(|i| i.function == f.id)
+        || !unit.specs.contract(f.contract)?.clauses.iter().all(|id| {
+            unit.specs.clause(*id).is_some_and(|c| {
+                matches!(c.origin, crate::VirSpecClauseOrigin::InferredType { .. })
+            })
+        })
+    {
+        return None;
+    }
+    f.blocks
+        .iter()
+        .flat_map(|b| &b.instructions)
+        .all(|op| {
+            matches!(
+                op.instruction,
+                I::Constant { .. }
+                    | I::FieldAddress { .. }
+                    | I::Load { .. }
+                    | I::PointerCompare { .. }
+                    | I::RawAddress { .. }
+                    | I::Write { .. }
+                    | I::PermissionMove { .. }
+                    | I::PermissionDetachAt { .. }
+                    | I::PermissionAttachAt { .. }
+                    | I::LocalStorage { .. }
+                    | I::ResourceInitialize { .. }
+                    | I::ObjectTransfer {
+                        source_mode: crate::VirObjectSourceMode::Move,
+                        ..
+                    }
+            )
+        })
+        .then_some(decl.id)
+}
+
+/// Private structural consumer. Admission selects a constructor proof;
+/// it does not assert that any child has been consumed.
+pub(crate) fn position_drain(
+    unit: &crate::VirUnit,
+    f: &crate::VirFunction,
+) -> Option<crate::VirPredicateId> {
+    use crate::{VirInstruction as I, VirType};
+    let [decl] = unit.specs.predicates() else {
+        return None;
+    };
+    let crate::PredicateBody::Inductive(body) = decl.representation.as_ref()? else {
+        return None;
+    };
+    let [VirType::Pointer { access }, VirType::Permission] = f.signature.parameters.as_slice()
+    else {
+        return None;
+    };
+    if f.id == unit.runtime.entry
+        || f.signature.results != [VirType::U64]
+        || body.step.children.len() < 2
+        || !extraction_abi(unit, f, *access)
+        || unit
+            .specs
+            .predicate_interfaces()
+            .iter()
+            .any(|p| p.function == f.id)
+        || unit
+            .specs
+            .predicate_actions()
+            .iter()
+            .any(|a| a.location.function() == f.id)
+        || unit
+            .specs
+            .loop_invariants()
+            .iter()
+            .any(|i| i.function == f.id)
+    {
+        return None;
+    }
+    let abi = &unit.runtime.abis.function(f.id)?.signature;
+    let [owner] = abi.parameters() else {
+        return None;
+    };
+    if owner.interface().transfer != VirInterfaceTransfer::Move
+        || owner.parameter_slots() != [0, 1]
+        || !matches!(owner.value(),VirAbiValue::Pointer{access:ty,pointee} if pointee==access && matches!(unit.memory.kind(ty.ty),Some(crate::VirMemoryTypeKind::Pointer{kind:crate::VirPointerKind::Own,..})))
+        || body.parameters.first()?.ty != LogicType::Address(*access)
+    {
+        return None;
+    }
+    let positions = body
+        .validate_positions(
+            &crate::vir::inductive_schema::Schema(&unit.memory),
+            &mut Default::default(),
+            false,
+        )
+        .ok()?;
+    let mut calls = 0;
+    for op in f.blocks.iter().flat_map(|b| &b.instructions) {
+        match &op.instruction {
+            I::Call { target, .. }
+                if target.symbol == f.name
+                    && target.contract == f.contract
+                    && target.signature == f.signature =>
+            {
+                calls += 1
+            }
+            I::PermissionDetachAt { field, .. }
+                if positions.iter().any(|p| p.child_field == *field) => {}
+            I::Constant { .. }
+            | I::PermissionMove { .. }
+            | I::PointerCompare { .. }
+            | I::FieldAddress { .. }
+            | I::Load { .. }
+            | I::Free { .. }
+            | I::ObjectDrop { .. } => {}
+            _ => return None,
+        }
+    }
+    (calls > 0).then_some(decl.id)
+}
+
 // Only inferred whole-owner clauses, one per owner slot. They do not
-// describe the attachment chain or the disposition of either input.
+// describe the attachment graph or the disposition of any input.
 fn extraction_abi(unit: &crate::VirUnit, f: &crate::VirFunction, node: VirMemoryAccess) -> bool {
     use crate::{
         VirContractPosition as Position, VirSpecClauseKind, VirSpecClauseOrigin, VirSpecClauseOwner,
@@ -413,6 +810,9 @@ fn extraction_abi(unit: &crate::VirUnit, f: &crate::VirFunction, node: VirMemory
             && matches!(r.permissions.as_slice(),[p] if p.binder.get()==permission && p.start_byte==0 && p.end_byte==layout.size_bytes && p.access==crate::VirContractAccess::Write && p.free==crate::VirContractFree::Yes)
     };
     match (f.signature.parameters.len(), contract.clauses.as_slice()) {
+        (2, [input]) if f.signature.results == [crate::VirType::U64] => {
+            check(*input, Position::Requires, 0, 1)
+        }
         (3, [input, output]) => {
             check(*input, Position::Requires, 0, 1) && check(*output, Position::Ensures, 3, 4)
         }
@@ -621,7 +1021,7 @@ pub(crate) fn valid_bindings(
     interface: &VirPredicateInterface,
     definition: &InductiveDefinition<VirMemoryAccess>,
 ) -> bool {
-    let Ok(shape) = definition.validate(
+    let Ok((root_index, root_access)) = definition.opaque_root(
         &crate::vir::inductive_schema::Schema(memory),
         &mut crate::predicate_logic::LogicBudget::default(),
     ) else {
@@ -645,7 +1045,7 @@ pub(crate) fn valid_bindings(
         .zip(&definition.parameters)
         .enumerate()
         .all(|(index, ((ty, input), parameter))| {
-            let root = index == shape.root as usize;
+            let root = index == root_index as usize;
             let (slot, result) = match input {
                 WitnessInput::Scalar(slot) if !(root && interface.ensures && !interface.in_place) => (*slot, false),
                 WitnessInput::Result(slot) if root && interface.ensures && !interface.in_place => (*slot, true),
@@ -667,7 +1067,7 @@ pub(crate) fn valid_bindings(
                     if root {
                         let borrowed = binding.interface().transfer == VirInterfaceTransfer::BorrowMutable
                             && matches!(binding.value(), VirAbiValue::Pointer { access, pointee }
-                                if *pointee == shape.pointee && matches!(memory.kind(access.ty),
+                                if *pointee == root_access && matches!(memory.kind(access.ty),
                                     Some(VirMemoryTypeKind::Pointer {kind:VirPointerKind::Reference, mutability: crate::VirMutability::Mutable, ..})));
                         if interface.in_place {
                             return slot == *pointer && borrowed
@@ -678,7 +1078,7 @@ pub(crate) fn valid_bindings(
                             && ((!interface.ensures && borrowed)
                                 || (binding.interface().transfer == VirInterfaceTransfer::Move
                                     && matches!(binding.value(), VirAbiValue::Pointer { access, pointee }
-                                        if *pointee == shape.pointee && matches!(memory.kind(access.ty),
+                                        if *pointee == root_access && matches!(memory.kind(access.ty),
                                             Some(VirMemoryTypeKind::Pointer {kind:VirPointerKind::Own,..})))));
                     }
                     if slots != [slot] {

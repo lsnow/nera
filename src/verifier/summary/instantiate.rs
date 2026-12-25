@@ -1,6 +1,7 @@
 //! Transactional substitution of a private closed interface. Never visits a body.
 use super::effects::{EffectEvent, EffectKind};
 use super::*;
+use crate::verifier::inductive::boundary::caller::factory::Factory;
 use crate::verifier::{
     AbstractAllocation, AbstractAllocationId, AbstractByteRange, AbstractPermission,
     AbstractPointer, AbstractProvenance, AbstractValue, ActiveVariantState, AffineExpression,
@@ -55,7 +56,12 @@ pub(crate) fn instantiate(
     summary: &FunctionSummary,
     cx: CallInstantiation<'_>,
 ) -> Result<Option<Vec<Instantiation>>, TransferError> {
-    if summary.inductive.is_some() || summary.extraction.is_some() || summary.insertion.is_some() {
+    if summary.inductive.is_some()
+        || summary.extraction.is_some()
+        || summary.insertion.is_some()
+        || summary.drain.is_some()
+        || summary.graft.is_some()
+    {
         cx.loss.set(Some(audit::MappingLoss::AbiOrResource));
         return Ok(None);
     }
@@ -472,8 +478,18 @@ fn instantiate_world_mode(
     let mut origins = BTreeMap::new();
     let mut bool_origins = BTreeMap::new();
     for (index, mapping) in world.values.iter().enumerate() {
-        let Some(mut value) = sub.value(&mapping.value) else {
-            return Ok(None);
+        // Only the private empty-constructor world can supply an exact
+        // null result. Never infer it from an absent resource mapping.
+        let mut value = match (&mapping.value, &summary.factory) {
+            (SummaryValue::Null, Some(Factory::Empty(_))) => {
+                AbstractValue::Pointer(AbstractPointer::null())
+            }
+            (other, _) => {
+                let Some(v) = sub.value(other) else {
+                    return Ok(None);
+                };
+                v
+            }
         };
         if let Some(origin) = &world.bool_value_origins[index] {
             let Some((computed, history)) = sub.bool_origin(origin) else {
@@ -630,13 +646,91 @@ fn instantiate_world_mode(
     // Complete the linear export *before* recording Applied or emitting an
     // observation. Only the actual private substitution supplies identities.
     if let Some(factory) = &summary.factory {
-        if summary.segment_exit() != Some(SegmentExit::Created) || cx.results.len() != values.len()
-        {
+        use crate::verifier::inductive::composition::factory::preserves_frame;
+        let ready = match factory {
+            Factory::Chain(_) => summary.segment_exit() == Some(SegmentExit::Created),
+            Factory::Positions(_) | Factory::Empty(_) => {
+                summary.state == SummaryState::Closed
+                    && summary.audit_complete
+                    && summary.recursion.is_none()
+                    && summary.link_requirements.is_empty()
+                    && summary.factory_world(factory.allocations().count())
+            }
+        };
+        if !ready || cx.results.len() != values.len() {
             return Ok(None);
+        }
+        let pair = matches!(factory,Factory::Positions(g) if g.pair.is_some());
+        let mut frame = None;
+        if pair {
+            let [pointer, token] = cx.arguments else {
+                return Ok(None);
+            };
+            let key = ResourceName::Input {
+                parameter: 0,
+                payload_offsets: vec![],
+            };
+            let Some(m) = sub.names.get(&key) else {
+                return Ok(None);
+            };
+            let (
+                Some(AbstractValue::Pointer(p)),
+                Some(AbstractValue::Permission(q)),
+                Some(old),
+                Some(new),
+            ) = (
+                cx.before.value(*pointer),
+                cx.before.value(*token),
+                cx.before.allocation(m.id),
+                state.allocation(m.id),
+            )
+            else {
+                return Ok(None);
+            };
+            if !matches!(m.id, AbstractAllocationId::VirLocalStorageSite(_))
+                || m.base != 0
+                || old.size_bytes() != m.size
+                || new.size_bytes() != m.size
+                || !old.object_state().is_precise()
+                || !new.object_state().is_precise()
+                || old.liveness() != LivenessState::Live
+                || old.ownership() != OwnershipState::Unowned
+                || p.provenance() != AbstractProvenance::Known(m.id)
+                || p.offset_bytes().exact_value() != Some(0)
+                || q.provenance() != p.provenance()
+                || q.availability() != PermissionAvailability::Available
+                || q.free_capability() != FreeCapability::No
+                || values.as_slice() != [AbstractValue::Permission(*q)]
+                || state.value(*token)
+                    != Some(&AbstractValue::Permission(
+                        q.with_availability(PermissionAvailability::Consumed),
+                    ))
+                || old
+                    .object_state()
+                    .resource_payloads()
+                    .values()
+                    .any(|v| !matches!(v, MovePathState::Moved))
+                || new.object_state().resource_payloads().len() != 2
+            {
+                return Ok(None);
+            }
+            // Only this checked output storage and its moved permission may
+            // differ. No input tree may disappear during substitution.
+            let mut retained = state.clone();
+            let Some(buffer) = retained.allocation_mut(m.id) else {
+                return Ok(None);
+            };
+            *buffer = old.clone();
+            let Some(previous) = retained.value_mut(*token) else {
+                return Ok(None);
+            };
+            *previous = AbstractValue::Permission(*q);
+            frame = Some(retained);
         }
         let Some(mapped) = sub
             .names
             .iter()
+            .skip(usize::from(pair))
             .enumerate()
             .map(|(index, (formal, m))| {
                 (*formal == ResourceName::Fresh(index)
@@ -651,6 +745,11 @@ fn instantiate_world_mode(
         };
         for (slot, &value) in cx.results.iter().zip(&values) {
             state.define_value(slot.id, value)?;
+        }
+        if matches!(factory, Factory::Positions(_) | Factory::Empty(_))
+            && !preserves_frame(cx.before, frame.as_ref().unwrap_or(&state), &mapped)
+        {
+            return Ok(None);
         }
         let Ok(complete) = factory.import(&state, &mapped, cx.results, site) else {
             return Ok(None);
@@ -1317,6 +1416,7 @@ impl<'a> Substitution<'a> {
                     .unwrap_or(*interval),
             ),
             SummaryValue::Bool(value) => AbstractValue::Bool(*value),
+            SummaryValue::Null => return None,
             SummaryValue::Pointer(p) => AbstractValue::Pointer(self.pointer(p)?),
             SummaryValue::Permission(p) => AbstractValue::Permission(self.permission(p)?),
         })

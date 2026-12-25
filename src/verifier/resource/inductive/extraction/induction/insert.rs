@@ -3,6 +3,7 @@
 //! No recurrence or unrolling is needed to prove this local rewrite.
 use super::super::step::Node::{Child, Rest, Root};
 use super::*;
+use crate::VirBasicBlock;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::verifier) struct Insertion {

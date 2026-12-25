@@ -868,22 +868,68 @@ fn lower_hir_specs(
         };
         use crate::{HirPredicateActionKind as H, VirPredicateActionKind as V};
         let kind = match &action.kind {
-            H::Inductive(action) => V::Inductive(action.map(
-                |id| {
-                    local
-                        .values
-                        .get(&id)
-                        .map(|v| v.value)
-                        .ok_or_else(|| invalid_hir(span))
-                },
-                |id| {
-                    let v = local.values.get(&id).ok_or_else(|| invalid_hir(span))?;
-                    Ok(crate::VirPredicateBinding {
-                        pointer: v.value,
-                        permission: v.permission.ok_or_else(|| invalid_hir(span))?,
+            H::Compose {
+                open,
+                head,
+                arguments,
+                positions,
+            } => V::Compose {
+                open: *open,
+                // PermissionMove preserves the pointer SSA across local
+                // renaming. This coordinate is not an owner or a generation.
+                holder: local
+                    .values
+                    .get(head)
+                    .ok_or_else(|| invalid_hir(span))?
+                    .value
+                    .get(),
+                head: bindings(&[*head])?[0],
+                arguments: arguments
+                    .iter()
+                    .map(|id| {
+                        local
+                            .values
+                            .get(id)
+                            .map(|v| v.value)
+                            .ok_or_else(|| invalid_hir(span))
                     })
-                },
-            )?),
+                    .collect::<Result<_, _>>()?,
+                children: positions
+                    .iter()
+                    .map(|(_, id)| {
+                        id.map(|h| {
+                            local
+                                .values
+                                .get(&h)
+                                .map(|v| v.value.get())
+                                .ok_or_else(|| invalid_hir(span))
+                        })
+                        .transpose()
+                    })
+                    .collect::<Result<_, _>>()?,
+            },
+            H::Inductive(request) => {
+                let mut mapped = request.map(
+                    |id| {
+                        local
+                            .values
+                            .get(&id)
+                            .map(|v| v.value)
+                            .ok_or_else(|| invalid_hir(span))
+                    },
+                    |id| {
+                        let v = local.values.get(&id).ok_or_else(|| invalid_hir(span))?;
+                        Ok(crate::VirPredicateBinding {
+                            pointer: v.value,
+                            permission: v.permission.ok_or_else(|| invalid_hir(span))?,
+                        })
+                    },
+                )?;
+                if request.position_base() && hir.predicate(action.predicate).is_some_and(|p|matches!(&p.representation,Some(crate::PredicateBody::Inductive(body)) if body.step.children.len()>1)) {
+                mapped.holder=mapped.parameters.first().ok_or_else(||invalid_hir(span))?.get();
+            }
+                V::Inductive(mapped)
+            }
             H::Fold { holder, locals } => V::Fold {
                 holder: *holder,
                 bindings: bindings(locals)?,
