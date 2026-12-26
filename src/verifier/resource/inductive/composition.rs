@@ -8,6 +8,7 @@ pub(super) mod base;
 mod descent;
 pub(in crate::verifier) mod drain;
 pub(in crate::verifier) mod factory;
+mod footprint;
 pub(in crate::verifier) mod graft;
 pub(super) mod reader;
 mod storage;

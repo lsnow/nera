@@ -1,0 +1,11 @@
+module reuse;
+// One heap instruction. Three lifetimes. Scope exit, not a source free.
+pub fn repeat()->u64 {
+    let mut i=0;
+    while i<3 {
+        let p=alloc<u64>(1);
+        *p=i;
+        i=i+1;
+    }
+    return 42;
+}

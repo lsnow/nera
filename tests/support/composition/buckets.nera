@@ -1,0 +1,24 @@
+module buckets;
+struct Node { key:u64, next:ptr<Node>, }
+struct Bucket { head:ptr<Node>, }
+struct Pair { even:ptr<Node>, odd:ptr<Node>, }
+
+// One collision chain, split into two heads without moving the nodes.
+pub fn migrate()->u64 {
+    let nil=null<Node>();
+    let table=alloc<Bucket>(1);
+    let a=alloc<Node>(1); let b=alloc<Node>(1);
+    let pa=&raw mut *a; let pb=&raw mut *b;
+    a.key=42; a.next=pb; b.key=43; b.next=nil; table.head=pa;
+    let next=alloc<Pair>(1);
+    next.even=nil; next.odd=nil;
+    let first=table.head; let second=a.next;
+    table.head=nil; a.next=nil;
+    next.even=first; next.odd=second;
+    free(table);
+    assert next.even==pa; assert next.odd==pb;
+    assert a.next==nil; assert b.next==nil;
+    let answer=a.key;
+    next.odd=nil; free(b); next.even=nil; free(a); free(next);
+    return answer;
+}

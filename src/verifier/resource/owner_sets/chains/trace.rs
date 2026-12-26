@@ -21,7 +21,7 @@ pub(super) struct Trace<'a> {
     states: &'a [ResourceState],
     cursor: usize,
     links: Links,
-    claims: BTreeMap<Id, (Place, Claim)>,
+    pub(super) claims: BTreeMap<Id, (Place, Claim)>,
     pub(super) changes: Vec<Change>,
     pub(super) requests: Vec<Request>,
 }
@@ -161,7 +161,7 @@ impl<'a> Trace<'a> {
         }
         Ok(())
     }
-    fn state(&self) -> &'a ResourceState {
+    pub(super) fn state(&self) -> &'a ResourceState {
         &self.states[self.cursor - 1]
     }
     pub(super) fn site(&self) -> VirLocation {

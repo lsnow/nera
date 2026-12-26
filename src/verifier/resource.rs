@@ -9,6 +9,7 @@ use crate::{
 
 mod address_contents;
 mod address_origin;
+pub mod algebra;
 pub(crate) use address_origin::AddressOrigin;
 mod bytes;
 mod cfg_projection;

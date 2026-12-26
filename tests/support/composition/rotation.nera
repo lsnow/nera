@@ -1,0 +1,29 @@
+module rotation;
+struct Node { parent:ptr<Node>, left:ptr<Node>, right:ptr<Node>, key:u64, height:u64, }
+
+// X(-,Y(B,C)) -> Y(X(-,B),C). All four owners stay local.
+pub fn rotate()->u64 {
+    let nil=null<Node>();
+    let x=alloc<Node>(1); let y=alloc<Node>(1);
+    let b=alloc<Node>(1); let c=alloc<Node>(1);
+    let px=&raw mut *x; let py=&raw mut *y;
+    let pb=&raw mut *b; let pc=&raw mut *c;
+    x.parent=nil; x.left=nil; x.right=py; x.key=10; x.height=3;
+    y.parent=px; y.left=pb; y.right=pc; y.key=42; y.height=2;
+    b.parent=py; b.left=nil; b.right=nil; b.key=20; b.height=1;
+    c.parent=py; c.left=nil; c.right=nil; c.key=50; c.height=1;
+
+    let middle=y.left;
+    x.right=middle; b.parent=px;
+    y.parent=nil; y.left=px; x.parent=py;
+    x.height=b.height+1; y.height=x.height+1;
+    assert y.parent==nil; assert y.left==px; assert x.parent==py;
+    assert x.right==pb; assert b.parent==px;
+    assert y.right==pc; assert c.parent==py;
+    assert x.height==2; assert y.height==3;
+    let answer=y.key;
+    x.right=nil; b.parent=nil; free(b);
+    y.right=nil; c.parent=nil; free(c);
+    y.left=nil; x.parent=nil; free(x); free(y);
+    return answer;
+}

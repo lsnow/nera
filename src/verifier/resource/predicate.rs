@@ -7,6 +7,7 @@ use crate::VirPredicateId;
 mod borrow;
 mod call;
 mod cleanup;
+mod footprint;
 mod handoff;
 mod join;
 mod ledger;

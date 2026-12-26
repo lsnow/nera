@@ -466,6 +466,31 @@ fn strong_graph_releases_each_vertex_once_not_once_per_incoming_edge() {
     }
 }
 
+#[path = "support/composition/samples.rs"]
+mod composition_samples;
+
+#[test]
+fn composition_baselines_release_the_original_allocations_in_order() {
+    for sample in composition_samples::SAMPLES {
+        let session = sample.full(sample.source, "");
+        let preview = session.verify("app").unwrap();
+        assert!(preview.is_checked());
+        let unit = preview.validated_unit().unwrap();
+        assert_eq!(
+            interpret(unit.resolve().unwrap().runtime())
+                .unwrap()
+                .values(),
+            [VirRuntimeValue::U64(42)]
+        );
+        // One digit per original allocation in these small examples.
+        assert_program_resource_ledger(
+            unit,
+            sample.order.ilog10() as usize + 1,
+            Some(sample.order),
+        );
+    }
+}
+
 #[path = "support/range_exchange.rs"]
 mod range_exchange;
 

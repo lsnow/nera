@@ -1,0 +1,23 @@
+module eviction;
+struct Entry { key:u64, prev:ptr<Entry>, next:ptr<Entry>, chain:ptr<Entry>, }
+
+// Recency a,b,c and bucket b,c,a. Remove the least recently used entry c.
+pub fn evict()->u64 {
+    let nil=null<Entry>();
+    let a=alloc<Entry>(1); let b=alloc<Entry>(1); let c=alloc<Entry>(1);
+    let pa=&raw mut *a; let pb=&raw mut *b; let pc=&raw mut *c;
+    a.key=10; a.prev=nil; a.next=pb; a.chain=nil;
+    b.key=20; b.prev=pa; b.next=pc; b.chain=pc;
+    c.key=42; c.prev=pb; c.next=nil; c.chain=pa;
+
+    assert b.next==pc; assert b.chain==pc;
+    let answer=c.key;
+    b.next=nil; c.prev=nil;
+    b.chain=c.chain; c.chain=nil;
+    free(c);
+    assert b.next==nil; assert b.prev==pa; assert a.next==pb;
+    assert b.chain==pa;
+    a.next=nil; b.prev=nil; b.chain=nil;
+    free(b); free(a);
+    return answer;
+}

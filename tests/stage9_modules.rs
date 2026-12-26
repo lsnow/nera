@@ -1,7 +1,11 @@
 //! Stage 9.7: actual standalone clients of mutable storage and value protocols.
 //! The provider, consumer and executable link never share a source database.
+#[path = "stage9_modules/algebra.rs"]
+mod algebra;
 #[path = "stage9_modules/architecture.rs"]
 mod architecture;
+#[path = "stage9_modules/composition.rs"]
+mod composition;
 #[path = "stage9_modules/costs.rs"]
 mod costs;
 #[path = "stage9_modules/owner_sets.rs"]

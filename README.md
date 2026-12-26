@@ -426,6 +426,11 @@ The [contract](tools/xtask/src/stage8_matrix.txt), [list and tree](tools/xtask/s
 selections check exact
 Cargo targets and test names. Missing or ignored tests fail the check. These
 samples do not replace `check-rust` or independently certify the verifier.
+The optional [resource conservation checks](src/verifier/resource/algebra.rs)
+track original owners across package splits, subtree transfers and edits to
+separate link groups. See [examples and limits](examples/README.md#resource-conservation).
+These checks do not grant access or change `nera verify`.
+
 See also the [C, Rust and Nera comparison](examples/README.md#comparing-the-same-operations-in-c-rust-and-nera).
 
 ## Command-line interface

@@ -2,6 +2,8 @@
 //! one hook, never a whole-object permission. Unlike single-list teardown,
 //! every hook must be explicitly detached before its object's cleanup.
 use super::super::fields::{self, Layout, Stamp};
+use crate::verifier::resource::algebra::ResourceFootprint;
+mod footprint;
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +73,18 @@ pub fn check(
     spec: &Spec,
     budget: &mut LogicBudget,
 ) -> Result<Checked, Failure> {
+    walk(preview, function, plan, spec, budget, None)
+}
+
+// Observations stay private until the real partition replay below succeeds.
+pub(in crate::verifier::resource) fn walk(
+    preview: &VerificationPreview,
+    function: VirFunctionId,
+    plan: &Plan,
+    spec: &Spec,
+    budget: &mut LogicBudget,
+    mut frames: Option<&mut Vec<ResourceFootprint>>,
+) -> Result<Checked, Failure> {
     let start = budget.remaining();
     spend(budget, spec.steps.len())?;
     let (mut trace, element) = Trace::prefix(preview, function, budget)?;
@@ -97,6 +111,9 @@ pub fn check(
     let mut actions = Vec::new();
     let mut uses = Vec::new();
     let mut reclaimed = Vec::new();
+    if let Some(out) = &mut frames {
+        out.push(footprint::capture(&trace, element, spec, &book, budget)?);
+    }
     for (index, &step) in spec.steps.iter().enumerate() {
         match step {
             Step::Require(stamp) => book.require(stamp)?,
@@ -134,6 +151,9 @@ pub fn check(
                 trace.retire(POOL, node, &cells)?;
                 reclaimed.push(Reclaimed { site, node, hooks });
             }
+        }
+        if let Some(out) = &mut frames {
+            out.push(footprint::capture(&trace, element, spec, &book, budget)?);
         }
     }
     trace.exhausted()?;

@@ -150,7 +150,7 @@ pub(super) struct Book {
     live: BTreeMap<Id, BTreeMap<u32, Stamp>>,
 }
 impl Book {
-    fn get(&self, id: Id, hook: u32) -> Result<Stamp, F> {
+    pub(super) fn get(&self, id: Id, hook: u32) -> Result<Stamp, F> {
         self.live
             .get(&id)
             .and_then(|row| row.get(&hook))

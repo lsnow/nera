@@ -116,6 +116,62 @@ fn spec(x: &Example) -> Spec {
         ],
     }
 }
+#[test]
+fn algebra_tracks_each_field_duty_without_copying_the_cleanup_owner() {
+    use nera::verifier::algebra;
+    for (src, units) in [(TASKS.to_owned(), 2240), (reordered(), 2246)] {
+        let x = Example::new(&src);
+        let s = spec(&x);
+        let report = super::super::algebra::exact(|b| algebra::hooks(&x.v, x.f, &x.plan, &s, b));
+        assert_eq!((report.steps.len(), report.logic_steps), (18, units));
+        assert_eq!(
+            report
+                .steps
+                .iter()
+                .map(|s| s.delta.accesses.len())
+                .sum::<usize>(),
+            26
+        );
+        let actual = report
+            .steps
+            .iter()
+            .filter_map(|s| match s.at {
+                algebra::Boundary::Reclaimed { site, .. } => Some(site),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let expected = x
+            .instructions()
+            .zip(&x.sites)
+            .filter_map(|(op, &site)| matches!(op, I::Free { .. }).then_some(site))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+        let start = &report.steps[0];
+        let after = &report.steps[1];
+        assert_eq!((start.input.owners.len(), start.input.facts.len()), (3, 12));
+        assert_eq!(start.delta.invalidated.len(), 4);
+        assert!(after.delta.flows.is_empty());
+        let b = x.id(1);
+        assert_eq!(
+            after.input.owners[&b].groups[&READY].stamp,
+            stamp(b, READY, Loose, 2)
+        );
+        assert_eq!(
+            start.input.owners[&b].groups[&TIMER],
+            after.input.owners[&b].groups[&TIMER]
+        );
+        assert_eq!(
+            report
+                .steps
+                .iter()
+                .flat_map(|s| &s.delta.flows)
+                .filter(|f| f.destination.is_none())
+                .map(|f| f.source)
+                .collect::<Vec<_>>(),
+            [b, x.id(0), x.id(2)]
+        );
+    }
+}
 fn verify(x: &Example, s: &Spec) -> Result<Checked, F> {
     multi::check(&x.v, x.f, &x.plan, s, &mut LogicBudget::default())
 }

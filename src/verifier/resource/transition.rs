@@ -3,6 +3,17 @@
 //! evidence replay and logical budgets belong to the adapter, not this module.
 use super::*;
 
+/// The last fallible step (including the commit charge) belongs in `build`.
+/// Also used by read-only projections, never to install them as real state.
+pub(super) fn publish<T, E>(
+    target: &mut T,
+    build: impl FnOnce(&T) -> Result<T, E>,
+) -> Result<(), E> {
+    let checked = build(target)?;
+    *target = checked;
+    Ok(())
+}
+
 impl ResourceState {
     /// For adapters which already construct a complete successor. Do not clone
     /// the state again. Errors (including late audit failures) publish nothing.
@@ -10,9 +21,7 @@ impl ResourceState {
         &mut self,
         build: impl FnOnce(&Self) -> Result<Self, E>,
     ) -> Result<(), E> {
-        let checked = build(self)?;
-        *self = checked;
-        Ok(())
+        publish(self, build)
     }
 
     /// Shared clone site for in-place updates and package rewrites only.

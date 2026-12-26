@@ -1,0 +1,24 @@
+module diamond;
+struct Node { left:ptr<Node>, right:ptr<Node>, refs:u64, value:u64, }
+
+// B and C share D. The local owner d, not the count, authorizes its use.
+pub fn release()->u64 {
+    let nil=null<Node>();
+    let a=alloc<Node>(1); let b=alloc<Node>(1);
+    let c=alloc<Node>(1); let d=alloc<Node>(1);
+    let pb=&raw mut *b; let pc=&raw mut *c; let pd=&raw mut *d;
+    a.left=pb; a.right=pc; a.refs=1; a.value=0;
+    b.left=pd; b.right=nil; b.refs=1; b.value=1;
+    c.left=pd; c.right=nil; c.refs=1; c.value=2;
+    d.left=nil; d.right=nil; d.refs=2; d.value=42;
+
+    // SystemV2 wrapping addition of -1. Check the count before each decrement.
+    assert d.refs==2;
+    a.left=nil; b.left=nil; d.refs=d.refs+18446744073709551615; free(b);
+    assert c.left==pd; assert d.refs==1;
+    let answer=d.value;
+    a.right=nil; c.left=nil; d.refs=d.refs+18446744073709551615; free(c);
+    assert d.refs==0;
+    free(d); free(a);
+    return answer;
+}

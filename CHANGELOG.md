@@ -4,6 +4,10 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Added optional resource conservation checks for finite package operations,
+  subtree transfers and objects with multiple link groups. Added examples that
+  distinguish verified memory access from stronger data structure properties.
+
 - Extended list and tree owner transfer inference to track the original loads
   through named comparisons, reordered guards and unrelated literal bindings.
 - Added optional Rust checks for resource steps, finite owner sets, ticket

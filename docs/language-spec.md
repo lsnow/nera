@@ -1219,6 +1219,16 @@ cannot grant access. The [restoration experiment](../src/verification/restoratio
 proposes ordinary `fold` and `unfold` actions for a restricted single resource.
 The resulting unit must pass verification again. It cannot sign a source module.
 
+The optional [resource algebra](../src/verifier/resource/algebra.rs) distinguishes
+physical permissions from linear field responsibilities and reusable observations.
+`algebra::calls` checks uniquely paired package transfers against actual input
+and output slots, including hidden subtree identities. `algebra::hooks` checks
+field changes and cleanup against the original instructions. Disjoint field
+groups can coexist without duplicating the owner. An overlapping write invalidates
+a link observation even if the value is unchanged. `algebra::borrowed` inspects
+actual loans at a local instruction boundary; it does not authorize a move.
+None of these reports can be used as a permission or a signed module.
+
 For direct applications, `VerifiedCaller::replay_protocols` rebuilds imports
 from public resource roles and rechecks the caller. `LinkedApplication::replay_protocols`
 also replays the actual link and checks the selected provider, ABI storage and

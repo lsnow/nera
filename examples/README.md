@@ -401,6 +401,27 @@ whole range satisfies the corresponding sequence of moves. Writing just the
 eight final links gives the same result but skips the intermediate states
 required by both sequences. The extra checks are not part of `nera verify`.
 
+## Resource conservation
+
+The [package tests](../tests/stage9_modules/algebra.rs) follow the original
+allocations through two list splits, a merge and a subtree transfer. Swapping
+the two result roots would preserve the set of allocations but violate their
+specified destinations. In [two task queues](../tests/support/multi-link.nera),
+removing a task from one queue leaves its other membership intact. Both links
+must be detached before the task is freed.
+
+```sh
+cargo test --lib --test stage9_modules -- algebra
+cargo test --test stage9_modules -- composition::
+```
+
+The [composition examples](../tests/support/composition/) cover a rotation,
+bucket migration, eviction, shared descendants and repeated allocation at
+one site. They check specific inputs, not general balancing, hashing, eviction
+or reference-counting algorithms. The [tests](../tests/stage9_modules/composition.rs)
+show which changes are caught by ordinary verification and which need extra
+assertions or structural checks.
+
 ## Dynamic regions
 
 The [page operations](../spec/cases/modules/regions/regions.nera) borrow
