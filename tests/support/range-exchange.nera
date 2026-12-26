@@ -1,0 +1,41 @@
+// Two run queues. The age order spans both queues and must not change.
+struct Job {
+    prev:ptr<Job>, older:ptr<Job>, key:u64, next:ptr<Job>, newer:ptr<Job>,
+}
+fn main()->u64 {
+    let nil=null<Job>();
+    let a=alloc<Job>(1); let b=alloc<Job>(1); let c=alloc<Job>(1); let d=alloc<Job>(1);
+    let e=alloc<Job>(1); let f=alloc<Job>(1); let g=alloc<Job>(1);
+    let pa=&raw mut *a; let pb=&raw mut *b; let pc=&raw mut *c; let pd=&raw mut *d;
+    let pe=&raw mut *e; let pf=&raw mut *f; let pg=&raw mut *g;
+    a.key=1; a.prev=nil; a.next=pb; a.older=nil; a.newer=pe;
+    b.key=42; b.prev=pa; b.next=pc; b.older=pf; b.newer=pc;
+    c.key=42; c.prev=pb; c.next=pd; c.older=pb; c.newer=pd;
+    d.key=4; d.prev=pc; d.next=nil; d.older=pc; d.newer=pg;
+    e.key=5; e.prev=nil; e.next=pf; e.older=pa; e.newer=pf;
+    f.key=42; f.prev=pe; f.next=pg; f.older=pe; f.newer=pb;
+    g.key=7; g.prev=pf; g.next=nil; g.older=pd; g.newer=nil;
+
+    // Move [b,c] before f, then exchange f back into the gap before d.
+    a.next=pd; d.prev=pa; e.next=pb; b.prev=pe; c.next=pf; f.prev=pc;
+    c.next=pg; g.prev=pc; a.next=pf; f.prev=pa; f.next=pd; d.prev=pf;
+
+    // Read both directions of all three orders.
+    assert a.next==pf; assert f.next==pd; assert d.next==nil;
+    assert d.prev==pf; assert f.prev==pa; assert a.prev==nil;
+    assert e.next==pb; assert b.next==pc; assert c.next==pg; assert g.next==nil;
+    assert g.prev==pc; assert c.prev==pb; assert b.prev==pe; assert e.prev==nil;
+    assert a.newer==pe; assert e.newer==pf; assert f.newer==pb; assert b.newer==pc;
+    assert c.newer==pd; assert d.newer==pg; assert g.newer==nil;
+    assert g.older==pd; assert d.older==pc; assert c.older==pb; assert b.older==pf;
+    assert f.older==pe; assert e.older==pa; assert a.older==nil;
+
+    // Retire in age order, not allocation or run order.
+    a.next=nil; f.prev=nil; a.newer=nil; e.older=nil; free(a);
+    e.next=nil; b.prev=nil; e.newer=nil; f.older=nil; free(e);
+    f.next=nil; d.prev=nil; f.newer=nil; b.older=nil; free(f);
+    b.next=nil; c.prev=nil; b.newer=nil; c.older=nil; free(b);
+    c.next=nil; g.prev=nil; c.newer=nil; d.older=nil; free(c);
+    d.newer=nil; g.older=nil; free(d); free(g);
+    return 42;
+}

@@ -20,41 +20,41 @@ pub(super) use caller::call;
 // Both structural protocols use the same production instruction transfer,
 // SSA projections, evidence limits and return checks. No list-specific
 // disposition is available on a branching path.
-enum Route {
+pub(super) enum Route {
     Segment(Box<extraction::Path>),
     Positions(Box<drain::Path>),
     Graft(Box<graft::Path>),
 }
 impl Route {
-    fn state(&self) -> &ResourceState {
+    pub(super) fn state(&self) -> &ResourceState {
         match self {
             Self::Segment(p) => &p.state,
             Self::Positions(p) => &p.state,
             Self::Graft(p) => &p.state,
         }
     }
-    fn state_mut(&mut self) -> &mut ResourceState {
+    pub(super) fn state_mut(&mut self) -> &mut ResourceState {
         match self {
             Self::Segment(p) => &mut p.state,
             Self::Positions(p) => &mut p.state,
             Self::Graft(p) => &mut p.state,
         }
     }
-    fn blocks(&mut self) -> Vec<VirBlockId> {
+    pub(super) fn blocks(&mut self) -> Vec<VirBlockId> {
         std::mem::take(match self {
             Self::Segment(p) => &mut p.blocks,
             Self::Positions(p) => &mut p.blocks,
             Self::Graft(p) => &mut p.blocks,
         })
     }
-    fn transport(&mut self, i: &I) -> Option<()> {
+    pub(super) fn transport(&mut self, i: &I) -> Option<()> {
         match self {
             Self::Segment(p) => p.transport(i),
             Self::Positions(p) => p.transport(i),
             Self::Graft(p) => p.transport(i),
         }
     }
-    fn edge(&mut self, target: &crate::VirBlockTarget, b: &VirBasicBlock) -> Option<()> {
+    pub(super) fn edge(&mut self, target: &crate::VirBlockTarget, b: &VirBasicBlock) -> Option<()> {
         let renames = target
             .arguments
             .iter()
@@ -64,7 +64,7 @@ impl Route {
         *self.state_mut() = self.state().project_cfg_case(&renames).ok()?;
         Some(())
     }
-    fn export(&self, values: &[VirValueId]) -> Option<BTreeSet<AbstractAllocationId>> {
+    pub(super) fn export(&self, values: &[VirValueId]) -> Option<BTreeSet<AbstractAllocationId>> {
         match self {
             Self::Segment(p) => p.export(values),
             Self::Positions(p) => p.export(),
@@ -669,7 +669,7 @@ pub(super) fn analyze(
         block_visits: visits,
     })
 }
-fn substitution(
+pub(super) fn substitution(
     state: &ResourceState,
     v: AbstractValue,
     child: bool,

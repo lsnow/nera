@@ -1,0 +1,28 @@
+// Independent owners. Raw links can share a target or form a cycle.
+struct Node { parent:ptr<Node>, left:ptr<Node>, right:ptr<Node>, }
+
+fn main()->u64 {
+    let nil=null<Node>();
+    let outer=alloc<Node>(1);
+    let head=alloc<Node>(1);
+    let right=alloc<Node>(1);
+    let left=alloc<Node>(1);
+    let o=&raw mut *outer;
+    let h=&raw mut *head;
+    let a=&raw mut *left;
+    let b=&raw mut *right;
+    outer.parent=nil; outer.left=nil; outer.right=h;
+    head.parent=o; head.left=a; head.right=b;
+    left.parent=h; left.left=nil; left.right=nil;
+    right.parent=h; right.left=nil; right.right=nil;
+    head.left=b; head.right=a;
+    assert head.left==b;
+    assert head.right==a;
+    assert left.parent==h;
+    assert right.parent==h;
+    free(left);
+    free(right);
+    free(head);
+    free(outer);
+    return 42;
+}

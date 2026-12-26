@@ -2,6 +2,7 @@
 //! unsupported precondition, authority or effect rejects the whole import.
 use super::*;
 pub(super) mod data;
+pub(crate) mod migration;
 use crate::{HirIntegerType as I, HirMutability::Mutable, InterfaceFunction};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

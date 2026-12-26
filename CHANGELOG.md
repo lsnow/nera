@@ -4,6 +4,16 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Extended list and tree owner transfer inference to track the original loads
+  through named comparisons, reordered guards and unrelated literal bindings.
+- Added optional Rust checks for resource steps, finite owner sets, ticket
+  access, list ranges, strong graph links and multiple link groups per object.
+  Added an experimental predicate restoration pass that rechecks its candidate.
+- Added public protocol replay for direct applications and a
+  `check-stage9r-matrix` selection, including an unequal-range queue exchange.
+- Updated resource summaries to v211. HIR V68, VIR V73, runtime dump v29 and
+  relation kernel v174 are unchanged.
+
 - Extended independent caller verification to pool tickets, buddy blocks and
   whole mutable pages. Provider checks now distinguish initialized return
   storage from the original mutable loan on every normal return.

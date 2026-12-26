@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 type CallerProof = (Vec<ImportedCall>, Proof, Vec<(String, ByteSpan)>);
 mod lower;
 mod protocol;
+pub(crate) use protocol::migration::replay;
 mod relay;
 use protocol::{Action, Imports};
 type Result<V> = std::result::Result<V, Error>;
@@ -36,6 +37,18 @@ pub(crate) fn verify(
     path: &str,
     authorized: &BTreeMap<String, ImportAssumption>,
     d: &mut ModuleDiagnostic,
+) -> Result<CallerProof> {
+    verify_using(input, path, authorized, d, |_| Ok(()))
+}
+
+// The optional comparison pass may substitute only a freshly derived,
+// checked import plan. It shares the actual lowering and proof boundaries.
+fn verify_using(
+    input: &CompilationInput,
+    path: &str,
+    authorized: &BTreeMap<String, ImportAssumption>,
+    d: &mut ModuleDiagnostic,
+    prepare: impl FnOnce(&mut Imports) -> Result<()>,
 ) -> Result<CallerProof> {
     let source = input.source();
     let tokens = lex(source);
@@ -59,8 +72,9 @@ pub(crate) fn verify(
         return Err(reject("expected a concrete sealed-interface caller"));
     }
     let declarations = ast.imports.clone();
-    let imports =
+    let mut imports =
         Imports::resolve(&ast, authorized, d).inspect_err(|_| d.import_sites(&declarations))?;
+    prepare(&mut imports)?;
     // A local grouping of imported coordinates is itself Copy. In particular,
     // never admit a local declaration that could hold an owner or view.
     if ast.structs.iter().any(|s| {

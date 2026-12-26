@@ -7,7 +7,7 @@ use HirExpressionKind as H;
 
 pub(in crate::frontend::hir) enum Demand {
     Recursive(Tail),
-    CheckDestination(Transfer),
+    CheckInner(Transfer),
     MoveBranch(Transfer),
 }
 
@@ -15,6 +15,8 @@ pub(in crate::frontend::hir) struct Transfer {
     source: HirLocalId,
     target: HirLocalId,
     child: HirLocalId,
+    inner: usize,
+    writes: [usize; 4],
 }
 
 impl Elaborator {
@@ -22,12 +24,13 @@ impl Elaborator {
         &self,
         prefix: &[HirStatement],
         next: &AstStatement,
+        suffix: &[AstStatement],
     ) -> Option<Demand> {
         self.tail_candidate(prefix, next)
             .map(Demand::Recursive)
             .or_else(|| {
-                self.transfer_candidate(prefix, next)
-                    .map(Demand::CheckDestination)
+                self.transfer_candidate(prefix, next, suffix)
+                    .map(Demand::CheckInner)
             })
     }
 
@@ -56,9 +59,12 @@ impl Elaborator {
             .then_some(pointee)
     }
 
-    fn transfer_candidate(&self, prefix: &[HirStatement], next: &AstStatement) -> Option<Transfer> {
-        // Never complete a partial hand-written operation. The four immutable
-        // inputs (null, target address and two reads) must form the full prefix.
+    fn transfer_candidate(
+        &self,
+        prefix: &[HirStatement],
+        next: &AstStatement,
+        suffix: &[AstStatement],
+    ) -> Option<Transfer> {
         let S::If {
             condition: outer,
             then_block,
@@ -67,9 +73,17 @@ impl Elaborator {
         else {
             return None;
         };
-        let [inner] = then_block.statements.as_slice() else {
+        if self.scopes.len() != 1 {
             return None;
-        };
+        }
+        let pointee = self.transfer_pointee()?;
+        // Do not complete an explicit operation on either side of the arm.
+        let [exit] = self.anchors(suffix)?;
+        if exit + 1 != suffix.len() || !matches!(suffix[exit].kind, S::Return { .. }) {
+            return None;
+        }
+        let [inner_index] = self.anchors(&then_block.statements)?;
+        let inner = &then_block.statements[inner_index];
         let S::If {
             condition: inner,
             then_block,
@@ -78,13 +92,8 @@ impl Elaborator {
         else {
             return None;
         };
-        let [disconnect, clear, set, link] = then_block.statements.as_slice() else {
-            return None;
-        };
-        if self.scopes.len() != 1 || prefix.len() != 4 {
-            return None;
-        }
-        let pointee = self.transfer_pointee()?;
+        let writes = self.anchors(&then_block.statements)?;
+        let [disconnect, clear, set, link] = writes.map(|i| &then_block.statements[i]);
         let [decl] = self.predicates.as_slice() else {
             return None;
         };
@@ -100,41 +109,20 @@ impl Elaborator {
         let HirTypeKind::Struct { fields } = &self.types[pointee.index()].kind else {
             return None;
         };
-        let named = |v: &AstExpression| {
-            let AstExpressionKind::Name(name) = &v.kind else {
-                return None;
-            };
-            Some(self.lookup(name, v.span).ok()?.local)
+        // Classify by the true-edge facts rather than nesting or operand order.
+        let a = self.transport_test(prefix, outer)?;
+        let b = self.transport_test(prefix, inner)?;
+        let (present, vacant) = match (a.equal, b.equal) {
+            (false, true) => (a, b),
+            (true, false) => (b, a),
+            _ => return None,
         };
-        let guard = |v: &AstExpression, expected| {
-            let AstExpressionKind::Compare {
-                predicate,
-                left,
-                right,
-                ..
-            } = &v.kind
-            else {
-                return None;
-            };
-            if *predicate != expected {
-                return None;
-            }
-            Some((named(left)?, named(right)?))
-        };
-        let (child, nil) = guard(outer, AstIntegerPredicate::NotEqual)?;
-        let (slot, end) = guard(inner, AstIntegerPredicate::Equal)?;
-        let definition = |id: HirLocalId| {
-            if self.locals[id.index()].mutable {
-                return None;
-            }
-            prefix.iter().find_map(|s| match &s.kind {
-                HirStatementKind::Let { local, value } if *local == id => Some(&value.kind),
-                _ => None,
-            })
-        };
-        if nil != end || !matches!(definition(nil)?, H::NullPointer) {
-            return None;
-        }
+        let definition = |id| self.definition(prefix, id);
+        let nil = [present.left, present.right]
+            .into_iter()
+            .find(|id| matches!(definition(*id), Some(H::NullPointer)))?;
+        let child = present.other(nil)?;
+        let slot = vacant.other(nil)?;
         let descent = |id| {
             let H::Read { place, .. } = definition(id)? else {
                 return None;
@@ -164,10 +152,21 @@ impl Elaborator {
             Some((
                 self.lookup(&destination.base, destination.span).ok()?.local,
                 member,
-                named(value)?,
+                self.named_operand(value)?,
             ))
         };
         let (base, back, address) = store(set)?;
+        // The entire prefix must be accounted for. Never skip calls, aliases,
+        // writes, or user transports merely because their results look unused.
+        let inputs = [nil, child, slot, address];
+        if !prefix.iter().all(|s| {
+            s.transport_literal(&self.locals)
+                || a.defines(s)
+                || b.defines(s)
+                || matches!(s.kind,HirStatementKind::Let{local,..} if inputs.contains(&local))
+        }) {
+            return None;
+        }
         let H::RawAddress { place, .. } = definition(address)? else {
             return None;
         };
@@ -193,6 +192,8 @@ impl Elaborator {
             source,
             target,
             child,
+            inner: inner_index,
+            writes,
         })
     }
 
@@ -203,17 +204,26 @@ impl Elaborator {
     ) -> Result<Vec<HirStatement>, FrontendFailure> {
         let branch = match demand {
             Demand::Recursive(tail) => return self.elaborate_tail(tail, statements),
-            Demand::CheckDestination(transfer) => {
-                return Ok(vec![self.elaborate_statement(
-                    &statements[0],
-                    Some(Demand::MoveBranch(transfer)),
-                )?]);
+            Demand::CheckInner(transfer) => {
+                let (before, rest) = statements.split_at(transfer.inner);
+                let mut out = Vec::with_capacity(statements.len());
+                for s in before {
+                    out.push(self.elaborate_statement(s, None)?);
+                }
+                out.push(self.elaborate_statement(&rest[0], Some(Demand::MoveBranch(transfer)))?);
+                for s in &rest[1..] {
+                    out.push(self.elaborate_statement(s, None)?);
+                }
+                return Ok(out);
             }
             Demand::MoveBranch(transfer) => transfer,
         };
-        let [disconnect, clear, set, link] = statements else {
-            unreachable!("validated transfer arm")
-        };
+        let [take, clear, set, put] = branch.writes;
+        let disconnect = &statements[take];
+        let mut result = Vec::with_capacity(statements.len() + 2);
+        for s in &statements[..take] {
+            result.push(self.elaborate_statement(s, None)?);
+        }
         let hidden = "$recovered";
         let local = self.declare_local(
             hidden,
@@ -224,37 +234,41 @@ impl Elaborator {
             },
             disconnect.span,
         )?;
-        let mut result = vec![
-            HirStatement {
-                id: node_identity::UNASSIGNED_NODE_ID,
-                span: disconnect.span,
-                kind: HirStatementKind::DetachOwner {
-                    inferred: true,
-                    parent: branch.source,
-                    pointer: branch.child,
-                    local,
-                },
-            },
-            self.elaborate_statement(disconnect, None)?,
-        ];
-        for write in [clear, set] {
-            let mut write = write.clone();
-            let S::Assign { destination, .. } = &mut write.kind else {
-                unreachable!("validated direct store")
-            };
-            destination.base = hidden.into();
-            result.push(self.elaborate_statement(&write, None)?);
-        }
-        result.push(self.elaborate_statement(link, None)?);
         result.push(HirStatement {
             id: node_identity::UNASSIGNED_NODE_ID,
-            span: link.span,
+            span: disconnect.span,
+            kind: HirStatementKind::DetachOwner {
+                inferred: true,
+                parent: branch.source,
+                pointer: branch.child,
+                local,
+            },
+        });
+        for (offset, s) in statements[take..=put].iter().enumerate() {
+            let i = take + offset;
+            if i == clear || i == set {
+                let mut write = s.clone();
+                let S::Assign { destination, .. } = &mut write.kind else {
+                    unreachable!("validated direct store")
+                };
+                destination.base = hidden.into();
+                result.push(self.elaborate_statement(&write, None)?);
+            } else {
+                result.push(self.elaborate_statement(s, None)?);
+            }
+        }
+        result.push(HirStatement {
+            id: node_identity::UNASSIGNED_NODE_ID,
+            span: statements[put].span,
             kind: HirStatementKind::AttachOwner {
                 inferred: true,
                 parent: branch.target,
                 child: local,
             },
         });
+        for s in &statements[put + 1..] {
+            result.push(self.elaborate_statement(s, None)?);
+        }
         Ok(result)
     }
 }

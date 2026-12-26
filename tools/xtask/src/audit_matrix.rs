@@ -27,6 +27,11 @@ pub(super) const STAGE9: Matrix = Matrix {
     rows: "A1 A2 P1 P2 B1 B2 L1 L2 F1 G1 G2 R1 R2 M1 M2 M3",
     probes: include_str!("stage9_matrix.txt"),
 };
+pub(super) const STAGE9R: Matrix = Matrix {
+    label: "Stage 9.R",
+    rows: "R1 R2 R3 R4 R5 R6 R7 R8 R9 R10 R11 R12",
+    probes: include_str!("stage9r_matrix.txt"),
+};
 // Cargo target -> fully qualified libtest name -> audit row.
 type Plan<'a> = BTreeMap<&'a str, BTreeMap<&'a str, &'a str>>;
 
@@ -121,7 +126,7 @@ mod tests {
     use super::*;
     #[test]
     fn inventory_rejects_duplicates_missing_rows_and_unknown_ids() {
-        for Matrix { rows, probes, .. } in [STAGE8, INTRUSIVE, STAGE9] {
+        for Matrix { rows, probes, .. } in [STAGE8, INTRUSIVE, STAGE9, STAGE9R] {
             let catalog = plan(rows, probes).unwrap();
             assert!(catalog.contains_key("native_acceptance") && catalog.contains_key("lib"));
             assert!(plan(rows, &format!("{probes}{probes}")).is_err());
@@ -139,7 +144,7 @@ mod tests {
     fn stage9_probes_are_in_both_the_contract_and_loop_unions() {
         // The loop gate extends these commands, not a parallel list.
         let commands = crate::contracts::test_commands();
-        for matrix in [INTRUSIVE, STAGE9] {
+        for matrix in [INTRUSIVE, STAGE9, STAGE9R] {
             for (target, tests) in plan(matrix.rows, matrix.probes).unwrap() {
                 let command = match target {
                     "lib" => &commands[0],

@@ -1,0 +1,30 @@
+// The addresses are coordinates. Each field access uses its own original owner.
+struct Item { key:u64, prev:ptr<Item>, next:ptr<Item>, }
+fn main()->u64 {
+    let nil=null<Item>();
+    let a=alloc<Item>(1); let b=alloc<Item>(1); let c=alloc<Item>(1); let d=alloc<Item>(1);
+    let e=alloc<Item>(1); let mut f=alloc<Item>(1); let g=alloc<Item>(1); let h=alloc<Item>(1);
+    let pa=&raw mut *a; let pb=&raw mut *b; let pc=&raw mut *c; let pd=&raw mut *d;
+    let pe=&raw mut *e; let pf=&raw mut *f; let pg=&raw mut *g; let ph=&raw mut *h;
+    a.key=11; a.prev=nil; a.next=pb;
+    b.key=42; b.prev=pa; b.next=pc;
+    c.key=42; c.prev=pb; c.next=pd;
+    d.key=13; d.prev=pc; d.next=nil;
+    e.key=20; e.prev=nil; e.next=pf;
+    f.key=22; f.prev=pe; f.next=nil;
+    g.key=30; g.prev=nil; g.next=ph;
+    h.key=31; h.prev=pg; h.next=nil;
+
+    // Move [b,c] from a..d to the gap between e and f. Leave g..h alone.
+    a.next=pd; d.prev=pa;
+    b.prev=pe; c.next=pf;
+    e.next=pb; f.prev=pc;
+
+    // Check both directions, including the terminating null.
+    assert f.prev==pc; assert c.prev==pb; assert b.prev==pe; assert e.prev==nil;
+    assert e.next==pb; assert b.next==pc; assert c.next==pf; assert f.next==nil;
+    assert d.prev==pa; assert a.prev==nil;
+    assert h.prev==pg; assert g.prev==nil;
+    free(f); free(c); free(b); free(e); free(d); free(a); free(h); free(g);
+    return 42;
+}

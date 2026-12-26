@@ -990,7 +990,7 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v210 and the relation
+execution alone is not a resource proof. Summary schema/profile is v211 and the relation
 kernel is v174. HIR is V68, VIR is V73, and the runtime dump is `runtime-vir-v29`.
 
 A resource transition publishes its new state only after all required checks
@@ -1061,9 +1061,12 @@ The caller checks each attached permission and retires the corresponding
 allocations. This protocol is not available for independent summary imports.
 
 The [double list](../spec/cases/modules/intrusive/double.nera) omits the explicit
-transfers. Consecutive folds can establish which child to attach when delivering
-a complete segment. A guarded recursive call on a directly loaded successor can
-recover its permission before the explicit head release. The verifier still
+transfers. Folds in the same block can establish which child to attach when
+delivering a complete segment. A guarded recursive call on a directly loaded
+successor can recover its permission before the explicit head release. The
+comparison may use an immutable binding such as `let present=end!=saved;`.
+Unrelated immutable integer or Boolean literal bindings may intervene; they
+still execute. Inference does not skip calls, aliases or borrows. The verifier still
 checks the actual owner, field, permission and recursive arguments. A fold by
 itself does not move a permission. A call that consumes only the head does not
 receive the whole suffix. The compiler never infers `free` from these rules.
@@ -1175,10 +1178,14 @@ indirect result buffer supplies storage, not a third tree.
   the same subtree. The other three cases preserve both trees. No node is
   allocated or freed. The result fields do not indicate which case occurred.
 
-For the supported pair of nested guards and four consecutive link writes,
-the compiler infers a detach before clearing the source edge and an attach
-after installing the destination edge. The verifier checks both permissions
-against the actual positions. A raw address does not authorize a write.
+For the supported pair of nested guards and four ordered link writes, the
+compiler infers a detach before clearing the source edge and an attach after
+installing the destination edge. The two guards without `else` may appear in
+either order. Comparisons may exchange operands or use immutable names for
+their results. Unrelated immutable integer or Boolean literal bindings do not
+change the required write order. Recursive destruction may read a sibling
+early, but the guard, recovered permission and recursive argument must refer
+to the same child load. A raw address does not authorize a write.
 `attach_owner` and `detach_owner` remain available for explicit protocols;
 inference does not complete a partially written transfer.
 
@@ -1204,6 +1211,19 @@ declarations rather than publishing partial contracts or private fields. It
 does not authorize independent summary imports. Repeated audit checks can
 reuse diagnostic byte counts from the same verified report, but must still
 compare the evidence.
+
+The optional Rust APIs for [resource steps](../src/verifier/cfg/resource_steps.rs)
+and [finite owner sets](../src/verifier/resource/owner_sets.rs) check additional
+claims against an already verified program. A link, ticket or membership record
+cannot grant access. The [restoration experiment](../src/verification/restoration.rs)
+proposes ordinary `fold` and `unfold` actions for a restricted single resource.
+The resulting unit must pass verification again. It cannot sign a source module.
+
+For direct applications, `VerifiedCaller::replay_protocols` rebuilds imports
+from public resource roles and rechecks the caller. `LinkedApplication::replay_protocols`
+also replays the actual link and checks the selected provider, ABI storage and
+reachable call cases. These reports do not authorize calls or replace provider
+verification. They are not independently checked certificates.
 
 In closed generic programs, resource summaries bind each generated function to
 its definition and normalized type and constant arguments, even when those

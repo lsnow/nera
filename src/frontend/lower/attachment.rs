@@ -164,7 +164,10 @@ impl Lowerer<'_> {
                 "detach_owner must be followed by free(parent) and a direct tail call on the recovered owner",
             )
         };
-        let [take, release, ret] = suffix else {
+        let body = self.function.body().ok_or_else(unsupported)?;
+        let [take, release, ret] =
+            transport::tail_steps(suffix, &body.locals).ok_or_else(unsupported)?;
+        if take.id != suffix[0].id {
             return Err(unsupported());
         };
         let HirStatementKind::DetachOwner {
@@ -207,7 +210,9 @@ impl Lowerer<'_> {
             },
             take.span,
         )?;
-        self.lower_statement(release, span, &[])?;
+        for step in &suffix[1..suffix.len() - 1] {
+            self.lower_statement(step, span, &[])?;
+        }
         // Only direct local reads are allowed. No reordered subexpressions,
         // hidden cleanup, result continuation or additional authority.
         let mut slots = vec![None; self.abi.physical().parameters.len()];

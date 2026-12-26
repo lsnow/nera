@@ -1,5 +1,6 @@
 //! Candidate selection, never permission creation. Only the verifier can tie
 //! these source coordinates to a live constructor and its original token.
+mod flow;
 mod guarded;
 use super::*;
 use crate::predicate_logic::inductive::InductiveTerm;
@@ -56,43 +57,27 @@ impl Elaborator {
         if body.step.children.len() < 2 {
             return None;
         }
-        let HirStatementKind::Let {
-            local: pointer,
-            value,
-        } = &prefix.last()?.kind
-        else {
-            return None;
-        };
-        let HirExpressionKind::Read { place, .. } = &value.kind else {
+        let test = self.transport_test(prefix, condition)?;
+        let pointer = self.named_operand(arg)?;
+        let nil = test.other(pointer)?;
+        // Siblings may already have been loaded or consumed on their own
+        // guarded paths. Follow this call's operand, never the latest load.
+        let HirExpressionKind::Read { place, .. } = self.definition(prefix, pointer)? else {
             return None;
         };
         let (parent, member) = field(place)?;
-        let E::Compare {
-            predicate: AstIntegerPredicate::NotEqual,
-            left,
-            right,
-            ..
-        } = &condition.kind
-        else {
-            return None;
-        };
-        let binding = |v: &AstExpression| match &v.kind {
-            E::Name(n) => Some(self.lookup(n, v.span).ok()?.local),
-            _ => None,
-        };
-        let nil = binding(right)?;
-        let null_binding = prefix.iter().any(|s| {
-            let HirStatementKind::Let { local, value } = &s.kind else {
-                return false;
-            };
-            *local == nil && matches!(value.kind, HirExpressionKind::NullPointer)
-        });
-        if parent.index() != 0
-            || self.locals[pointer.index()].mutable
-            || binding(left) != Some(*pointer)
-            || binding(arg) != Some(*pointer)
-            || self.locals[nil.index()].mutable
-            || !null_binding
+        if test.equal
+            || prefix.iter().any(|s| {
+                matches!(
+                    s.kind,
+                    HirStatementKind::AttachOwner { .. } | HirStatementKind::DetachOwner { .. }
+                )
+            })
+            || parent.index() != 0
+            || !matches!(
+                self.definition(prefix, nil)?,
+                HirExpressionKind::NullPointer
+            )
         {
             return None;
         }
@@ -108,7 +93,7 @@ impl Elaborator {
             .any(|p| fields.get(p.child_field as usize) == Some(&member))
             .then_some(Tail {
                 parent,
-                pointer: *pointer,
+                pointer,
                 argument: 0,
             })
     }
@@ -130,14 +115,13 @@ impl Elaborator {
         else {
             return None;
         };
-        if let [step] = then_block.statements.as_slice()
-            && let S::Let { value, .. } = &step.kind
-        {
+        let (ret, steps) = then_block.statements.split_last()?;
+        if let S::Let { value, .. } = &ret.kind {
+            self.anchors::<0>(steps)?;
             return self.position_candidate(prefix, condition, value);
         }
-        let [release, ret] = then_block.statements.as_slice() else {
-            return None;
-        };
+        let [index] = self.anchors(steps)?;
+        let release = &steps[index];
         let S::Free { pointer: owner } = &release.kind else {
             return None;
         };
@@ -154,9 +138,13 @@ impl Elaborator {
         if self.function_names.get(&self.key(callee)) != Some(&function) {
             return None;
         }
-        let [.., open, load] = prefix else {
-            return None;
-        };
+        let test = self.transport_test(prefix, condition)?;
+        let mut relevant = prefix
+            .iter()
+            .rev()
+            .filter(|s| !s.transport_literal(&self.locals) && !test.defines(s));
+        let load = relevant.next()?;
+        let open = relevant.next()?;
         let HirStatementKind::Predicate { action, .. } = open.kind else {
             return None;
         };
@@ -197,27 +185,13 @@ impl Elaborator {
         let HirTypeKind::Struct { fields } = &self.types[shape.pointee.index()].kind else {
             return None;
         };
-        let E::Compare {
-            predicate: AstIntegerPredicate::NotEqual,
-            left,
-            right,
-            ..
-        } = &condition.kind
-        else {
-            return None;
-        };
-        let local = |v: &AstExpression| match &v.kind {
-            E::Name(name) => self.lookup(name, v.span).ok().map(|b| b.local),
-            _ => None,
-        };
         let argument = parent.index();
         if base != parent
             || self.lookup(owner, release.span).ok()?.local != parent
             || fields.get(shape.child_field as usize) != Some(&member)
-            || self.locals[pointer.index()].mutable
-            || local(left) != Some(*pointer)
-            || local(right) != Some(r.parameters[end as usize])
-            || local(arguments.get(argument)?) != Some(*pointer)
+            || test.equal
+            || test.other(*pointer) != Some(r.parameters[end as usize])
+            || self.named_operand(arguments.get(argument)?) != Some(*pointer)
             || !self.specs.predicate_interfaces.iter().any(|i| {
                 i.function == function
                     && !i.ensures
@@ -251,6 +225,15 @@ impl Elaborator {
         };
         let operand = &mut arguments[tail.argument];
         let span = operand.span;
+        let mut out = Vec::with_capacity(statements.len() + 1);
+        // Delay recovery up to the actual parent release (or child call).
+        let at = prefix
+            .iter()
+            .position(|s| matches!(s.kind, AstStatementKind::Free { .. }))
+            .unwrap_or(prefix.len());
+        for step in &prefix[..at] {
+            out.push(self.elaborate_statement(step, None)?);
+        }
         // Not a source identifier. Rewrite only this one argument, leaving
         // every other occurrence of the saved address a raw pointer.
         let hidden = "$recovered";
@@ -264,7 +247,7 @@ impl Elaborator {
             span,
         )?;
         operand.kind = AstExpressionKind::Name(hidden.into());
-        let mut out = vec![HirStatement {
+        out.push(HirStatement {
             id: node_identity::UNASSIGNED_NODE_ID,
             kind: HirStatementKind::DetachOwner {
                 inferred: true,
@@ -273,8 +256,8 @@ impl Elaborator {
                 local,
             },
             span,
-        }];
-        for step in prefix.iter().chain([&ret]) {
+        });
+        for step in prefix[at..].iter().chain([&ret]) {
             out.push(self.elaborate_statement(step, None)?);
         }
         Ok(out)

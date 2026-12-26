@@ -103,6 +103,17 @@ impl ResourceState {
         Err(PredicateError::MissingAuthority)
     }
 
+    // Identity witness for optional step replay. The ordinary transfer still
+    // checks the binding/slot and the resulting closed construction itself.
+    pub(in crate::verifier) fn transport_instances(
+        &self,
+        parent: VirValueId,
+        budget: &mut LogicBudget,
+    ) -> Result<[InductiveInstanceId; 2], PredicateError> {
+        let edge = self.transport_edge(parent, budget)?;
+        Ok([edge.parent.id, edge.child.id])
+    }
+
     // Read-only projection for one typed Load. The permission is borrowed
     // from the parent reservation for the access check only. Never put it
     // back in SSA, and never supply a value in lieu of a real field load.

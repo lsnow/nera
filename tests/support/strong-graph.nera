@@ -1,0 +1,42 @@
+// Each link is a coordinate; every access still uses the vertex's own token.
+struct Vertex { value:u64, arc:ptr<Vertex>, jump:ptr<Vertex>, }
+fn main()->u64 {
+    let nil=null<Vertex>();
+    let a=alloc<Vertex>(1); let b=alloc<Vertex>(1); let c=alloc<Vertex>(1);
+    let u=alloc<Vertex>(1); let v=alloc<Vertex>(1);
+    let x=&raw mut *a; let y=&raw mut *b; let z=&raw mut *c;
+    let p=&raw mut *u; let q=&raw mut *v;
+    a.value=10; a.arc=y; a.jump=z;
+    b.value=12; b.arc=x; b.jump=z;
+    c.value=20; c.arc=x; c.jump=y;
+    u.value=1; u.arc=q; u.jump=p;
+    v.value=1; v.arc=p; v.jump=p;
+    assert a.jump==z; let first=c.value;
+    assert c.jump==y; let second=b.value;
+    assert b.arc==x; let third=a.value;
+
+    // Add two more incoming edges, both from one new vertex.
+    let d=alloc<Vertex>(1); let w=&raw mut *d;
+    d.value=20; d.arc=z; d.jump=z;
+    assert d.arc==z; assert d.jump==z;
+    a.jump=y; b.jump=x;
+    d.arc=x; d.jump=w;
+    free(c);
+    assert a.arc==y; assert a.jump==y;
+    assert b.arc==x; assert b.jump==x;
+
+    // A new allocation is not the retired c, even with identical data.
+    let e=alloc<Vertex>(1); let t=&raw mut *e;
+    e.value=20; e.arc=w; e.jump=t;
+    b.jump=t; d.arc=t;
+    assert d.arc==t; assert e.value==20;
+    assert e.arc==w; assert d.jump==w;
+    let moved=d;
+    e.arc=nil; free(moved);
+    b.jump=x; free(e);
+    assert u.arc==q; assert u.jump==p;
+    assert v.arc==p; assert v.jump==p;
+    a.arc=nil; a.jump=nil; free(b); free(a);
+    u.arc=nil; free(v); free(u);
+    return first+second+third;
+}

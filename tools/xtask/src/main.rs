@@ -313,6 +313,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         "check-stage8-matrix" => audit_matrix::run(&root, audit_matrix::STAGE8),
         "check-intrusive-matrix" => audit_matrix::run(&root, audit_matrix::INTRUSIVE),
         "check-stage9-matrix" => audit_matrix::run(&root, audit_matrix::STAGE9),
+        "check-stage9r-matrix" => audit_matrix::run(&root, audit_matrix::STAGE9R),
         "stage4" => {
             stage4::check(&root)?;
             run_frontend_regression(&root)
@@ -840,6 +841,7 @@ fn print_help() {
            check-stage8-matrix Run exact stage 8 audit probes (not the full gate)\n\
            check-intrusive-matrix Run exact stage 9.4 list and tree audit probes\n\
            check-stage9-matrix Run exact stage 9 cross-library audit probes\n\
+           check-stage9r-matrix Run exact stage 9.R resource audit probes\n\
            generate-vir Refresh checked-in VIR corpus snapshots\n\
            stage4    Run VIR regression and frontend fuzz\n\
            check-verifier Run verifier tests and the deterministic verifier fuzz gate\n\

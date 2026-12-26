@@ -1117,7 +1117,11 @@ impl<'hir> Lowerer<'hir> {
             };
             let previous = std::mem::replace(&mut self.call_cleanup, cleanup);
             if let HirStatementKind::AttachOwner { parent, child, .. } = statement.kind
-                && let Some(prior) = block.statements[..index].last()
+                && let Some(body) = self.function.body()
+                && let Some(prior) = block.statements[..index]
+                    .iter()
+                    .rev()
+                    .find(|s| !s.transport_literal(&body.locals))
                 && let Some(field) = self.stored_position(parent, prior)
             {
                 self.attach(parent, child, Some(field), statement.span)?;

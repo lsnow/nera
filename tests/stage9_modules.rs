@@ -1,11 +1,25 @@
 //! Stage 9.7: actual standalone clients of mutable storage and value protocols.
 //! The provider, consumer and executable link never share a source database.
+#[path = "stage9_modules/architecture.rs"]
+mod architecture;
 #[path = "stage9_modules/costs.rs"]
 mod costs;
+#[path = "stage9_modules/owner_sets.rs"]
+mod owner_sets;
+#[path = "stage9_modules/protocols.rs"]
+mod protocols;
 #[path = "stage9_modules/readiness.rs"]
 mod readiness;
 #[path = "stage9_modules/rejections.rs"]
 mod rejections;
+#[path = "stage9_modules/restoration.rs"]
+mod restoration;
+#[path = "stage9_modules/steps.rs"]
+mod steps;
+#[path = "stage9_modules/ticket_access.rs"]
+mod ticket_access;
+#[path = "stage9_modules/transitions.rs"]
+mod transitions;
 use nera::{
     interface_contract::SealedExit,
     session::{CallerError, CompilerSession, LinkError, ReuseKind, VerifiedProvider},
@@ -15,6 +29,12 @@ use nera::{
     *,
 };
 
+const BUMP: &str = include_str!("../spec/cases/modules/bump/bump.nera");
+const ARENA: &str = include_str!("../spec/cases/modules/bump/app.nera");
+const GRAPH: &str = include_str!("../spec/cases/modules/graph/graph.nera");
+const WALK: &str = include_str!("../spec/cases/modules/graph/app.nera");
+const LIST: &str = include_str!("../spec/cases/modules/intrusive/relocate.nera");
+const REHOME: &str = include_str!("../spec/cases/modules/intrusive/rehome.nera");
 const POOL: &str = include_str!("../spec/cases/modules/pool/pool.nera");
 const CLIENT: &str = include_str!("../spec/cases/modules/pool/app.nera");
 const HANDLES: &str = include_str!("../spec/cases/modules/graph/handles.nera");

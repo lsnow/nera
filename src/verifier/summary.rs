@@ -26,6 +26,7 @@ mod projection;
 pub(crate) use projection::aliases as scalar_aliases;
 pub(crate) mod recursive;
 mod registry;
+pub mod transition;
 mod validate;
 pub use effects::{CallSummaryOutcome, CallSummaryUse};
 pub(crate) use effects::{EffectEvent, EffectKind};
@@ -48,8 +49,8 @@ use std::{fmt, sync::Arc};
 pub(crate) use projection::project;
 pub use validate::SummaryValidationError;
 
-pub const SUMMARY_SCHEMA_VERSION: u32 = 210;
-pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v210";
+pub const SUMMARY_SCHEMA_VERSION: u32 = 211;
+pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v211";
 
 /// Private only. Four probes cover all occupancies of the two observed
 /// positions. Untouched subpackages never enter the physical result ABI.

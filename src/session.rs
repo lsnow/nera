@@ -8,6 +8,7 @@ pub use caller::{
 mod config;
 pub mod diagnostics;
 mod link;
+pub mod protocol;
 mod provider;
 pub use config::{CompilationConfig, SessionRequest};
 pub use link::{LinkError, LinkStep, LinkedApplication};

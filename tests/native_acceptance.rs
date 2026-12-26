@@ -366,6 +366,19 @@ fn runtime_permission_chain_destroys_nodes_in_forward_order() {
 mod composition;
 
 #[test]
+fn finite_owner_partition_keeps_the_explicit_physical_release_order() {
+    let flat = include_str!("support/owner-sets.nera");
+    assert_resource_ledger(flat, 4, Some(4321));
+    let reversed = flat
+        .replace("head.left=b; head.right=a;", "head.right=a; head.left=b;")
+        .replace(
+            "free(left);\n    free(right);",
+            "free(right);\n    free(left);",
+        );
+    assert_resource_ledger(&reversed, 4, Some(3421));
+}
+
+#[test]
 fn inferred_owner_transport_keeps_the_real_releases_through_reassembly() {
     assert_resource_ledger(
         &intrusive::inferred_drain(segment_drain::SOURCE),
@@ -438,6 +451,75 @@ fn intrusive_tree_moves_the_original_branch_with_both_descendants() {
             5,
             Some(54321),
         );
+    }
+}
+
+#[test]
+fn strong_graph_releases_each_vertex_once_not_once_per_incoming_edge() {
+    let src = include_str!("support/strong-graph.nera");
+    for graph in [
+        src.to_owned(),
+        src.replace("a.jump=y; b.jump=x;", "b.jump=x; a.jump=y;")
+            .replace("d.arc=x; d.jump=w;", "d.jump=w; d.arc=x;"),
+    ] {
+        assert_resource_ledger(&graph, 7, Some(3672154));
+    }
+}
+
+#[path = "support/range_exchange.rs"]
+mod range_exchange;
+
+#[test]
+fn unequal_range_exchange_retires_seven_jobs_in_age_order() {
+    use range_exchange::{PAIR, fused, singles};
+    for src in [PAIR.to_owned(), singles(), fused()] {
+        assert_resource_ledger(&src, 7, Some(1562347));
+    }
+}
+
+#[path = "support/multi_link.rs"]
+mod multi_link;
+
+#[test]
+fn field_hooks_share_the_original_three_tasks_even_with_simultaneous_loans() {
+    for src in [multi_link::TASKS.to_owned(), multi_link::reordered()] {
+        assert_resource_ledger(&src, 3, Some(213));
+        assert_resource_ledger(&multi_link::borrowed(&src), 3, Some(213));
+    }
+}
+
+#[path = "support/chain_reverse.rs"]
+mod chain_reverse;
+
+#[test]
+fn moving_a_range_then_walking_backwards_releases_the_same_eight_original_nodes() {
+    use chain_reverse::{RANGE, backward};
+    for src in [
+        RANGE.to_owned(),
+        RANGE.replace("a.next=pd; d.prev=pa;", "d.prev=pa; a.next=pd;"),
+    ] {
+        assert_resource_ledger(&src, 8, Some(63254187));
+        assert_resource_ledger(&backward(&src), 8, Some(63254187));
+    }
+}
+
+#[path = "support/transport_flow.rs"]
+mod transport_flow;
+
+#[test]
+fn nonadjacent_owner_transport_preserves_each_physical_free() {
+    use parent_tree::{GARDEN, NURSERY, NURSERY_EXPLICIT};
+    for lib in [NURSERY, NURSERY_EXPLICIT] {
+        let analysis = intrusive::garden(&transport_flow::trees(lib), GARDEN)
+            .analyze("garden")
+            .unwrap();
+        assert_program_resource_ledger(analysis.frontend().vir().unwrap(), 6, Some(165324));
+    }
+    for lib in [intrusive::DOUBLE, intrusive::DOUBLE_EXPLICIT] {
+        let src = transport_flow::lists(lib);
+        let session = intrusive::held(&src, intrusive::HELD);
+        let analysis = session.analyze("held").unwrap();
+        assert_program_resource_ledger(analysis.frontend().vir().unwrap(), 6, Some(465132));
     }
 }
 
@@ -903,6 +985,45 @@ fn pool_reuses_slots_without_extra_allocations_or_releases() {
 
 #[path = "support/bump.rs"]
 mod bump;
+
+#[test]
+fn inferred_reset_preserves_native_code_and_both_original_frees() {
+    use nera::{predicate_logic::LogicBudget, verification::restoration};
+    let original = bump::full(bump::LIB, bump::APP, "app::main")
+        .verify("app")
+        .unwrap();
+    let lib = bump::LIB.replace(
+        "unfold Live(p);\n    p.cursor=0usize;\n    fold Live(p);",
+        "p.cursor=0usize;",
+    );
+    let bare = bump::full(&lib, bump::APP, "app::main")
+        .verify("app")
+        .unwrap();
+    assert!(original.is_checked() && !bare.is_checked());
+    let f = bare
+        .validated_unit()
+        .unwrap()
+        .runtime()
+        .functions
+        .iter()
+        .find(|f| f.name == "bump::reset")
+        .unwrap();
+    let trial = restoration::verify(&bare, f.id, &mut LogicBudget::default()).unwrap();
+    assert!(trial.preview.is_checked());
+    let proposed = trial.preview.validated_unit().unwrap();
+    let assembly = |u: &ValidatedVirUnit| {
+        let unit = u.resolve().unwrap();
+        let machine = X86_64_UNKNOWN_LINUX_GNU
+            .codegen_program(unit.runtime())
+            .unwrap();
+        X86_64_UNKNOWN_LINUX_GNU.emit_assembly(&machine).unwrap()
+    };
+    assert_eq!(
+        assembly(original.validated_unit().unwrap()),
+        assembly(proposed)
+    );
+    assert_program_resource_ledger(proposed, 2, Some(12));
+}
 
 #[test]
 fn bump_migration_and_cancellation_preserve_native_cleanup() {

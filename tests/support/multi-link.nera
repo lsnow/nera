@@ -1,0 +1,31 @@
+// Two independent orders over the same physical tasks, with interleaved fields.
+struct Task {
+    ready_prev:ptr<Task>, timer_next:ptr<Task>,
+    key:u64,
+    timer_prev:ptr<Task>, ready_next:ptr<Task>,
+}
+fn main()->u64 {
+    let nil=null<Task>();
+    let a=alloc<Task>(1); let b=alloc<Task>(1); let c=alloc<Task>(1);
+    let pa=&raw mut *a; let pb=&raw mut *b; let pc=&raw mut *c;
+    a.key=42; a.ready_prev=nil; a.ready_next=pb; a.timer_prev=pb; a.timer_next=nil;
+    b.key=42; b.ready_prev=pa; b.ready_next=pc; b.timer_prev=pc; b.timer_next=pa;
+    c.key=42; c.ready_prev=pb; c.ready_next=nil; c.timer_prev=nil; c.timer_next=pb;
+
+    // Remove b from ready. Its timer membership is still live.
+    a.ready_next=pc; c.ready_prev=pa; b.ready_prev=nil; b.ready_next=nil;
+    assert c.timer_next==pb; assert b.timer_next==pa; assert a.timer_next==nil;
+    b.ready_next=pa; a.ready_prev=pb;
+    c.timer_next=pa; a.timer_prev=pc; b.timer_prev=nil; b.timer_next=nil;
+    assert c.ready_prev==pa; assert a.ready_prev==pb; assert b.ready_prev==nil;
+    b.ready_next=nil; a.ready_prev=nil;
+    free(b);
+
+    // Both queues still work after b's storage is gone.
+    assert a.ready_next==pc; assert c.ready_next==nil;
+    assert c.timer_next==pa; assert a.timer_next==nil;
+    a.ready_next=nil; c.ready_prev=nil;
+    a.timer_prev=nil; c.timer_next=nil;
+    free(a); free(c);
+    return 42;
+}

@@ -5,6 +5,7 @@ mod closure;
 mod extraction;
 mod loops;
 mod predicate;
+pub mod resource_steps;
 pub use loops::LoopCandidateAttempt;
 
 use crate::{
@@ -1462,7 +1463,7 @@ fn evaluate_conditional_block(
         }
         let mut next_cases = Vec::new();
         for (case_ordinal, case) in current.cases().iter().enumerate() {
-            let evaluated = evaluate_block_step(context, block, case, case_ordinal, step)?;
+            let evaluated = evaluate_block_step(context, block, case, case_ordinal, step, |_| {})?;
             relation_evidence.extend(evaluated.relation_evidence);
             relation_queries.extend(evaluated.relation_queries);
             provenance_evidence.extend(evaluated.provenance_evidence);
@@ -1596,12 +1597,18 @@ fn classify_boolean_returns(
     Ok(state)
 }
 
+enum StepObservation<'a> {
+    Instruction(&'a ResourceState, &'a ResourceState),
+    Return(&'a ReturnPredicateExports),
+}
+
 fn evaluate_block_step(
     context: &BlockEvaluationContext<'_, '_>,
     block: &VirBasicBlock,
     entry: &ResourceState,
     case_ordinal: usize,
     step: usize,
+    mut observe: impl FnMut(StepObservation<'_>),
 ) -> Result<BlockStepEvaluation, CfgAnalysisError> {
     let BlockEvaluationContext {
         summary_context,
@@ -1825,6 +1832,9 @@ fn evaluate_block_step(
             }
         }
         for mut outcome in transferred.states {
+            // Optional replay observes the instruction itself, between entry
+            // actions and trailing actions. The observer cannot change transfer.
+            observe(StepObservation::Instruction(&state, &outcome));
             obligations.extend(predicate::apply(program, location, &mut outcome)?);
             outcomes.push(outcome);
         }
@@ -2115,6 +2125,7 @@ fn evaluate_block_step(
                 &predicate_exports.payloads,
             )
             .ok_or(CfgAnalysisError::ContractInstantiation)?;
+            observe(StepObservation::Return(&predicate_exports));
             let transfer = transfer_return(
                 block.id,
                 &return_view,

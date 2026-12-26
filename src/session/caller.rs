@@ -87,6 +87,29 @@ impl VerifiedCaller {
         )
         .is_ok_and(|fresh| fresh.calls == self.calls && fresh.evidence == self.evidence)
     }
+    /// Reconstruct imports from the logical relation, then recheck the real
+    /// caller with the original scalar contracts and configuration. No source
+    /// of the provider, replacement body or caller-supplied relation is used.
+    pub fn replay_protocols(
+        &self,
+        budget: &mut crate::predicate_logic::LogicBudget,
+    ) -> Result<super::protocol::Report, super::protocol::Failure> {
+        use super::protocol::Failure;
+        use crate::frontend::caller::Proof;
+        let Evidence::Application(expected) = &self.evidence else {
+            return Err(Failure::Unsupported);
+        };
+        let ((mut calls, proof, declarations), report) =
+            crate::frontend::caller::replay(&self.input, &self.assumptions, budget)?;
+        calls.sort_by_key(|call| call.span.start());
+        if calls != self.calls
+            || declarations != self.declarations
+            || !matches!(proof,Proof::Application(actual) if &actual==expected)
+        {
+            return Err(Failure::Caller);
+        }
+        Ok(report)
+    }
     pub fn assumptions(&self) -> &BTreeMap<String, ImportAssumption> {
         &self.assumptions
     }

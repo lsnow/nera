@@ -505,6 +505,25 @@ impl ResourceState {
         Ok(next)
     }
 
+    // Observe the generation pair selected by the actual binding and field.
+    // No authority is exported; transport_position rechecks the entire group.
+    pub(in crate::verifier) fn position_instances(
+        &self,
+        parent: VirValueId,
+        field: u32,
+    ) -> Option<[InductiveInstanceId; 2]> {
+        let mut roots =
+            self.predicates.compositions.values().filter(|n| {
+                n.parent.is_none() && n.binding.is_some_and(|b| b.permission == parent)
+            });
+        let root = roots.next()?;
+        if roots.next().is_some() {
+            return None;
+        }
+        let (_, child) = root.children.iter().find(|e| e.field == field)?.target?;
+        Some([root.id, child])
+    }
+
     pub(in crate::verifier) fn transport_position(
         &self,
         op: &I,

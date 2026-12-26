@@ -294,7 +294,7 @@ impl ResourceState {
 }
 
 impl ResourceState {
-    pub(in crate::verifier::resource) fn finite_storage_claims(
+    pub(in crate::verifier) fn finite_storage_claims(
         &self,
         allocation: AbstractAllocationId,
         key: ResourcePayloadKey,

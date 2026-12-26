@@ -22,6 +22,7 @@ enum Term {
     Cell(usize, u32),
     Link(usize),
     Test(usize, bool),
+    Scalar,
     Other,
 }
 
@@ -83,8 +84,8 @@ fn route(
                 } => (*result, Null),
                 I::Constant {
                     result,
-                    value: VirConstant::Bool(_),
-                } => (*result, Other),
+                    value: VirConstant::Bool(_) | VirConstant::U64(_),
+                } => (*result, Scalar),
                 I::RawAddress {
                     result,
                     base,
@@ -137,8 +138,11 @@ fn route(
                     left,
                     right,
                     predicate,
-                } if get(right) == Some(Null) => {
-                    let Link(i) = get(left)? else { return None };
+                } => {
+                    let i = match (get(left)?, get(right)?) {
+                        (Link(i), Null) | (Null, Link(i)) => i,
+                        _ => return None,
+                    };
                     let nonempty = match predicate {
                         C::Equal => false,
                         C::NotEqual => true,

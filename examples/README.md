@@ -375,6 +375,32 @@ for case in compose tree tree-factory tree-empty tree-walk tree-destroy; do
 done
 ```
 
+## Exchanging unequal ranges
+
+[Seven jobs](../tests/support/range-exchange.nera) each belong to one run
+queue and a separate age queue. Moving `b,c` before `f` and then moving `f`
+before `d` exchanges the two ranges without changing the age order:
+
+```text
+             Before       After
+Run A        a b c d      a f d
+Run B        e f g        e b c g
+Age          a e f b c d g (unchanged)
+```
+
+```sh
+cargo run --bin nera -- verify tests/support/range-exchange.nera
+cargo run --bin nera -- run tests/support/range-exchange.nera
+cargo test --test stage9_modules -- multi::exchange::
+```
+
+The program checks all 28 links, frees each job once in age order and returns
+`42`. The [Rust tests](../tests/stage9_modules/owner_sets/multi/exchange.rs)
+also check which links each move may write. Moving one job at a time or a
+whole range satisfies the corresponding sequence of moves. Writing just the
+eight final links gives the same result but skips the intermediate states
+required by both sequences. The extra checks are not part of `nera verify`.
+
 ## Dynamic regions
 
 The [page operations](../spec/cases/modules/regions/regions.nera) borrow

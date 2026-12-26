@@ -1,6 +1,7 @@
 //! In-process linking. Reconstruct every proof input from the *selected*
 //! sources. Public projections, checksums and audit DTOs are not link inputs.
 use super::*;
+mod protocol;
 #[cfg(test)]
 mod tests;
 use std::collections::{BTreeMap, BTreeSet};

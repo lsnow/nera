@@ -11,8 +11,8 @@ type Positions = Vec<(u32, Option<HirLocalId>)>;
 type Chain = BTreeMap<(crate::HirPredicateId, u32), Carrier<HirLocalId>>;
 #[derive(Default)]
 pub(super) struct Plan {
-    // Only a complete consecutive chain of concrete constructors can be
-    // handed off implicitly. Explicit instructions end that candidate group.
+    // Complete constructor edges survive unrelated scalar definitions.
+    // Any explicit transport or unaccounted effect ends this candidate group.
     chain: Chain,
     groups: BTreeMap<HirLocalId, Positions>,
     packed: BTreeSet<HirLocalId>,
@@ -30,19 +30,33 @@ fn direct(value: &HirExpression) -> Option<HirLocalId> {
     place.projections.is_empty().then_some(id)
 }
 
+// Shared with actual tail lowering. Literal definitions do not consume the
+// recovered child and are still emitted at their original sites.
+pub(super) fn tail_steps<'s>(
+    statements: &'s [HirStatement],
+    locals: &[crate::HirLocal],
+) -> Option<[&'s HirStatement; 3]> {
+    let (ret, prior) = statements.split_last()?;
+    let mut steps = prior.iter().rev().filter(|s| !s.transport_literal(locals));
+    let release = steps.next()?;
+    let take = steps.next()?;
+    Some([take, release, ret])
+}
+
 // A requires-clause alone does not distinguish a one-head consumer
 // (the caller retains the rest) from a whole-segment consumer. Look for
 // the actual tail demand; VIR independently checks the complete cut.
 fn demands_segment(hir: &HirProgram, callee: crate::HirFunctionId, slot: u32) -> bool {
-    struct Demand {
+    struct Demand<'a> {
+        locals: &'a [crate::HirLocal],
         callee: crate::HirFunctionId,
         root: HirLocalId,
         slot: usize,
         found: bool,
     }
-    impl<'h> HirVisitor<'h> for Demand {
+    impl<'h> HirVisitor<'h> for Demand<'_> {
         fn visit_block(&mut self, block: &'h HirBlock) {
-            if let [.., take, release, ret] = block.statements.as_slice()
+            if let Some([take, release, ret]) = tail_steps(&block.statements, self.locals)
                 && let S::DetachOwner { parent, local, .. } = take.kind
                 && parent == self.root
                 && matches!(release.kind,S::Free{pointer} if pointer==parent)
@@ -64,6 +78,7 @@ fn demands_segment(hir: &HirProgram, callee: crate::HirFunctionId, slot: u32) ->
         return false;
     };
     let mut demand = Demand {
+        locals: &body.locals,
         callee,
         root,
         slot: slot as usize,
@@ -194,7 +209,12 @@ impl Plan {
                 _ => {}
             }
         }
-        if self.chain.is_empty() {
+        if self.chain.is_empty()
+            || lower
+                .function
+                .body()
+                .is_some_and(|b| statement.transport_literal(&b.locals))
+        {
             return Ok(());
         }
         let chain = std::mem::take(&mut self.chain);

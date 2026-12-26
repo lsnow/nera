@@ -2001,13 +2001,13 @@ impl Elaborator {
     ) -> Result<Vec<HirStatement>, FrontendFailure> {
         let mut elaborated = Vec::with_capacity(statements.len());
         let mut imported_openings = BTreeSet::new();
-        for statement in statements {
+        for (index, statement) in statements.iter().enumerate() {
             let action = self.specs.predicate_actions.len() as u32;
             if self.open_positions(statement, &mut elaborated)? {
                 imported_openings.insert(action);
                 continue;
             }
-            let demand = self.demand(&elaborated, statement);
+            let demand = self.demand(&elaborated, statement, &statements[index + 1..]);
             elaborated.push(self.elaborate_statement(statement, demand)?);
         }
         self.bind_positions(&mut elaborated, &imported_openings)?;

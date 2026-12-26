@@ -20,6 +20,7 @@ mod loan;
 mod loop_frame;
 mod loop_partition;
 mod object;
+pub mod owner_sets;
 mod pointer;
 mod predicate;
 mod scalar;
@@ -29,7 +30,9 @@ pub(crate) use scalar_origin::{
     ScalarOriginRoot, ScalarOriginTransport,
 };
 mod state;
+pub mod ticket_access;
 mod transition;
+mod whole;
 use super::relation::{
     difference::{DifferenceLimits, DifferencePremise},
     state::RelationState,

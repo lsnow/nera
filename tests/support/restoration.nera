@@ -1,0 +1,47 @@
+// Explicit comparison. Only revise's actions are omitted in the inference trial.
+struct Cell { value:u64, }
+predicate Ready(p:ptr<Cell>) {
+    owns(p);
+    initialized(p.value,0..1);
+    p.value<=42;
+}
+fn main()->u64 {
+    let p=alloc<Cell>(1);
+    p.value=24;
+    fold Ready(p);
+    revise(&mut *p,false,false);
+    unfold Ready(p);
+    let answer=p.value;
+    free(p);
+    finish Ready(p);
+    return answer;
+}
+fn inspect(p:&mut Cell)
+requires Ready(p);
+ensures Ready(p);
+{
+    unfold Ready(p);
+    let x=p.value;
+    fold Ready(p);
+    return;
+}
+fn revise(p:&mut Cell, stop:bool, early:bool)
+requires Ready(p);
+ensures Ready(p);
+{
+    if stop { return; }
+    unfold Ready(p);
+    p.value=99;
+    if early {
+        p.value=33;
+        fold Ready(p);
+        return;
+    }
+    p.value=20;
+    fold Ready(p);
+    inspect(&mut *p);
+    unfold Ready(p);
+    p.value=42;
+    fold Ready(p);
+    return;
+}

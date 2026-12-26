@@ -5,13 +5,6 @@ use nera::session::{Incompatibility, ReuseError};
 use nera::verification::costs::{Measurement, SourceCost, Work, measure};
 use std::fmt::Write;
 
-const BUMP: &str = include_str!("../../spec/cases/modules/bump/bump.nera");
-const ARENA: &str = include_str!("../../spec/cases/modules/bump/app.nera");
-const GRAPH: &str = include_str!("../../spec/cases/modules/graph/graph.nera");
-const WALK: &str = include_str!("../../spec/cases/modules/graph/app.nera");
-const LIST: &str = include_str!("../../spec/cases/modules/intrusive/relocate.nera");
-const REHOME: &str = include_str!("../../spec/cases/modules/intrusive/rehome.nera");
-
 fn report(lib: &str, phase: &str, programs: u64, sample: Measurement) {
     assert_eq!(sample.programs, programs, "{lib}/{phase}");
     assert!(!sample.truncated && sample.difference_elapsed <= sample.elapsed);

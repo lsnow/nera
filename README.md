@@ -190,6 +190,11 @@ The [cyclic graph examples](examples/README.md#cyclic-graphs) separate raw
 edges from ownership. The verifier checks any number of laps around a fixed
 three-node graph, then checks both incoming edge updates before deletion.
 
+The [queue exchange example](examples/README.md#exchanging-unequal-ranges)
+swaps two jobs for one without changing a separate age queue. Optional Rust
+checks distinguish ownership, membership and link order. They do not change
+what a plain `nera verify` result guarantees.
+
 The [dynamic region examples](examples/README.md#dynamic-regions) borrow
 multiple parts of the same allocation for writing. They cover adjacent or
 separated slices, blocks, matrix rows and columns, three-way scatter/gather,
@@ -413,10 +418,12 @@ To run a smaller cross-section of verification and native tests on x86_64 Linux:
 cargo run -p xtask -- check-stage8-matrix
 cargo run -p xtask -- check-intrusive-matrix
 cargo run -p xtask -- check-stage9-matrix
+cargo run -p xtask -- check-stage9r-matrix
 ```
 
-The [contract](tools/xtask/src/stage8_matrix.txt), [list and tree](tools/xtask/src/intrusive_matrix.txt)
-and [cross-library](tools/xtask/src/stage9_matrix.txt) selections check exact
+The [contract](tools/xtask/src/stage8_matrix.txt), [list and tree](tools/xtask/src/intrusive_matrix.txt),
+[cross-library](tools/xtask/src/stage9_matrix.txt) and [resource verification](tools/xtask/src/stage9r_matrix.txt)
+selections check exact
 Cargo targets and test names. Missing or ignored tests fail the check. These
 samples do not replace `check-rust` or independently certify the verifier.
 See also the [C, Rust and Nera comparison](examples/README.md#comparing-the-same-operations-in-c-rust-and-nera).

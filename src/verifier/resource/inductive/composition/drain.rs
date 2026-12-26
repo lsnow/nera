@@ -93,9 +93,10 @@ fn route(
                     predicate: VirIntegerPredicate::NotEqual,
                     left,
                     right,
-                } if get(right) == Some(Null) => {
-                    let Address(field) = get(left)? else {
-                        return None;
+                } => {
+                    let field = match (get(left)?, get(right)?) {
+                        (Address(field), Null) | (Null, Address(field)) => field,
+                        _ => return None,
                     };
                     (*result, Test(field))
                 }

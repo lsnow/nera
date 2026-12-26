@@ -26,6 +26,7 @@ mod vc;
 mod verify;
 pub(crate) mod work;
 
+pub use cfg::resource_steps;
 pub use cfg::{
     CfgAnalysisConfig, CfgAnalysisError, CfgBlockAnalysis, CfgObligation, CfgObligationOrigin,
     FunctionCfgAnalysis, FunctionReturnState, analyze_function_cfg,
@@ -34,7 +35,7 @@ pub use cfg::{
 pub use contract::{ContractApplicationError, ContractFactOrigin};
 pub use finding::{VerifierFinding, VerifierFindingSite, VerifierSpecEntity};
 pub use guarded::{ConditionalResourceState, GuardedStatePrecisionLoss};
-pub use resource::inductive;
+pub use resource::{inductive, owner_sets, ticket_access};
 
 pub use resource::{
     AbstractAllocation, AbstractAllocationError, AbstractAllocationId, AbstractBool,

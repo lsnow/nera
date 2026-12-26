@@ -9,6 +9,7 @@ pub(in crate::frontend::caller) struct Data {
     pub operations: BTreeMap<String, Operation>,
 }
 
+#[derive(PartialEq, Eq)]
 pub(in crate::frontend::caller) struct Operation {
     pub target: Key,
     pub receiver: Receiver,
@@ -16,6 +17,7 @@ pub(in crate::frontend::caller) struct Operation {
     pub result: OutputKind,
 }
 
+#[derive(PartialEq, Eq)]
 pub(in crate::frontend::caller) enum Receiver {
     Sealed(usize),
     Storage {
@@ -24,17 +26,20 @@ pub(in crate::frontend::caller) enum Receiver {
     },
 }
 
+#[derive(PartialEq, Eq)]
 pub(in crate::frontend::caller) struct Comparison {
     pub predicate: AstIntegerPredicate,
     pub left: Operand,
     pub right: Operand,
 }
 
+#[derive(PartialEq, Eq)]
 pub(in crate::frontend::caller) enum Operand {
     Argument(usize),
     Literal(u64),
 }
 
+#[derive(PartialEq, Eq)]
 pub(in crate::frontend::caller) enum OutputKind {
     Value(T),
     View(u64),
@@ -128,6 +133,22 @@ impl Data {
         module: &ImportAssumption,
         protocols: &[Protocol],
     ) -> Option<Operation> {
+        let shape = match module.exits.get(&f.identity)? {
+            SealedExit::InitializedInput => Shape::Storage,
+            SealedExit::InitializedResult => Shape::Buffer,
+            SealedExit::LiveInput => Shape::Value,
+            SealedExit::InputView => Shape::View,
+            _ => return None,
+        };
+        self.typed_operation(f, module, protocols, shape)
+    }
+    pub(super) fn typed_operation(
+        &self,
+        f: &InterfaceFunction,
+        module: &ImportAssumption,
+        protocols: &[Protocol],
+        shape: Shape,
+    ) -> Option<Operation> {
         use EffectTarget::{Parameter as Arg, ResultBuffer};
         let [
             Ty::Reference {
@@ -145,7 +166,6 @@ impl Data {
         let contracts = module.summary.contracts();
         let c = contracts.functions.get(&f.identity)?;
         let e = module.effects.get(&f.identity)?;
-        let exit = module.exits.get(&f.identity)?;
         if f.calling_convention != crate::HirCallingConvention::Nera
             || f.borrow_result.is_some()
             || !f.borrow_result_alternatives.is_empty()
@@ -158,7 +178,7 @@ impl Data {
             .iter()
             .map(|t| self.ty(t))
             .collect::<Option<Vec<_>>>()?;
-        if *exit == SealedExit::InitializedInput {
+        if shape == Shape::Storage {
             let record = self.records.get(nominal)?;
             if !self.constructible(&record.name)
                 || !c.predicates.is_empty()
@@ -205,13 +225,13 @@ impl Data {
         {
             return None;
         }
-        let result = match (&f.result, exit, &c.sealed_slice) {
+        let result = match (&f.result, shape, &c.sealed_slice) {
             (
                 Ty::Reference {
                     pointee,
                     mutability: Mutable,
                 },
-                SealedExit::InputView,
+                Shape::View,
                 Some(SealedSlice {
                     restore_parameter: 0,
                     access: crate::BorrowAccess::Mutable,
@@ -222,10 +242,10 @@ impl Data {
             {
                 OutputKind::View(c.ensures.iter().find_map(length_limit)?)
             }
-            (ty, SealedExit::LiveInput | SealedExit::InitializedResult, None) => {
+            (ty, Shape::Value | Shape::Buffer, None) => {
                 let result = self.ty(ty)?;
                 let record = matches!(result, T::Named(_));
-                if record != (*exit == SealedExit::InitializedResult)
+                if record != (shape == Shape::Buffer)
                     || record != e.may_write.contains(&ResultBuffer(0))
                     || !(record || arguments.iter().any(|arg| self.parameter(arg)))
                     || !e
@@ -246,6 +266,14 @@ impl Data {
             result,
         })
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Shape {
+    Storage,
+    Buffer,
+    Value,
+    View,
 }
 
 // Every admitted requires clause becomes an actual check, not an assumption.

@@ -13,6 +13,7 @@ pub use diagnostics::{
 pub mod facts;
 mod identity;
 mod report;
+pub mod restoration;
 pub use command::write_report;
 pub use identity::{EvidenceIdentity, ImplementationIdentity};
 mod text;
