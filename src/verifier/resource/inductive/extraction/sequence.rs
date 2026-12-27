@@ -4,11 +4,13 @@
 //! matches, Tail is nonempty. Thus neither endpoint is eligible. A miss or
 //! insertion uses `Root ++ Tail` (possibly empty Tail); on insertion Member
 //! is the separate second input. These facts never authorize a call.
+mod model;
 use super::step::Node;
 use super::*;
 use crate::VirBasicBlock;
 use crate::verification::VerificationPreview;
 use crate::verifier::summary::{SegmentExit, authorized_extraction};
+pub use model::{Decomposition, Example as SequenceExample};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Selector<F = VirFieldId> {
@@ -67,7 +69,7 @@ pub enum Branch {
 /// Normal forms in one constructor world. `Next` is a distinguished
 /// nonmatching node on a recursive path, or the last node of a pair.
 /// `Prefix` and `Suffix` stand for whole words, not one sample element.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Atom {
     Head,
     Next,
@@ -110,6 +112,8 @@ impl From<ExtractionFailure> for SequenceError {
 #[derive(Debug, PartialEq, Eq)]
 pub struct SequenceReport {
     pub equations: Vec<Equation>,
+    /// In the same constructor order as `equations`.
+    pub decompositions: Vec<Decomposition>,
     pub block_visits: usize,
     pub logic_steps: usize,
 }
@@ -513,7 +517,9 @@ pub(crate) fn check(
             return Err(Unchecked);
         }
     }
-    for actual in &equations {
+    let law = model::lemma(budget)?;
+    let decompositions = model::check(&equations, law, budget)?;
+    for (actual, model) in equations.iter().zip(&decompositions) {
         let terms = match spec {
             SequenceSpec::Extract { miss, hit, .. } => {
                 if actual.branch.hit() {
@@ -525,7 +531,11 @@ pub(crate) fn check(
             SequenceSpec::Insert { output } => output.len(),
         };
         charge(budget, 1 + terms)?;
-        let expected = actual.branch.expand(spec, actual.site)?;
+        let expected = model.requested(actual, spec, law, budget)?;
+        // Keep the previous independent substitution as a migration oracle.
+        if expected != actual.branch.expand(spec, actual.site)? {
+            return Err(Unchecked);
+        }
         if *actual != expected {
             return Err(SequenceError::Mismatch {
                 actual: actual.clone(),
@@ -535,6 +545,7 @@ pub(crate) fn check(
     }
     Ok(SequenceReport {
         equations,
+        decompositions,
         block_visits: visits,
         logic_steps: start - budget.remaining(),
     })

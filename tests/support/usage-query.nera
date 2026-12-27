@@ -1,0 +1,54 @@
+struct Item { prev:ptr<Item>, key:usize, bucket:ptr<Item>, value:u64, next:ptr<Item>, }
+fn main()->u64 { return lookup(2usize,0usize); }
+
+// A lookup can change the entire order in which clear must free the pool.
+fn lookup(limit:usize, query:usize)->u64 {
+    if limit!=2usize { return 0; }
+    let nil=null<Item>();
+    let heads=alloc<[ptr<Item>;2]>(1); heads[0]=nil; heads[1]=nil;
+    let ends=alloc<[ptr<Item>;2]>(1); ends[0]=nil; ends[1]=nil;
+    let e0=ends;
+    assert heads[0]==nil;
+    let a=alloc<Item>(1); let pa=&raw mut *a;
+    a.key=0usize; a.value=42; a.bucket=heads[0]; heads[0]=pa;
+    a.prev=nil; a.next=nil; e0[0]=pa; e0[1]=pa;
+    let e1=e0;
+    assert heads[0]==pa; assert a.key!=5usize; assert a.bucket==nil;
+    let b=alloc<Item>(1); let pb=&raw mut *b;
+    b.key=5usize; b.value=23; b.bucket=heads[0]; heads[0]=pb;
+    b.prev=nil; b.next=pa; a.prev=pb; e1[0]=pb;
+    let e2=e1;
+
+    let mut answer=0;
+    let mut slot=0usize;
+    if query<2usize { slot=query; }
+    let mut found=heads[slot];
+    if found==pb {
+        if b.key==query { answer=b.value; found=nil; }
+        else { found=b.bucket; }
+    }
+    if found==pa {
+        if a.key==query {
+            let hit=a.value;
+            b.next=nil; a.prev=nil; a.next=pb; b.prev=pa;
+            e2[0]=pa; e2[1]=pb;
+            let e3=e2;
+            assert e3[1]==pb; assert heads[0]==pb; assert b.key==5usize;
+            heads[0]=b.bucket; b.bucket=nil;
+            a.next=nil; b.prev=nil; e3[1]=pa; free(b);
+            assert e3[1]==pa; assert heads[0]==pa; assert a.key==0usize;
+            heads[0]=a.bucket; e3[0]=nil; e3[1]=nil; free(a);
+            let empty=e3;
+            free(empty); free(heads); return hit;
+        }
+        found=a.bucket;
+    }
+    let same=e2;
+    assert same[1]==pa; assert heads[0]==pb; assert b.key!=0usize;
+    assert b.bucket==pa; assert a.key==0usize; b.bucket=a.bucket;
+    b.next=nil; a.prev=nil; same[1]=pb; free(a);
+    assert same[1]==pb; assert heads[0]==pb; assert b.key==5usize;
+    heads[0]=b.bucket; same[0]=nil; same[1]=nil; free(b);
+    let cleared=same;
+    free(cleared); free(heads); return answer;
+}

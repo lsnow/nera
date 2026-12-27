@@ -16,7 +16,8 @@ pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
     // A provider without an application entry can designate a word-only
     // computation as the root. Executable entry checks remain separate.
     let local_root = local_computation(unit, entry)
-        || crate::vir::inductive_interface::segment_computation(unit, entry);
+        || crate::vir::inductive_interface::segment_computation(unit, entry)
+        || crate::vir::inductive_interface::pool_header(unit, entry).is_some();
     let factory = |f| crate::vir::inductive_interface::segment_factory(unit, f);
     // Independent exports have no artificial main. The only additional
     // roots admitted here are leaves paired by their real predicate, with
@@ -76,7 +77,8 @@ pub(super) fn admitted(unit: &crate::VirUnit) -> bool {
             .collect();
         let editing = crate::vir::inductive_interface::extraction_candidate(unit, function)
             || crate::vir::inductive_interface::insertion_predicate(unit, function).is_some();
-        let enclosed = crate::vir::inductive_interface::segment_computation(unit, function);
+        let enclosed = crate::vir::inductive_interface::segment_computation(unit, function)
+            || crate::vir::inductive_interface::pool_header(unit, function).is_some();
         if function.id == entry.id && !library {
             if !interfaces.is_empty() || (!block.parameters.is_empty() && !local_root) {
                 return false;
@@ -222,7 +224,8 @@ pub(super) fn rooted_calls(unit: &crate::VirUnit) -> bool {
     let mut edges = BTreeMap::new();
     for f in functions {
         let mut children = Vec::new();
-        let enclosed = crate::vir::inductive_interface::segment_computation(unit, f);
+        let enclosed = crate::vir::inductive_interface::segment_computation(unit, f)
+            || crate::vir::inductive_interface::pool_header(unit, f).is_some();
         for i in f.blocks.iter().flat_map(|b| &b.instructions) {
             let I::Call { target, .. } = &i.instruction else {
                 continue;
@@ -332,12 +335,18 @@ pub(super) fn acyclic_between_invariants(
         })
         .collect();
     let drain = crate::vir::inductive_interface::consumes_segment(unit, function.id);
+    let pool = crate::vir::inductive_interface::pool_header(unit, function);
     let mut incoming: BTreeMap<_, usize> = function.blocks.iter().map(|b| (b.id, 0)).collect();
     let mut edges = BTreeMap::new();
     for block in &function.blocks {
         let targets = match &block.terminator.terminator {
             VirTerminator::Return { .. } => vec![],
             VirTerminator::Jump { target } if drain && target.block == function.entry => vec![],
+            VirTerminator::Jump { target }
+                if block.id != function.entry && Some(target.block) == pool =>
+            {
+                vec![]
+            }
             VirTerminator::Jump { target } => vec![target.block],
             VirTerminator::Branch {
                 then_target,

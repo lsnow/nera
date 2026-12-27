@@ -1,6 +1,6 @@
-//! Optional finite partition of existing whole heap owners, checked against
-//! real local SSA. Set membership is a location of the one cleanup duty, not
-//! a second permission. Nothing here installs a transfer or authorizes access.
+//! Whole-owner sets: an optional finite partition and the symbolic rules
+//! used by CFG induction. Membership describes the one cleanup duty, not a
+//! second permission. Only verified SSA or a real slot can supply a token.
 use super::*;
 use crate::{
     VirFunctionId, VirInstruction as I, VirLocation, VirMemorySchema, VirMemoryTypeKind,
@@ -11,14 +11,33 @@ use crate::{
 };
 use AbstractAllocationId as Id;
 pub mod access;
+pub mod buckets;
 mod cell;
 pub mod chains;
 pub mod fields;
 pub mod graph;
 mod partition;
+pub mod shared;
+pub mod symbolic;
 use partition::Partition;
 #[cfg(test)]
 mod tests;
+
+/// A borrowed implementation, never an authority. Provider issuance uses
+/// its own unspecialized verification, not a synthetic application preview.
+#[derive(Clone, Copy)]
+pub(crate) struct Implementation<'a> {
+    pub(crate) unit: &'a crate::ValidatedVirUnit,
+    pub(crate) report: &'a crate::ProgramVerification,
+}
+impl<'a> Implementation<'a> {
+    fn preview(v: &'a VerificationPreview) -> Option<Self> {
+        v.is_checked().then_some(Self {
+            unit: v.validated_unit()?,
+            report: v.verification()?,
+        })
+    }
+}
 
 /// Borrow the original instruction boundaries for topology proposals. The
 /// separate partition replay still checks every precise case and the plan.
@@ -30,15 +49,15 @@ struct LocalTrace<'a> {
 }
 impl<'a> LocalTrace<'a> {
     fn get(preview: &'a VerificationPreview, function: VirFunctionId) -> Option<Self> {
-        if !preview.is_checked() {
-            return None;
-        }
-        let runtime = preview.validated_unit()?.runtime();
+        Self::of(Implementation::preview(preview)?, function)
+    }
+    fn of(body: Implementation<'a>, function: VirFunctionId) -> Option<Self> {
+        let runtime = body.unit.runtime();
         let f = runtime.functions.iter().find(|f| f.id == function)?;
         let [block] = f.blocks.as_slice() else {
             return None;
         };
-        let cfg = preview.verification()?.functions().get(&function)?.cfg();
+        let cfg = body.report.functions().get(&function)?.cfg();
         let states = cfg.block(block.id)?.instruction_states().ok()?;
         (states.len() == block.instructions.len()).then_some(Self {
             memory: runtime.memory,
@@ -122,6 +141,7 @@ pub struct Report {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Replay(ReplayError),
+    Symbolic(crate::predicate_logic::LogicError),
     Access(VirLocation, access::Failure),
     Unsupported,
     Budget,
@@ -153,7 +173,7 @@ pub fn check(
     changes: &[Change],
     budget: &mut LogicBudget,
 ) -> Result<Report, E> {
-    walk(preview, function, plan, changes, None, budget)
+    walk(preview, function, plan, changes, None, None, budget)
 }
 
 fn walk(
@@ -162,6 +182,7 @@ fn walk(
     plan: &Plan,
     changes: &[Change],
     mut audit: Option<&mut access::Audit<'_>>,
+    mut symbolic: Option<&mut symbolic::Audit>,
     budget: &mut LogicBudget,
 ) -> Result<Report, E> {
     let start = budget.remaining();
@@ -229,10 +250,17 @@ fn walk(
             ordinal: i as u64,
         };
         while let Some(change) = pending.next_if(|c| c.before == site) {
-            let event = ledger.change(before, runtime.memory, change, budget)?;
+            let event = if let Some(pool) = symbolic.as_deref_mut() {
+                pool.change(&mut ledger, before, runtime.memory, change, budget)?
+            } else {
+                ledger.change(before, runtime.memory, change, budget)?
+            };
             events.push((site, event));
         }
         if let Some(event) = ledger.step(runtime.memory, site, &op.instruction, before, after)? {
+            if let Some(pool) = symbolic.as_deref_mut() {
+                pool.observe(site, &op.instruction, &event, budget)?;
+            }
             events.push((site, event));
         }
         if let Some(audit) = audit.as_deref_mut() {

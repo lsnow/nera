@@ -28,7 +28,7 @@ pub(crate) fn replay(
         authorized,
         &mut ModuleDiagnostic::new(ModuleReason::Unsupported),
         |imports| {
-            projected = imports.migrate(authorized, budget);
+            projected = imports.migrate(authorized, budget, false);
             projected
                 .as_ref()
                 .map(|_| ())
@@ -50,15 +50,16 @@ pub(crate) fn replay(
 
 #[derive(PartialEq, Eq)]
 enum Recipe {
-    Word,
+    Word(Option<public::Computation>),
     Linear(usize, Action),
     Data(data::Operation),
 }
 impl Imports {
-    fn migrate(
+    pub(in crate::frontend::caller) fn migrate(
         &mut self,
         authorized: &BTreeMap<String, ImportAssumption>,
         budget: &mut LogicBudget,
+        install: bool,
     ) -> StdResult<BTreeMap<Key, Operation>, Failure> {
         use std::mem::take;
         let count = self.actions.len() + self.words.len() + self.data.operations.len();
@@ -66,8 +67,8 @@ impl Imports {
         for (name, (key, i, a)) in take(&mut self.actions) {
             expected.insert(key, (name, Recipe::Linear(i, a)));
         }
-        for (name, key) in take(&mut self.words) {
-            expected.insert(key, (name, Recipe::Word));
+        for (name, (key, relation)) in take(&mut self.words) {
+            expected.insert(key, (name, Recipe::Word(relation)));
         }
         for (name, op) in take(&mut self.data.operations) {
             expected.insert(op.target.clone(), (name, Recipe::Data(op)));
@@ -90,21 +91,22 @@ impl Imports {
                 .iter()
                 .find(|f| f.identity == key)
                 .ok_or(Failure::Unsupported)?;
-            let op = public::project(
+            let mut op = public::project(
                 &m.summary,
                 f,
                 m.exits.get(&key).copied(),
                 m.effects.get(&key).ok_or(Failure::Unsupported)?,
                 budget,
             )?;
+            op.bind_computation(f, m.computations.get(&key), budget)?;
             let proposed = self
                 .recipe(&op, f, m)
                 .filter(|new| new == &original)
                 .ok_or_else(|| Failure::Disagreement(Box::new(key.clone())))?;
             out.insert(key.clone(), op);
-            match proposed {
-                Recipe::Word => {
-                    self.words.insert(local, key);
+            match if install { proposed } else { original } {
+                Recipe::Word(relation) => {
+                    self.words.insert(local, (key, relation));
                 }
                 Recipe::Linear(i, a) => {
                     self.actions.insert(local, (key, i, a));
@@ -179,7 +181,11 @@ impl Imports {
             return extraction(op).then_some(Recipe::Linear(first()?, Action::SegmentExtract));
         };
         match flows.as_slice() {
-            [] if op.inputs.is_empty() => Some(Recipe::Word),
+            [] if op.inputs.is_empty()
+                && op.computation.as_ref().is_none_or(|c| c.signature(f)) =>
+            {
+                Some(Recipe::Word(op.computation.clone()))
+            }
             [Release(0)] => linear(match arg(0)? {
                 Owner { .. } => Action::Consume,
                 Segment(_) => Action::SegmentRelease(f.parameters.len().checked_sub(1)?),

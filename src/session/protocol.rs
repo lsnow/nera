@@ -1,9 +1,11 @@
-//! Optional, non-authorizing comparison of public resource protocols. The
+//! Checked import plans and non-authorizing observations. The
 //! public relation has no private offsets, allocation IDs, solver witnesses
 //! or ABI permission slots. The original signatures, scalar contracts and
 //! effect bounds are still needed in addition to this relation.
 use crate::{InterfaceDeclarationIdentity as Key, predicate_logic::LogicBudget};
 use std::collections::BTreeMap;
+mod computation;
+pub use computation::{Computation, Demand, Domain};
 mod project;
 pub(crate) use project::project;
 
@@ -71,6 +73,7 @@ pub struct Branch {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Operation {
+    pub computation: Option<Computation>,
     /// Indices are logical parameters. Non-resource arguments (including
     /// coordinates, endpoints and keys) are not linear inputs.
     pub inputs: BTreeMap<usize, Resource>,
@@ -87,6 +90,9 @@ pub struct Report {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkedReport {
     pub caller: Report,
+    /// Per-operation (paired applications, charged units) in the mandatory
+    /// link pass. Optional comparison does not repeat the physical ledger.
+    pub conservation: BTreeMap<Key, (usize, usize)>,
     /// All static imported instructions, including unreachable branches.
     pub sites: usize,
     pub unreachable: usize,
@@ -103,6 +109,13 @@ pub enum Failure {
     Caller,
     Link(Box<super::LinkError>),
     Abi(Box<Key>),
+    Route {
+        site: crate::VirLocation,
+        case: usize,
+        instance: u64,
+        world: Option<usize>,
+    },
+    Transport(Box<Key>, crate::verifier::algebra::Failure),
     Application,
 }
 pub(crate) fn spend(b: &mut LogicBudget, n: usize) -> Result<(), Failure> {

@@ -12,9 +12,11 @@ mod capture_join;
 mod evaluation;
 pub(crate) mod facts;
 pub mod inductive;
+pub mod models;
 mod propositional;
 pub(crate) mod query;
 pub(crate) mod scalar_template;
+pub mod sets;
 
 pub const MAX_LOGIC_PARAMETERS: usize = 32;
 /// Source positions include both resource and pure logical parameters.

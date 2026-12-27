@@ -19,7 +19,8 @@ fn detached_projection_is_module_scoped_and_not_a_source_or_evidence_identity() 
     let old = session(&[("app", app), ("lib", lib)], Default::default());
     let a = old.analyze("app").unwrap();
     let summary = a.public_module_summary("lib").unwrap();
-    assert_eq!(summary.profile().version, InterfaceArtifactVersion::V2);
+    assert_eq!(summary.profile().version, InterfaceArtifactVersion::V3);
+    assert_ne!(summary.profile().version, InterfaceArtifactVersion::V2);
     assert_eq!(
         summary.profile().version,
         nera::CompilerVersions::CURRENT.public_summary

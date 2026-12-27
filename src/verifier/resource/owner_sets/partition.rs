@@ -11,8 +11,7 @@ struct Owner {
     dropping: bool,
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub(super) struct Partition {
     live: BTreeMap<Id, Owner>,
     types: BTreeMap<u32, VirMemoryAccess>,
@@ -36,6 +35,14 @@ impl Owner {
 }
 
 impl Partition {
+    pub(super) fn type_count(&self) -> usize {
+        self.types.len()
+    }
+    pub(super) fn rows(&self) -> impl ExactSizeIterator<Item = (Id, Place, Claim)> + '_ {
+        self.live
+            .iter()
+            .map(|(&id, row)| (id, row.place, row.claim))
+    }
     pub(super) fn element(&self, id: Id) -> Option<VirMemoryAccess> {
         self.live.get(&id).map(|owner| owner.element)
     }

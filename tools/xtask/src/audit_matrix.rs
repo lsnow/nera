@@ -32,6 +32,11 @@ pub(super) const STAGE9R: Matrix = Matrix {
     rows: "R1 R2 R3 R4 R5 R6 R7 R8 R9 R10 R11 R12",
     probes: include_str!("stage9r_matrix.txt"),
 };
+pub(super) const STAGE9RII: Matrix = Matrix {
+    label: "Stage 9.R.II",
+    rows: "II1 II2 II3 II4 II5 II6 II7 II8 II9 II10 II11 II12",
+    probes: include_str!("stage9rii_matrix.txt"),
+};
 // Cargo target -> fully qualified libtest name -> audit row.
 type Plan<'a> = BTreeMap<&'a str, BTreeMap<&'a str, &'a str>>;
 
@@ -65,10 +70,17 @@ fn plan<'a>(rows: &str, matrix: &'a str) -> Result<Plan<'a>, String> {
 // A successful cargo status also covers zero matches and ignored tests.
 // Require each exact identity in the named target's ordinary libtest output.
 fn check_results(target: &str, tests: &BTreeMap<&str, &str>, output: &str) -> Result<(), String> {
-    let passed = output
+    let mut passed = BTreeSet::new();
+    for (name, result) in output
         .lines()
-        .filter_map(|line| line.strip_prefix("test ")?.strip_suffix(" ... ok"))
-        .collect::<BTreeSet<_>>();
+        .filter_map(|line| line.strip_prefix("test ")?.split_once(" ... "))
+    {
+        if result != "ok" || !tests.contains_key(name) || !passed.insert(name) {
+            return Err(format!(
+                "unexpected or duplicate result for {target}/{name}: {result}"
+            ));
+        }
+    }
     for (name, row) in tests {
         if !passed.contains(name) {
             return Err(format!("{row}: no passing result for {target}/{name}"));
@@ -126,7 +138,7 @@ mod tests {
     use super::*;
     #[test]
     fn inventory_rejects_duplicates_missing_rows_and_unknown_ids() {
-        for Matrix { rows, probes, .. } in [STAGE8, INTRUSIVE, STAGE9, STAGE9R] {
+        for Matrix { rows, probes, .. } in [STAGE8, INTRUSIVE, STAGE9, STAGE9R, STAGE9RII] {
             let catalog = plan(rows, probes).unwrap();
             assert!(catalog.contains_key("native_acceptance") && catalog.contains_key("lib"));
             assert!(plan(rows, &format!("{probes}{probes}")).is_err());
@@ -141,10 +153,26 @@ mod tests {
         }
     }
     #[test]
+    fn composition_inventory_keeps_every_rows_positive_and_negative_probes() {
+        let catalog = plan(STAGE9RII.rows, STAGE9RII.probes).unwrap();
+        let counts = STAGE9RII
+            .rows
+            .split_whitespace()
+            .map(|row| {
+                catalog
+                    .values()
+                    .flat_map(|tests| tests.values())
+                    .filter(|&&r| r == row)
+                    .count()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(counts, [8, 9, 6, 8, 7, 7, 8, 7, 8, 9, 14, 9]);
+    }
+    #[test]
     fn stage9_probes_are_in_both_the_contract_and_loop_unions() {
         // The loop gate extends these commands, not a parallel list.
         let commands = crate::contracts::test_commands();
-        for matrix in [INTRUSIVE, STAGE9, STAGE9R] {
+        for matrix in [INTRUSIVE, STAGE9, STAGE9R, STAGE9RII] {
             for (target, tests) in plan(matrix.rows, matrix.probes).unwrap() {
                 let command = match target {
                     "lib" => &commands[0],
@@ -174,6 +202,9 @@ mod tests {
             "",
             "test b::xy ... ok",
             "test b::x ... ignored",
+            "test b::x ... ok\ntest b::x ... ok",
+            "test b::x ... ignored\ntest b::x ... ok",
+            "test b::x ... ok\ntest c::x ... ok",
             "test a::x ... ok",
         ] {
             assert!(

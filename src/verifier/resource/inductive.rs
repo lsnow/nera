@@ -17,6 +17,7 @@ mod checked_borrow;
 mod cleanup;
 mod closed;
 pub(in crate::verifier) mod composition;
+pub use composition::replacement;
 mod contents;
 mod cursor;
 pub(super) use cursor::CursorReservation;

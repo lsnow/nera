@@ -413,31 +413,51 @@ impl Context<'_> {
                     if let X::Call { callee, arguments } = &mut value.kind
                         && callee != "len"
                     {
-                        if let Some(key) = self.imports.words.get(callee) {
-                            // Never erase a computation, a move or a potentially
-                            // ill-typed argument. The initial profile admits only
-                            // an atomic word literal and a fresh result binding.
-                            if binding.is_none()
-                                || !matches!(
-                                    arguments.as_slice(),
-                                    [AstExpression {
-                                        kind: X::Integer {
-                                            explicit_usize: false,
-                                            ..
-                                        },
-                                        ..
-                                    }]
-                                )
-                            {
-                                return Err(reject(
-                                    "expected a bound word call with a u64 literal",
-                                ));
+                        if let Some((key, relation)) = self.imports.words.get(callee) {
+                            // Never erase a computation, move, ill-typed argument
+                            // or a guard not established by the caller.
+                            use crate::HirIntegerType as I;
+                            let invalid = reject("expected a bound word call with a u64 literal");
+                            if binding.is_none() {
+                                return Err(invalid);
                             }
+                            let args = arguments
+                                .iter()
+                                .map(|a| match a.kind {
+                                    X::Integer {
+                                        value,
+                                        explicit_usize,
+                                        ..
+                                    } => {
+                                        Ok((if explicit_usize { I::Usize } else { I::U64 }, value))
+                                    }
+                                    _ => {
+                                        Err(reject("expected a bound word call with a u64 literal"))
+                                    }
+                                })
+                                .collect::<Result<Vec<_>>>()?;
+                            let replacement = match relation {
+                                Some(c) if c.accepts(&args) => AstExpression {
+                                    span: value.span,
+                                    kind: X::Integer {
+                                        value: c.result,
+                                        explicit_usize: false,
+                                        explicit_u64: true,
+                                    },
+                                },
+                                Some(_) => {
+                                    return Err(reject("outside the issued computation domain"));
+                                }
+                                None if matches!(args.as_slice(), [(I::U64, _)]) => {
+                                    self.witness(T::U64, value.span)?
+                                }
+                                None => return Err(invalid),
+                            };
                             self.calls.push(ImportedCall {
                                 target: key.clone(),
                                 span: value.span,
                             });
-                            *value = self.witness(T::U64, value.span)?;
+                            *value = replacement;
                             b.statements.push(s);
                             continue;
                         }

@@ -9,10 +9,25 @@ use crate::{
 };
 use boundary::{Application, Destination, Frame, Outcome, Partition};
 
+mod positions;
+
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Independent(&'a VerificationPreview),
+    Linked(&'a crate::session::LinkedApplication<'a>),
+}
 pub(super) fn capture(
     state: &ResourceState,
     memory: &VirMemorySchema,
     b: &mut LogicBudget,
+) -> Check<ResourceFootprint> {
+    project(state, memory, b, ResourceState::forest_footprint)
+}
+fn project(
+    state: &ResourceState,
+    memory: &VirMemorySchema,
+    b: &mut LogicBudget,
+    forest: fn(&ResourceState, &mut ResourceFootprint, &mut LogicBudget) -> Check<()>,
 ) -> Check<ResourceFootprint> {
     if !state.predicates.inductive.is_empty()
         || !state.predicates.sealed_inductive.is_empty()
@@ -22,7 +37,7 @@ pub(super) fn capture(
     }
     let mut out = ResourceFootprint::default();
     state.finite_footprint(memory, &mut out, b)?;
-    state.forest_footprint(&mut out, b)?;
+    forest(state, &mut out, b)?;
     out.loans_from(state, b)?;
     for (&id, a) in state.allocations() {
         if a.ownership() != OwnershipState::Unowned && !out.owners.contains_key(&id) {
@@ -329,6 +344,24 @@ fn bind(
 /// Check all actual, uniquely paired applications of a packed redistribution
 /// in this preview. A successful report does not authorize the next call.
 pub fn calls(v: &VerificationPreview, callee: VirFunctionId, b: &mut LogicBudget) -> Check<Report> {
+    verify(Source::Independent(v), callee, b)
+}
+
+/// Only the live link can use the committed transfer. Both Selection::select
+/// calls check the *whole* pre-forest and graft::apply checks the post-forest.
+/// Use that exact pair, never a snapshot or a caller-selected replacement.
+pub(crate) fn linked_calls(
+    link: &crate::session::LinkedApplication<'_>,
+    callee: VirFunctionId,
+    b: &mut LogicBudget,
+) -> Check<Report> {
+    verify(Source::Linked(link), callee, b)
+}
+fn verify(source: Source<'_>, callee: VirFunctionId, b: &mut LogicBudget) -> Check<Report> {
+    let v = match source {
+        Source::Independent(v) => v,
+        Source::Linked(link) => link.preview(),
+    };
     let start = b.remaining();
     let t = boundary::observe(v, callee).map_err(E::Boundary)?;
     if t.applications.is_empty() {
@@ -409,18 +442,27 @@ pub fn calls(v: &VerificationPreview, callee: VirFunctionId, b: &mut LogicBudget
                     .graft
                     .as_ref()
                     .ok_or(E::Unsupported)?;
-                let (replayed, _) = inductive::composition::graft::apply(
-                    before, args, results, proof, b,
-                )
-                .map_err(|e| {
-                    if e == inductive::extraction::ExtractionFailure::Budget {
-                        E::Budget
-                    } else {
-                        E::Generation
+                match source {
+                    Source::Linked(_) => {
+                        if proof.exits.get(o.world.return_evidence).is_none() {
+                            return Err(E::Generation);
+                        }
                     }
-                })?;
-                if replayed.evidence != o.world.return_evidence || &replayed.state != after {
-                    return Err(E::Generation);
+                    Source::Independent(_) => {
+                        let (replayed, _) =
+                            inductive::composition::graft::apply(before, args, results, proof, b)
+                                .map_err(|e| {
+                                if e == inductive::extraction::ExtractionFailure::Budget {
+                                    E::Budget
+                                } else {
+                                    E::Generation
+                                }
+                            })?;
+                        if replayed.evidence != o.world.return_evidence || &replayed.state != after
+                        {
+                            return Err(E::Generation);
+                        }
+                    }
                 }
             }
             Partition::Ordinary
@@ -429,8 +471,16 @@ pub fn calls(v: &VerificationPreview, callee: VirFunctionId, b: &mut LogicBudget
                     && before.next_predicate_scope == after.next_predicate_scope => {}
             _ => return Err(E::Unsupported),
         }
-        let mut input = capture(before, runtime.memory, b)?;
-        let mut output = capture(after, runtime.memory, b)?;
+        let mut snapshot = |state: &ResourceState| match source {
+            Source::Independent(_) => capture(state, runtime.memory, b),
+            Source::Linked(_) => project(state, runtime.memory, b, ResourceState::forest_rows),
+        };
+        let mut input = snapshot(before)?;
+        let mut output = snapshot(after)?;
+        if matches!(source, Source::Linked(_)) && matches!(o.partition, Partition::Positions { .. })
+        {
+            positions::check(&t, a, o, &input, &output, b)?;
+        }
         let delta = bind(a, o, &pair, &mut input, &mut output, b)?;
         ledger::record(
             &mut steps,

@@ -3,6 +3,49 @@
 use super::*;
 use crate::{VirInstruction, verification::VerificationPreview};
 
+impl ResourceFootprint {
+    /// Project a direct physical owner even during a loan. Check the real
+    /// carrier; exclusive access is deliberately *not* concluded here.
+    pub(in crate::verifier::resource) fn direct_owner(
+        &mut self,
+        state: &ResourceState,
+        memory: &crate::VirMemorySchema,
+        id: Id,
+        element: VirMemoryAccess,
+        binding: PredicateBinding,
+    ) -> Check<()> {
+        let (Some(AbstractValue::Pointer(p)), Some(AbstractValue::Permission(q))) = (
+            state.value(binding.pointer),
+            state.value(binding.permission),
+        ) else {
+            return Err(E::Source(id));
+        };
+        if whole::check_node_owner(
+            state,
+            memory,
+            element,
+            *p,
+            *q,
+            PermissionAvailability::Available,
+        ) != Ok(id)
+        {
+            return Err(E::Source(id));
+        }
+        let bytes = ByteRange::new(0, state.allocation(id).ok_or(E::Source(id))?.size_bytes())
+            .map_err(|_| E::Range(id))?;
+        self.insert(
+            id,
+            Owner {
+                element,
+                bytes,
+                carrier: Carrier::Direct(binding),
+                seal: Seal::Local,
+                groups: BTreeMap::new(),
+            },
+        )
+    }
+}
+
 /// Snapshot after a real instruction in a single local block with direct
 /// whole owners. No implicit projection of a stored or reborrowed loan.
 pub fn borrowed(
@@ -68,34 +111,7 @@ pub fn borrowed(
         if a.liveness() == LivenessState::Dead && a.ownership() == OwnershipState::Unowned {
             continue;
         }
-        let (Some(AbstractValue::Pointer(p)), Some(AbstractValue::Permission(q))) = (
-            state.value(binding.pointer),
-            state.value(binding.permission),
-        ) else {
-            return Err(E::Source(id));
-        };
-        if whole::check_node_owner(
-            state,
-            runtime.memory,
-            element,
-            *p,
-            *q,
-            PermissionAvailability::Available,
-        ) != Ok(id)
-        {
-            return Err(E::Source(id));
-        }
-        let bytes = ByteRange::new(0, a.size_bytes()).map_err(|_| E::Range(id))?;
-        out.insert(
-            id,
-            Owner {
-                element,
-                bytes,
-                carrier: Carrier::Direct(binding),
-                seal: Seal::Local,
-                groups: BTreeMap::new(),
-            },
-        )?;
+        out.direct_owner(state, runtime.memory, id, element, binding)?;
     }
     for (&id, a) in state.allocations() {
         if a.liveness() != LivenessState::Dead && !out.owners.contains_key(&id) {

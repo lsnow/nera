@@ -57,7 +57,7 @@ fn fixture(
     // Do not choose either side if they disagree.
     imports.actions.get_mut(op).unwrap().2 = Action::PackageRelease;
     assert_eq!(
-        imports.migrate(caller.assumptions(), &mut LogicBudget::default()),
+        imports.migrate(caller.assumptions(), &mut LogicBudget::default(), true),
         Err(Failure::Disagreement(Box::new(key)))
     );
 }

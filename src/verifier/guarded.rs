@@ -55,6 +55,25 @@ pub struct ConditionalResourceState {
 }
 
 impl ConditionalResourceState {
+    /// Frozen path replay has already assigned case ordinals. Sorting or
+    /// deduplicating equal scalar guards would detach instruction and call
+    /// evidence from the constructor/route on which it was established.
+    pub(super) fn routes(cases: Vec<ResourceCase>, limits: GuardedStateLimits) -> Option<Self> {
+        if cases.is_empty()
+            || cases.len() > limits.max_cases
+            || cases.iter().any(|s| {
+                !s.path_condition().is_reachable()
+                    || s.path_condition().atom_count() > limits.max_guard_atoms
+                    || !s.loan_precision_losses().is_empty()
+            })
+        {
+            return None;
+        }
+        Some(Self {
+            cases,
+            precision_losses: BTreeSet::new(),
+        })
+    }
     #[must_use]
     pub fn singleton(state: ResourceCase) -> Self {
         let cases = if state.path_condition().is_reachable() {

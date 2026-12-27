@@ -225,7 +225,7 @@ impl ProviderError {
             E::Interface(_) => ModuleReason::Interface,
             E::Resolution(_) => ModuleReason::Resolution,
             E::Verification(_) => ModuleReason::Verification,
-            E::Unproved(_) => ModuleReason::ProviderUnproved,
+            E::Unproved(_) | E::Indexed(_) | E::Shared(_) => ModuleReason::ProviderUnproved,
             E::Unclosed(_) => ModuleReason::ProviderUnclosed,
             E::Unsupported(_) => ModuleReason::Unsupported,
         })
@@ -302,6 +302,7 @@ impl CompilerSession {
                     E::Input(n) => (ModuleReason::ImplementationInput, Some(n)),
                     E::Replay(n) => (ModuleReason::Replay, Some(n)),
                     E::ClosedVerification => (ModuleReason::ClosedVerification, None),
+                    E::Protocol(_) => (ModuleReason::Verification, None),
                     E::Import { caller, .. } => (ModuleReason::Import, Some(caller)),
                 };
                 let mut diagnostic = ModuleDiagnostic::new(reason);

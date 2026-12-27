@@ -195,6 +195,13 @@ swaps two jobs for one without changing a separate age queue. Optional Rust
 checks distinguish ownership, membership and link order. They do not change
 what a plain `nera verify` result guarantees.
 
+The [pool loop](tests/support/pool-loop.nera) allocates multiple live nodes at
+one site. The verifier checks a loop iteration against an arbitrary remaining
+chain and verifies that the final drain consumes it. The [composition examples](examples/README.md#resource-composition)
+show how separate checks establish tree balance, cache order and reference
+counts. Selected providers can export a verified scalar result without
+exporting the underlying resources.
+
 The [dynamic region examples](examples/README.md#dynamic-regions) borrow
 multiple parts of the same allocation for writing. They cover adjacent or
 separated slices, blocks, matrix rows and columns, three-way scatter/gather,
@@ -419,17 +426,18 @@ cargo run -p xtask -- check-stage8-matrix
 cargo run -p xtask -- check-intrusive-matrix
 cargo run -p xtask -- check-stage9-matrix
 cargo run -p xtask -- check-stage9r-matrix
+cargo run -p xtask -- check-stage9rii-matrix
 ```
 
 The [contract](tools/xtask/src/stage8_matrix.txt), [list and tree](tools/xtask/src/intrusive_matrix.txt),
-[cross-library](tools/xtask/src/stage9_matrix.txt) and [resource verification](tools/xtask/src/stage9r_matrix.txt)
-selections check exact
-Cargo targets and test names. Missing or ignored tests fail the check. These
+[cross-library](tools/xtask/src/stage9_matrix.txt), [resource verification](tools/xtask/src/stage9r_matrix.txt)
+and [composition](tools/xtask/src/stage9rii_matrix.txt) selections check exact
+Cargo targets and test names. Missing, duplicate or ignored tests fail the check. These
 samples do not replace `check-rust` or independently certify the verifier.
-The optional [resource conservation checks](src/verifier/resource/algebra.rs)
-track original owners across package splits, subtree transfers and edits to
-separate link groups. See [examples and limits](examples/README.md#resource-conservation).
-These checks do not grant access or change `nera verify`.
+Direct application linking now checks [resource conservation](src/verifier/resource/algebra.rs)
+for supported package splits, merges and subtree transfers. Separate Rust APIs
+also check local edits to multiple link groups. Neither a report nor a raw
+link grants access. See [examples and limits](examples/README.md#resource-conservation).
 
 See also the [C, Rust and Nera comparison](examples/README.md#comparing-the-same-operations-in-c-rust-and-nera).
 

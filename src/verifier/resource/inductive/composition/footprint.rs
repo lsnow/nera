@@ -13,7 +13,6 @@ impl ResourceState {
         if nodes.is_empty() {
             return Ok(());
         }
-        algebra::charge(b, nodes.len())?;
         factory::check_packed(self, b).map_err(|e| {
             if e == E::Budget {
                 Failure::Budget
@@ -21,6 +20,18 @@ impl ResourceState {
                 Failure::Generation
             }
         })?;
+        self.forest_rows(out, b)
+    }
+
+    /// Project a forest already checked at this exact application boundary.
+    /// Not a replacement for `check_packed` on a proposed or edited state.
+    pub(in crate::verifier::resource) fn forest_rows(
+        &self,
+        out: &mut ResourceFootprint,
+        b: &mut LogicBudget,
+    ) -> Result<(), Failure> {
+        let nodes = &self.predicates.compositions;
+        algebra::charge(b, nodes.len())?;
         let parents = nodes
             .values()
             .map(|n| (n.id, n.allocation))

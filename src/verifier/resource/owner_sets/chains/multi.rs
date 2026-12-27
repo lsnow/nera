@@ -2,9 +2,12 @@
 //! one hook, never a whole-object permission. Unlike single-list teardown,
 //! every hook must be explicitly detached before its object's cleanup.
 use super::super::fields::{self, Layout, Stamp};
-use crate::verifier::resource::algebra::ResourceFootprint;
+use crate::verifier::resource::algebra::{self, ResourceFootprint};
+mod context;
 mod footprint;
 use super::*;
+pub use context::Hole;
+pub(in crate::verifier::resource::owner_sets) use context::reorder;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hook {
@@ -12,8 +15,13 @@ pub struct Hook {
     pub next: VirFieldId,
     pub initial: Lists,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
+    /// Fill disjoint holes of one hook simultaneously, using each original run once.
+    Replace {
+        hook: u32,
+        holes: Vec<Hole>,
+    },
     Apply {
         hook: u32,
         action: Action,
@@ -36,7 +44,9 @@ pub struct Reclaimed {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
+    /// Single actions, in Apply order. Joint proofs carry their spec step index.
     pub actions: Vec<(u32, Observation)>,
+    pub replacements: Vec<algebra::Step>,
     pub uses: Vec<fields::Use>,
     pub reclaimed: Vec<Reclaimed>,
     pub partition: Report,
@@ -47,6 +57,8 @@ pub enum Failure {
     Chain(super::Failure),
     Fields(fields::Failure),
     Hook(u32),
+    Context(usize),
+    Conservation(usize),
 }
 impl From<super::Failure> for Failure {
     fn from(e: super::Failure) -> Self {
@@ -109,13 +121,29 @@ pub(in crate::verifier::resource) fn walk(
         orders.insert(hook, (pair, h.initial.clone()));
     }
     let mut actions = Vec::new();
+    let mut replacements = Vec::new();
     let mut uses = Vec::new();
     let mut reclaimed = Vec::new();
     if let Some(out) = &mut frames {
         out.push(footprint::capture(&trace, element, spec, &book, budget)?);
     }
-    for (index, &step) in spec.steps.iter().enumerate() {
-        match step {
+    for (index, step) in spec.steps.iter().enumerate() {
+        match *step {
+            Step::Replace { hook, ref holes } => {
+                let (pair, lists) = orders.get_mut(&hook).ok_or(Failure::Hook(hook))?;
+                let edit = context::Edit {
+                    index,
+                    hook,
+                    pair: *pair,
+                    element,
+                    layout: &layout,
+                    spec,
+                };
+                let (proof, requests) =
+                    edit.replace(holes, lists, &mut trace, &mut book, budget)?;
+                replacements.push(proof);
+                uses.extend(requests);
+            }
             Step::Require(stamp) => book.require(stamp)?,
             Step::Apply { hook, action } => {
                 let (pair, lists) = orders.get_mut(&hook).ok_or(Failure::Hook(hook))?;
@@ -168,6 +196,7 @@ pub(in crate::verifier::resource) fn walk(
     .map_err(super::Failure::Partition)?;
     Ok(Checked {
         actions,
+        replacements,
         uses,
         reclaimed,
         partition,

@@ -296,6 +296,73 @@ pub(crate) fn segment_factory(
         .then_some(predicate)
 }
 
+/// Runtime admission for a closed word computation with a candidate pool
+/// cut. A cycle through the jump target is not a proof: the CFG must bind
+/// the initial package, all incoming edges and every consuming call.
+pub(crate) fn pool_header(
+    unit: &crate::VirUnit,
+    f: &crate::VirFunction,
+) -> Option<crate::VirBlockId> {
+    use crate::{VirInstruction as I, VirType};
+    if f.signature.parameters.iter().any(|t| *t != VirType::U64)
+        || f.signature.results != [VirType::U64]
+        || unit
+            .specs
+            .predicate_interfaces()
+            .iter()
+            .any(|a| a.function == f.id)
+        || unit
+            .specs
+            .predicate_actions()
+            .iter()
+            .any(|a| a.location.function() == f.id)
+        || unit
+            .specs
+            .loop_invariants()
+            .iter()
+            .any(|a| a.function == f.id)
+    {
+        return None;
+    }
+    let entry = f.blocks.iter().find(|b| b.id == f.entry)?;
+    let crate::VirTerminator::Jump { target } = &entry.terminator.terminator else {
+        return None;
+    };
+    let header = target.block;
+    let mut attach = false;
+    let mut consume = false;
+    let mut back = false;
+    for block in &f.blocks {
+        if block.id != f.entry
+            && matches!(&block.terminator.terminator,crate::VirTerminator::Jump{target} if target.block==header)
+        {
+            back = true;
+        }
+        for op in &block.instructions {
+            match &op.instruction {
+                I::PermissionAttach { .. } => attach = true,
+                I::Call { target, .. } => {
+                    let g = unit
+                        .runtime
+                        .functions
+                        .iter()
+                        .find(|g| g.name == target.symbol)?;
+                    if g.id == f.id
+                        || target.contract != g.contract
+                        || target.signature != g.signature
+                        || !consumes_segment(unit, g.id)
+                    {
+                        return None;
+                    }
+                    consume = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    (header != f.entry && attach && consume && back).then_some(header)
+}
+
 /// A word boundary around local segment construction and disposal. This is
 /// only a call-graph/ABI check: the recursive proof, actual attachment chain,
 /// mandatory unpack and discharge at *each* exit are separate obligations.

@@ -108,6 +108,14 @@ fn compare(
     if previous.profile() != next.profile() {
         return Err(failure(None, I::Profile));
     }
+    if old.computations != new.computations {
+        let changed = old
+            .computations
+            .keys()
+            .chain(new.computations.keys())
+            .find(|k| old.computations.get(*k) != new.computations.get(*k));
+        return Err(failure(changed, I::Ensures));
+    }
     if previous == next && old.effects == new.effects && old.exits == new.exits {
         return Ok(ReuseKind::Exact);
     }

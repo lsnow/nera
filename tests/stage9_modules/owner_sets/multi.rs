@@ -13,6 +13,8 @@ use nera::verifier::owner_sets::{
     },
     fields::{Failure as Field, Stamp},
 };
+#[path = "multi/deinterleave.rs"]
+mod deinterleave;
 #[path = "multi/errors.rs"]
 mod errors;
 #[path = "multi/exchange.rs"]

@@ -79,7 +79,9 @@ pub(in crate::regression) fn check_phase7_guarded_resource_regression(
     let cfg = fs::read_to_string(root.join("src/verifier/cfg.rs"))?;
     if !cfg.contains("GuardedReduction::PreserveGuards")
         || !cfg.contains("evaluate_conditional_block")
-        || !cfg.contains("let evaluated = evaluate_block_step(")
+        || !cfg.split_whitespace().collect::<Vec<_>>().join(" ").contains(
+            "let evaluated = evaluate_block_step(context, block, case, case_ordinal, step, None, |_| {})?;",
+        )
         || !cfg.contains("transfer_instruction_with_contracts_and_memory(")
     {
         return Err(

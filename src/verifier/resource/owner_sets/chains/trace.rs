@@ -8,12 +8,13 @@ fn target(id: Option<Id>) -> Address {
     id.map_or(Address::Null, |id| Address::Location(id, 0))
 }
 
-type Links = BTreeMap<(Id, VirFieldId), Option<Id>>;
+pub(super) type Links = BTreeMap<(Id, VirFieldId), Option<Id>>;
 #[derive(Clone, Copy)]
 pub(super) struct Pair {
     pub prev: Cell,
     pub next: Cell,
 }
+#[derive(Clone)]
 pub(super) struct Trace<'a> {
     function: VirFunctionId,
     block: &'a VirBasicBlock,
@@ -236,6 +237,26 @@ impl<'a> Trace<'a> {
                 due.insert((y, pair.prev.field), x);
             }
         }
+        self.replay(pair, due)
+    }
+
+    // A replacement candidate never edits the live cursor or request stream.
+    pub(super) fn candidate(&self, old: &Links, b: &mut LogicBudget) -> Result<Self, F> {
+        spend(
+            b,
+            self.links.len() + self.claims.len() + self.changes.len() + self.requests.len(),
+        )?;
+        for (key, value) in old {
+            if self.links.get(key) != Some(value) {
+                return Err(F::Frame(self.site(), key.0));
+            }
+        }
+        Ok(self.clone())
+    }
+
+    /// Consume the complete changed-cell set, in actual instruction order.
+    /// Both the single-cut and joint rules stop at the next real effect.
+    pub(super) fn replay(&mut self, pair: Pair, mut due: Links) -> Result<Vec<VirLocation>, F> {
         due.retain(|k, v| self.links.get(k) != Some(v));
         let frame = self.state();
         let mut touched = BTreeSet::new();

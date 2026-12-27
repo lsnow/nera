@@ -30,6 +30,7 @@ impl Error for CallerError {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportAssumption {
+    pub computations: BTreeMap<Key, protocol::Computation>,
     pub summary: PublicModuleSummary,
     pub effects: BTreeMap<Key, ObservedEffects>,
     pub exits: BTreeMap<Key, SealedExit>,
@@ -59,6 +60,7 @@ pub struct VerifiedCaller {
     // Source positions only; not part of proof comparison or authorization.
     pub(super) declarations: Vec<(String, ByteSpan)>,
     evidence: Evidence,
+    plan: Option<protocol::Report>,
 }
 impl fmt::Debug for VerifiedCaller {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -85,9 +87,15 @@ impl VerifiedCaller {
             self.assumptions.clone(),
             &mut ModuleDiagnostic::new(ModuleReason::Unsupported),
         )
-        .is_ok_and(|fresh| fresh.calls == self.calls && fresh.evidence == self.evidence)
+        .is_ok_and(|fresh| {
+            fresh.calls == self.calls && fresh.evidence == self.evidence && fresh.plan == self.plan
+        })
     }
-    /// Reconstruct imports from the logical relation, then recheck the real
+    /// Installed public relations. This observation cannot authorize a call.
+    pub fn protocols(&self) -> Option<&protocol::Report> {
+        self.plan.as_ref()
+    }
+    /// Retain the original admitted recipes instead, then recheck the real
     /// caller with the original scalar contracts and configuration. No source
     /// of the provider, replacement body or caller-supplied relation is used.
     pub fn replay_protocols(
@@ -102,7 +110,8 @@ impl VerifiedCaller {
         let ((mut calls, proof, declarations), report) =
             crate::frontend::caller::replay(&self.input, &self.assumptions, budget)?;
         calls.sort_by_key(|call| call.span.start());
-        if calls != self.calls
+        if self.plan.as_ref() != Some(&report)
+            || calls != self.calls
             || declarations != self.declarations
             || !matches!(proof,Proof::Application(actual) if &actual==expected)
         {
@@ -189,6 +198,7 @@ impl CompilerSession {
             assumptions.insert(
                 name,
                 ImportAssumption {
+                    computations: m.computations().clone(),
                     summary: m.summary().clone(),
                     effects: m.effects().clone(),
                     exits: m.exits.clone(),
@@ -206,11 +216,12 @@ impl VerifiedCaller {
         d: &mut ModuleDiagnostic,
     ) -> Result<Self, CallerError> {
         use crate::frontend::caller::Proof;
-        let (mut calls, proof, declarations) =
+        let ((mut calls, proof, declarations), plan) =
             crate::frontend::caller::verify(&input, path, &assumptions, d)?;
         calls.sort_by_key(|call| call.span.start());
         let evidence = match proof {
             Proof::Delegate(module) => Evidence::Delegate(Box::new(AuthorizedModule {
+                computations: module.computations,
                 summary: module.summary,
                 effects: module.effects,
                 exits: module.exits,
@@ -222,6 +233,7 @@ impl VerifiedCaller {
             assumptions,
             calls,
             declarations,
+            plan,
             evidence,
         })
     }

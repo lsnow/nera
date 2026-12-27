@@ -71,7 +71,15 @@ pub fn check(
         requests: requests.iter(),
         reads: BTreeMap::new(),
     };
-    let report = walk(preview, function, plan, changes, Some(&mut audit), budget)?;
+    let report = walk(
+        preview,
+        function,
+        plan,
+        changes,
+        Some(&mut audit),
+        None,
+        budget,
+    )?;
     if let Some(extra) = audit.requests.next() {
         return Err(E::Access(extra.site, Failure::Extra));
     }

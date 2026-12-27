@@ -5,6 +5,8 @@ use nera::verifier::{
     owner_sets::graph as strong, relation::audit::RelationReplayCache, summary::audit::SummaryAudit,
 };
 use range_exchange::{PAIR, fused, singles};
+#[path = "exchange/joint.rs"]
+mod joint;
 
 const AGE: [usize; 7] = [0, 4, 5, 1, 2, 3, 6];
 const OTHER: u32 = 1;

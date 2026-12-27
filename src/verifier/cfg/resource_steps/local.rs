@@ -123,7 +123,7 @@ pub(super) fn walk(
             // Before and after here are the actual raw instruction states,
             // not post-fold facts attributed to the preceding instruction.
             let mut recorded = None;
-            let step = evaluate_block_step(&context, block, before, 0, i, |event| {
+            let step = evaluate_block_step(&context, block, before, 0, i, None, |event| {
                 recorded = Some(match (op, event) {
                     (Some(op), StepObservation::Instruction(raw_before, raw_after)) => {
                         cursor.instruction(site, &op.instruction, raw_before, raw_after, None)

@@ -33,7 +33,15 @@ void __wrap_free(void *pointer) {
             live[i] = NULL;
             ++releases;
 #ifdef EXPECTED_RELEASE_ORDER
+            /* Preserve the existing decimal records. For ten to fifteen
+               owners use one hex digit per identity, never a decimal carry. */
+#if EXPECTED_ALLOCATIONS > 9
+            _Static_assert(EXPECTED_ALLOCATIONS <= 15 && sizeof(size_t) >= 8,
+                           "release order must fit one word");
+            release_order = release_order * 16 + identities[i];
+#else
             release_order = release_order * 10 + identities[i];
+#endif
 #endif
             __real_free(pointer);
             return;

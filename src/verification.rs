@@ -2,6 +2,7 @@
 //! and one canonical verifier invocation; no execution, replay or proof import.
 //! A successful analysis is relative to its runtime profile and trust boundary,
 //! not a checked native artifact or a compiler soundness theorem.
+pub mod arithmetic;
 mod command;
 pub mod costs;
 mod diagnostics;

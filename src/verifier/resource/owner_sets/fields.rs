@@ -56,16 +56,26 @@ impl Layout {
         groups: impl Iterator<Item = (u32, [VirFieldId; N])>,
         budget: &mut LogicBudget,
     ) -> Result<Self, F> {
+        Self::groups(memory, element, groups, budget)
+    }
+    /// Different roles need not have the same number of direct link cells.
+    pub fn groups<I: AsRef<[VirFieldId]>>(
+        memory: &VirMemorySchema,
+        element: VirMemoryAccess,
+        groups: impl Iterator<Item = (u32, I)>,
+        budget: &mut LogicBudget,
+    ) -> Result<Self, F> {
         let mut remaining = Cell::all(memory, element, budget)
             .map_err(|e| if e == E::Budget { F::Budget } else { F::Schema })?;
         let mut fields = BTreeMap::new();
         let mut hooks = BTreeSet::new();
         for (hook, ids) in groups {
-            spend(budget, N + 1)?;
-            if N == 0 || !hooks.insert(hook) {
+            let ids = ids.as_ref();
+            spend(budget, ids.len() + 1)?;
+            if ids.is_empty() || !hooks.insert(hook) {
                 return Err(F::Schema);
             }
-            for field in ids {
+            for &field in ids {
                 let cell = Cell::resolve(memory, element, field).ok_or(F::Schema)?;
                 let offset = cell.range.start();
                 let actual = remaining.remove(&offset).ok_or(F::Duplicate(field))?;
@@ -143,8 +153,7 @@ impl Layout {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Book {
     required: BTreeSet<u32>,
     live: BTreeMap<Id, BTreeMap<u32, Stamp>>,
@@ -174,9 +183,19 @@ impl Book {
         nodes: &[Id],
         b: &mut LogicBudget,
     ) -> Result<(), F> {
-        spend(b, nodes.len())?;
+        self.redistribute(hook, nodes.iter().map(|&node| (node, from, to)), b)
+    }
+    // Every source refers to the same old book, even when the destination
+    // of one run is the source of another. Commit all revisions together.
+    pub(super) fn redistribute(
+        &mut self,
+        hook: u32,
+        moves: impl ExactSizeIterator<Item = (Id, Place, Place)>,
+        b: &mut LogicBudget,
+    ) -> Result<(), F> {
+        spend(b, moves.len())?;
         let mut updates = BTreeMap::new();
-        for &node in nodes {
+        for (node, from, to) in moves {
             let mut stamp = self.get(node, hook)?;
             if stamp.place != from {
                 return Err(F::Source(node, hook));

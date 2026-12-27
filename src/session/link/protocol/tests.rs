@@ -1,0 +1,135 @@
+use super::*;
+use crate::{source::SourceInput, verifier::summary::audit::CallBoundary};
+
+#[test]
+fn guarded_applications_bind_target_instance_arguments_and_every_private_world() {
+    let src = include_str!("../../../../tests/support/pool-loop.nera")
+        .replace("fn main()->u64 { return process(5,2,8,9,1); }", "")
+        .replace("fn process(", "pub fn process(");
+    let files=[("jobs",format!("module jobs;\n{src}")),("app","module app; use jobs::process; fn main()->u64 {let x=process(5,2,8,9,1);assert x==42;return x;}".to_owned())].map(|(n,s)|SourceInput::new(n,SourceFile::from_text(format!("{n}.nera"),s)));
+    let full = CompilerSession::modules(
+        SourceDatabase::new(files.into()).unwrap(),
+        Default::default(),
+        "app::main",
+    )
+    .unwrap();
+    let p = full
+        .link_subset(["jobs"].into_iter(), None)
+        .unwrap()
+        .verify_provider_protocol(
+            "jobs",
+            "process",
+            &protocol::Demand::Pool,
+            &mut LogicBudget::default(),
+        )
+        .unwrap();
+    let app = full
+        .link_subset(["app"].into_iter(), Some("app::main"))
+        .unwrap()
+        .verify_caller("app", &[p.root()])
+        .unwrap();
+    let link = full.link_application(&app, &[], &[&p]).unwrap();
+    let unit = link.validated_unit().resolve().unwrap();
+    let boundary = CallBoundary::new(&unit).unwrap();
+    let runtime = unit.runtime();
+    let functions = link.preview.verification().unwrap().functions();
+    let caller = &functions[&runtime.entry];
+    let call = &caller.summary().call_uses[0];
+    let o = &call.observation;
+    let VerifierFindingSite::Runtime(site @ VirLocation::Instruction { block, ordinal, .. }) =
+        o.finding.unwrap().site()
+    else {
+        panic!()
+    };
+    let f = runtime
+        .functions
+        .iter()
+        .find(|f| f.id == runtime.entry)
+        .unwrap();
+    let code = f.blocks.iter().find(|b| b.id == block).unwrap();
+    let crate::VirInstruction::Call {
+        target,
+        arguments,
+        results,
+    } = &code.instructions[ordinal as usize].instruction
+    else {
+        panic!()
+    };
+    let states = caller
+        .cfg()
+        .block(block)
+        .unwrap()
+        .instruction_conditional_states();
+    let before = &states[ordinal as usize - 1].cases()[0];
+    let callee = functions[&runtime.call_target_id(target).unwrap()].summary();
+    let key = &app.calls()[0].target;
+    let signature = &p.root().summary().module().functions[0];
+    let relation = &p.root().computations()[key];
+    let make = || Route {
+        key,
+        site,
+        case: 0,
+        instance: o.instance_site,
+        before,
+        target,
+        arguments,
+        results,
+    };
+    let missing = make().failure(None);
+    let mut pending = route::Pending::default();
+    pending.insert(make()).unwrap();
+    assert_eq!(pending.finish(), Err(missing));
+    let mut pending = route::Pending::default();
+    pending.insert(make()).unwrap();
+    let mut changed = call.clone();
+    changed.observation.case_ordinal = 1;
+    assert!(pending.take(&changed).is_err());
+    let route = pending.take(call).unwrap();
+    assert!(pending.take(call).is_err());
+    pending.finish().unwrap();
+    route.check(call, key, callee, &boundary).unwrap();
+    for how in 0..4 {
+        let mut bad = call.clone();
+        match how {
+            0 => bad.symbol = "jobs::drain".into(),
+            1 => bad.observation.instance_site += 1,
+            2 => bad.observation.arguments.swap(1, 2),
+            _ => bad.observation.dependency = None,
+        }
+        assert_eq!(
+            route.check(&bad, key, callee, &boundary),
+            Err(route.failure(None))
+        );
+    }
+    let last = o.worlds.len() - 1;
+    assert!(last > 0);
+    for how in 0..3 {
+        let mut bad = call.clone();
+        let worlds = &mut bad.observation.worlds;
+        match how {
+            0 => {
+                worlds.pop();
+            }
+            1 => worlds[last].return_evidence += 1,
+            _ => worlds[last].results.clear(),
+        }
+        assert_eq!(
+            route.scalar(
+                &link,
+                &bad,
+                callee,
+                signature,
+                relation,
+                &mut LogicBudget::default()
+            ),
+            Err(route.failure(Some(last)))
+        );
+    }
+    let actual = link.checked_protocols().unwrap();
+    let mut b = LogicBudget::default();
+    b.charge(b.remaining() - actual.logic_steps + 1).unwrap();
+    assert_eq!(
+        link.check_routes(actual.caller.clone(), &mut b, actual.logic_steps - 1, true),
+        Err(F::Budget)
+    );
+}

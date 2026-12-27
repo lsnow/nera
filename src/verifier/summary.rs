@@ -22,6 +22,7 @@ pub(super) mod links;
 pub use inductive::{InductiveInput, InductiveReturn, InductiveSummary};
 pub(crate) use inductive::{SegmentExit, TreeExit};
 pub use links::{LinkTarget, RawLink};
+mod pool;
 mod projection;
 pub(crate) use projection::aliases as scalar_aliases;
 pub(crate) mod recursive;
@@ -49,8 +50,8 @@ use std::{fmt, sync::Arc};
 pub(crate) use projection::project;
 pub use validate::SummaryValidationError;
 
-pub const SUMMARY_SCHEMA_VERSION: u32 = 211;
-pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v211";
+pub const SUMMARY_SCHEMA_VERSION: u32 = 213;
+pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v213";
 
 /// Private only. Four probes cover all occupancies of the two observed
 /// positions. Untouched subpackages never enter the physical result ABI.
@@ -460,6 +461,7 @@ struct InsertionShape {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionSummary {
+    pool: Option<Box<super::owner_sets::symbolic::PoolProof>>,
     pub(super) factory: Option<super::inductive::boundary::caller::factory::Factory>,
     pub(super) insertion: Option<super::inductive::extraction::Insertion>,
     insertion_shape: Option<Box<InsertionShape>>,
@@ -536,6 +538,10 @@ fn dependencies(
         .collect()
 }
 impl FunctionSummary {
+    /// Inductive local evidence. Not an exported owner or a call capability.
+    pub fn pool_proof(&self) -> Option<&super::owner_sets::symbolic::PoolProof> {
+        self.pool.as_deref()
+    }
     /// Deterministic diagnostic serialization, intentionally not an importable
     /// proof format. The binding checksum is only a display label; validation
     /// compares the private exact content, never this checksum.

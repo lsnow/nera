@@ -22,6 +22,19 @@ fn session() -> CompilerSession {
 }
 
 #[test]
+fn earlier_protocol_and_summary_versions_are_not_the_current_issuance() {
+    let session = session();
+    let mut p = session.verify_provider("arena").unwrap();
+    assert!(p.matches_session(&session, "arena"));
+    p.versions.public_summary = crate::InterfaceArtifactVersion::V2;
+    assert!(!p.matches_session(&session, "arena"));
+    p.versions = CompilerVersions::CURRENT;
+    p.versions.summary_schema = 212;
+    p.versions.summary_profile = "nera-resource-summary-v212";
+    assert!(!p.matches_session(&session, "arena"));
+}
+
+#[test]
 fn same_vir_cannot_exchange_application_and_provider_bindings() {
     let session = session();
     let verified = session.verify_provider("arena").unwrap();

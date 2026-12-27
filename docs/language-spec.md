@@ -799,7 +799,7 @@ ordinary Boolean semantics, and there is no source `prove` statement.
 `CompilerSession::verify_provider` checks the provider and its full source
 dependency closure without an application entry. Only a successful check can
 issue an authorized provider view. Neither a V1 source-bound projection nor a
-detached V2 public description grants import rights. Independent providers
+detached V3 public description grants import rights. Independent providers
 require concrete declarations. Registered entry assumptions, even unused ones,
 are not accepted for provider verification or final application linking.
 
@@ -883,7 +883,20 @@ with one `u64` literal, a `u64` result, no preconditions or resource protocol,
 and verified empty external effects. Each result is an independent arbitrary
 word in the caller proof; the model does not assume the provider's postconditions.
 
-`VerifiedCaller::check_reuse` compares all direct dependencies. It accepts
+`CompilerSession::verify_provider_protocol` can additionally verify one
+public computation against the provider's implementation. The supported
+cases are a pool loop with `u64` inputs, an indexed query with two `usize`
+inputs (a fixed capacity and a query in a closed interval), and a shared
+read with no arguments. All return `u64` and have no external resource
+effects. A direct application must bind the result and supply literal
+arguments of the right types in the verified domain. Only the proved result
+is substituted in the independent caller model. The real program executes
+the call. No owner, loan or reference-counting credential crosses this ABI.
+These guarantees are not inferred from an ordinary provider signature or
+forwarded through relays.
+
+`VerifiedCaller::check_reuse` compares all direct dependencies. Issued
+computation relations must match exactly. It accepts
 exact matches and restricted changes such as relaxing an unsigned count bound,
 adding pure guarantees, or narrowing visible effects. Unknown implications are
 rejected. A changed implementation still needs its own provider verification.
@@ -990,7 +1003,7 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v211 and the relation
+execution alone is not a resource proof. Summary schema/profile is v213 and the relation
 kernel is v174. HIR is V68, VIR is V73, and the runtime dump is `runtime-vir-v29`.
 
 A resource transition publishes its new state only after all required checks
@@ -1219,7 +1232,14 @@ cannot grant access. The [restoration experiment](../src/verification/restoratio
 proposes ordinary `fold` and `unfold` actions for a restricted single resource.
 The resulting unit must pass verification again. It cannot sign a source module.
 
-The optional [resource algebra](../src/verifier/resource/algebra.rs) distinguishes
+The [pool loop](../tests/support/pool-loop.nera) uses one forward link and a
+physical sentinel even when the logical pool is empty. Verification checks
+entry and each back edge against an arbitrary closed suffix. Detaching the
+head requires the actual stored permission; a non-null link or membership
+fact is not enough. The consuming call must account for the remaining nodes
+and sentinel. This is not an induction rule for arbitrary graphs.
+
+The [resource algebra](../src/verifier/resource/algebra.rs) distinguishes
 physical permissions from linear field responsibilities and reusable observations.
 `algebra::calls` checks uniquely paired package transfers against actual input
 and output slots, including hidden subtree identities. `algebra::hooks` checks
@@ -1229,11 +1249,20 @@ a link observation even if the value is unchanged. `algebra::borrowed` inspects
 actual loans at a local instruction boundary; it does not authorize a move.
 None of these reports can be used as a permission or a signed module.
 
-For direct applications, `VerifiedCaller::replay_protocols` rebuilds imports
-from public resource roles and rechecks the caller. `LinkedApplication::replay_protocols`
-also replays the actual link and checks the selected provider, ABI storage and
-reachable call cases. These reports do not authorize calls or replace provider
-verification. They are not independently checked certificates.
+For a simultaneous list edit, the [linear context](../src/verifier/resource/owner_sets/chains/multi/context.rs)
+checks disjoint intervals in the original order, consumes each interval once
+and matches the actual boundary writes. Reordering within a queue may
+invalidate observations without changing membership. Optional [model checks](../src/predicate_logic/models.rs)
+for sequences, maps, arithmetic and trees do not create permissions.
+
+Direct applications use import actions reconstructed from public resource
+flows. These must agree with the original type, effect and exit checks.
+Linking rechecks physical conservation for supported package splits, merges
+and subtree transfers. For an issued computation it checks the actual
+arguments and every reachable private result against the public guarantee.
+`VerifiedCaller::replay_protocols` and `LinkedApplication::replay_protocols`
+provide an additional comparison. Reports do not authorize calls or replace
+provider verification. They are not independently checked certificates.
 
 In closed generic programs, resource summaries bind each generated function to
 its definition and normalized type and constant arguments, even when those

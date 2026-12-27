@@ -38,7 +38,7 @@ impl Projector<'_> {
             return None;
         };
         let pair: [HirFieldId; 2] = fields.as_slice().try_into().ok()?;
-        (self.version == InterfaceArtifactVersion::V2
+        (self.version == InterfaceArtifactVersion::PUBLIC_SUMMARY
             && d.opaque.is_none()
             && self.type_owners.get(&ty) == Some(&root.id)
             && (pair.iter().all(|id| {

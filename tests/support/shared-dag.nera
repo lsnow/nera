@@ -1,0 +1,82 @@
+struct Node { left:ptr<Node>, right:ptr<Node>, refs:u64, value:u64, }
+struct Handle { to:ptr<Node>, }
+
+fn main()->u64 {
+    let nil=null<Node>();
+    let leaf=alloc<Node>(1); let pd=&raw mut *leaf;
+    leaf.refs=1; leaf.value=42; leaf.left=nil; leaf.right=nil;
+    let ext=alloc<Handle>(1); ext.to=pd;
+    let d=leaf;
+
+    // Two independent clones and one denied request. The external holder stays live.
+    let x=ext.to; assert x==pd;
+    let up=reserve(d.refs,18446744073709551615); assert up!=0;
+    d.refs=up; let first=alloc<Handle>(1); first.to=x;
+    let y=ext.to; assert y==pd;
+    let more=reserve(d.refs,18446744073709551615); assert more!=0;
+    d.refs=more; let second=alloc<Handle>(1); second.to=y;
+    assert ext.to==pd;
+    let denied=reserve(d.refs,3); assert denied==0;
+
+    // Move the two clone credentials into different parents. No count changes.
+    let l=alloc<Node>(1); let pb=&raw mut *l;
+    l.refs=1; l.value=7;
+    l.left=first.to; first.to=nil; free(first); l.right=nil;
+    let lhs=alloc<Handle>(1); lhs.to=pb;
+    let b=l;
+    let r=alloc<Node>(1); let pc=&raw mut *r;
+    r.refs=1; r.value=7;
+    r.left=second.to; second.to=nil; free(second); r.right=nil;
+    let rhs=alloc<Handle>(1); rhs.to=pc;
+    let c=r;
+    let top=alloc<Node>(1); let pa=&raw mut *top;
+    top.refs=1; top.value=9;
+    top.left=lhs.to; lhs.to=nil; free(lhs);
+    top.right=rhs.to; rhs.to=nil; free(rhs);
+    let root=alloc<Handle>(1); root.to=pa;
+    let a=top;
+    assert root.to==pa; assert a.left==pb; assert b.left==pd;
+    let before=&d.value; let seen=*before;
+
+    // Only after zero may the original node be opened for destruction.
+    assert root.to==pa; root.to=nil; free(root);
+    let na=a.refs; assert na>0; let za=na+18446744073709551615; a.refs=za; assert za==0;
+    let oldA=a;
+    let left=alloc<Handle>(1); left.to=oldA.left; oldA.left=nil;
+    let right=alloc<Handle>(1); right.to=oldA.right; oldA.right=nil;
+    free(oldA);
+
+    // First branch and its reference to D.
+    assert left.to==pb; left.to=nil; free(left);
+    let nb=b.refs; assert nb>0; let zb=nb+18446744073709551615; b.refs=zb; assert zb==0;
+    let oldB=b;
+    let viaB=alloc<Handle>(1); viaB.to=oldB.left; oldB.left=nil;
+    free(oldB);
+    assert viaB.to==pd; viaB.to=nil; free(viaB);
+    let n1=d.refs; assert n1>0; let z1=n1+18446744073709551615; d.refs=z1; assert z1!=0;
+    assert right.to==pc; assert c.left==pd;
+    let view=&d.value; let answer=*view;
+
+    // Second branch and its reference to D.
+    assert right.to==pc; right.to=nil; free(right);
+    let nc=c.refs; assert nc>0; let zc=nc+18446744073709551615; c.refs=zc; assert zc==0;
+    let oldC=c;
+    let viaC=alloc<Handle>(1); viaC.to=oldC.left; oldC.left=nil;
+    free(oldC);
+    assert viaC.to==pd; viaC.to=nil; free(viaC);
+    let n2=d.refs; assert n2>0; let z2=n2+18446744073709551615; d.refs=z2; assert z2!=0;
+    assert ext.to==pd;
+    let outside=&d.value; let still=*outside;
+
+    // No incoming edges remain, but the external credential still counts.
+    assert ext.to==pd; ext.to=nil; free(ext);
+    let n3=d.refs; assert n3>0; let z3=n3+18446744073709551615; d.refs=z3; assert z3==0;
+    let oldD=d;
+    free(oldD);
+    return answer;
+}
+
+fn reserve(n:u64,limit:u64)->u64 {
+    if n>=limit {return 0;}
+    return n+1;
+}

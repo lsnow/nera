@@ -37,12 +37,35 @@ pub(crate) fn verify(
     path: &str,
     authorized: &BTreeMap<String, ImportAssumption>,
     d: &mut ModuleDiagnostic,
-) -> Result<CallerProof> {
-    verify_using(input, path, authorized, d, |_| Ok(()))
+) -> Result<(CallerProof, Option<crate::session::protocol::Report>)> {
+    use crate::{predicate_logic::LogicBudget, session::protocol::Report};
+    let mut plan = None;
+    let proof = verify_using(input, path, authorized, d, |imports| {
+        if input.entry().is_some() {
+            let mut budget = LogicBudget::default();
+            let start = budget.remaining();
+            budget.charge(1).map_err(|_| reject("protocol budget"))?;
+            let operations = imports
+                .migrate(authorized, &mut budget, true)
+                .map_err(|_| {
+                    reject("public resource protocol disagrees with the admitted import")
+                })?;
+            plan = Some(Report {
+                operations,
+                calls: 0,
+                logic_steps: start - budget.remaining(),
+            });
+        }
+        Ok(())
+    })?;
+    if let Some(report) = &mut plan {
+        report.calls = proof.0.len();
+    }
+    Ok((proof, plan))
 }
 
-// The optional comparison pass may substitute only a freshly derived,
-// checked import plan. It shares the actual lowering and proof boundaries.
+// Production installs the checked flow plan. Comparison retains the original
+// resolver plan. Both use the same real lowering and verification boundaries.
 fn verify_using(
     input: &CompilationInput,
     path: &str,

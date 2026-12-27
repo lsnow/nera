@@ -144,6 +144,8 @@ fn apply(
     result
 }
 
+mod order;
+
 #[test]
 fn split_and_concat_rebuild_real_packages_and_preserve_opaque_suffix_authority() {
     for opaque in [false, true] {

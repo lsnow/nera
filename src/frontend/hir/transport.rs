@@ -571,7 +571,20 @@ impl Elaborator {
                         current.insert(origins[local], *local);
                         outstanding.insert(*local);
                     }
-                    if let Some(id) = address(value) {
+                    // An immutable copy of a directly stored link can name
+                    // the *same* proposed owner after the source cell changes.
+                    // Never look up a token by raw address. Compose will still
+                    // check the actual field, generation and complete child.
+                    let saved = match &value.kind {
+                        E::Read { place, .. } => field(place).and_then(|(base, member)| {
+                            stores
+                                .get(&(*origins.get(&base)?, member))
+                                .copied()
+                                .flatten()
+                        }),
+                        _ => None,
+                    };
+                    if let Some(id) = address(value).or(saved) {
                         addresses.insert(*local, id);
                     }
                 }

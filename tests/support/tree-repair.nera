@@ -1,0 +1,57 @@
+struct Node { key:u64, parent:ptr<Node>, left:ptr<Node>, height:u64, right:ptr<Node>, }
+predicate Tree(root:ptr<Node>,end:ptr<Node>,prior:ptr<Node>) {
+    if (root==end) { }
+    else {
+        exists l:ptr<Node>=root.left;
+        exists r:ptr<Node>=root.right;
+        owns(root); initialized(root,0usize..1usize); root.parent==prior;
+        Tree(l,end,root); Tree(r,end,root);
+    }
+}
+
+fn main()->u64 {
+    let nil=null<Node>();
+    let x=alloc<Node>(1); let y=alloc<Node>(1); let a=alloc<Node>(1);
+    let b=alloc<Node>(1); let c=alloc<Node>(1); let z=alloc<Node>(1);
+    let px=&raw mut *x; let py=&raw mut *y; let pa=&raw mut *a;
+    let pb=&raw mut *b; let pc=&raw mut *c; let pz=&raw mut *z;
+    x.key=20; x.parent=nil; x.left=pa; x.right=py; x.height=3;
+    y.key=42; y.parent=px; y.left=pb; y.right=pc; y.height=2;
+    a.key=10; a.parent=px; a.left=nil; a.right=nil; a.height=1;
+    b.key=30; b.parent=py; b.left=nil; b.right=nil; b.height=1;
+    c.key=50; c.parent=py; c.left=nil; c.right=nil; c.height=1;
+    z.key=60; z.parent=nil; z.left=nil; z.right=nil; z.height=1;
+    fold Tree(z,nil,nil);
+    fold Tree(a,nil,px); fold Tree(b,nil,py); fold Tree(c,nil,py);
+    fold Tree(y,nil,px); fold Tree(x,nil,nil);
+    let first=x;
+
+    // Insert at an empty slot. Heights are current but balance is pending.
+    unfold Tree(first,nil,nil); unfold Tree(y,nil,px);
+    unfold Tree(c,nil,py); unfold Tree(z,nil,nil);
+    assert c.right==nil; c.right=pz; z.parent=pc;
+    c.height=z.height+1; y.height=c.height+1; first.height=y.height+1;
+    fold Tree(z,nil,pc); fold Tree(c,nil,py);
+    fold Tree(y,nil,px); fold Tree(first,nil,nil);
+    let heavy=first;
+
+    // Recover B's original authority before changing its back link.
+    unfold Tree(heavy,nil,nil); unfold Tree(y,nil,px); unfold Tree(b,nil,py);
+    let middle=y.left;
+    heavy.right=middle; b.parent=px;
+    y.left=px; heavy.parent=py; y.parent=nil;
+    heavy.height=b.height+1;
+    fold Tree(b,nil,px); fold Tree(heavy,nil,py); fold Tree(y,nil,nil);
+    let balanced=y;
+
+    let pivot=balanced.left; assert pivot==px;
+    let view=&*pivot; assert view.parent==py;
+    unfold Tree(balanced,nil,nil); unfold Tree(heavy,nil,py);
+    let answer=balanced.key; assert balanced.parent==nil;
+    unfold Tree(a,nil,px); unfold Tree(b,nil,px);
+    unfold Tree(c,nil,py); unfold Tree(z,nil,pc);
+    assert heavy.right==pb; assert b.parent==px;
+    assert heavy.height==2; assert balanced.height==3;
+    free(a); free(b); free(heavy); free(z); free(c); free(balanced);
+    return answer;
+}

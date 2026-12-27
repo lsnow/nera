@@ -469,6 +469,100 @@ fn strong_graph_releases_each_vertex_once_not_once_per_incoming_edge() {
 #[path = "support/composition/samples.rs"]
 mod composition_samples;
 
+#[allow(dead_code, reason = "negative edits are verified but never executed")]
+#[path = "support/tree_repair.rs"]
+mod tree_repair;
+
+#[test]
+fn ordered_tree_repair_returns_and_releases_the_original_nodes() {
+    use tree_repair::{Edit::*, MAIN, small};
+    assert_resource_ledger(MAIN, 6, Some(341652));
+    for mirror in [false, true] {
+        assert_resource_ledger(&small(Level, false, mirror), 3, Some(123));
+        assert_resource_ledger(&small(Staged, false, mirror), 3, Some(123));
+        for left in [false, true] {
+            assert_resource_ledger(&tree_repair::inner(left, mirror), 6, Some(356124));
+        }
+        for edit in [Single, Double] {
+            assert_resource_ledger(&small(edit, false, mirror), 3, Some(123));
+            assert_resource_ledger(&small(edit, true, mirror), 5, Some(12354));
+        }
+    }
+}
+
+#[path = "support/shared_dag.rs"]
+mod shared_dag;
+
+#[test]
+fn shared_dag_releases_each_handle_and_only_the_last_original() {
+    use shared_dag::*;
+    // Hex digits for 14 identities, decimal for the smaller example.
+    for src in [DAG.to_owned(), permuted()] {
+        assert_resource_ledger(&src, 14, Some(0x0034_68a9_b5dc_7e21));
+    }
+    assert_resource_ledger(&reversed(), 14, Some(0x0034_68a9_c7db_5e21));
+    assert_resource_ledger(&parallel(), 8, Some(34265781));
+    for (n, expected) in [(u64::MAX - 1, u64::MAX), (u64::MAX, 0)] {
+        // Compare the complete word in Nera, not the truncated exit status.
+        let src = boundary(n)
+            .replace("return reserve(", "let value=reserve(")
+            .replacen(
+                ";}",
+                &format!("; assert value=={expected}; return 42;}}"),
+                1,
+            );
+        assert_resource_ledger(&src, 0, None);
+    }
+}
+
+#[path = "support/usage.rs"]
+mod usage;
+
+#[test]
+fn joint_index_and_usage_retire_exactly_one_original_for_each_entry() {
+    for src in [usage::MAIN.to_owned(), usage::permuted()] {
+        assert_resource_ledger(&src, 7, Some(3564721));
+    }
+    for (q, order) in [(0, 4321), (1, 3421), (3, 3421), (5, 3421), (u64::MAX, 3421)] {
+        assert_resource_ledger(&usage::lookup(q), 4, Some(order));
+    }
+    assert_resource_ledger(&usage::single(), 4, Some(3421));
+    assert_resource_ledger(&usage::interior(), 5, Some(54321));
+    assert_resource_ledger(
+        &usage::MAIN.replace("cache(3usize,", "cache(0usize,"),
+        0,
+        None,
+    );
+}
+
+#[path = "support/bucket_growth.rs"]
+mod bucket_growth;
+
+#[test]
+fn dynamic_bucket_growth_keeps_nodes_through_both_backing_releases() {
+    for (n, q) in [(1, 0), (2, 0), (3, 5), (4, u64::MAX)] {
+        assert_resource_ledger(&bucket_growth::call(n, q), 6, Some(143265));
+    }
+    assert_resource_ledger(&bucket_growth::empty(), 2, Some(12));
+    assert_resource_ledger(&bucket_growth::interior(), 3, Some(231));
+    assert_resource_ledger(&bucket_growth::permuted(), 6, Some(143265));
+    assert_resource_ledger(&bucket_growth::triple(), 5, Some(12345));
+    assert_resource_ledger(&bucket_growth::guarded(), 5, Some(12345));
+    for n in [0, u64::MAX] {
+        assert_resource_ledger(&bucket_growth::call(n, 0), 0, None);
+    }
+}
+
+#[path = "support/pool_loop.rs"]
+mod pool_loop;
+
+#[test]
+fn symbolic_pool_loop_preserves_original_owners_through_each_exit() {
+    for &(args, _, allocations, order) in pool_loop::CASES {
+        assert_resource_ledger(&pool_loop::program(args), allocations, order);
+    }
+}
+
 #[test]
 fn composition_baselines_release_the_original_allocations_in_order() {
     for sample in composition_samples::SAMPLES {
@@ -488,6 +582,16 @@ fn composition_baselines_release_the_original_allocations_in_order() {
             sample.order.ilog10() as usize + 1,
             Some(sample.order),
         );
+    }
+}
+
+#[path = "support/deinterleave.rs"]
+mod deinterleave;
+
+#[test]
+fn deinterleaving_preserves_both_channels_and_retires_in_reverse_arrival_order() {
+    for k in [4, 6] {
+        assert_resource_ledger(&deinterleave::program(7, k), 7, Some(7654321));
     }
 }
 
@@ -2472,6 +2576,44 @@ fn resource_contracts_preserve_interpreter_and_native_execution() {
         .join("\n");
     let plain = analyze(&SourceFile::from_text("contract-resources.nera", &plain));
     assert_interpreter_matches_native("contract-resources-erased", plain.vir().unwrap());
+}
+
+#[path = "support/protocol_modules.rs"]
+mod protocol_modules;
+
+#[test]
+fn migrated_module_abis_execute_the_real_computation_and_cleanup() {
+    use nera::{
+        session::CompilerSession,
+        source::{SourceDatabase, SourceInput},
+    };
+    use protocol_modules::*;
+    // Execute the real closed sources, not the verification-only caller.
+    for (lib, src, client, n, order) in [
+        ("batch", batch(), BATCH, 7, 4_653_217),
+        ("index", index(true), INDEX, 4, 4321),
+        ("sharing", sharing(), SHARING, 14, 0x0034_68a9_b5dc_7e21),
+    ] {
+        let files = [(lib, src.as_str()), ("app", client)].map(|(name, text)| {
+            SourceInput::new(name, SourceFile::from_text(format!("{name}.nera"), text))
+        });
+        let s = CompilerSession::modules(
+            SourceDatabase::new(files.into()).unwrap(),
+            Default::default(),
+            "app::main",
+        )
+        .unwrap();
+        let preview = s.verify("app").unwrap();
+        assert!(preview.is_checked());
+        let unit = preview.validated_unit().unwrap();
+        assert_eq!(
+            interpret(unit.resolve().unwrap().runtime())
+                .unwrap()
+                .values(),
+            [VirRuntimeValue::U64(42)]
+        );
+        assert_program_resource_ledger(unit, n, Some(order));
+    }
 }
 
 #[test]

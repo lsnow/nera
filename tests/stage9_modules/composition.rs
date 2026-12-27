@@ -231,6 +231,13 @@ fn making_the_loop_bound_dynamic_preserves_safety_but_loses_the_summary() {
             assert_eq!(summary.call_uses[0].outcome, CallSummaryOutcome::NotClosed);
             ResourceProjection
         } else {
+            let cfg = proof.functions()[&f.id].cfg();
+            assert_eq!(cfg.widened_blocks().len(), 2);
+            assert!(cfg.widened_blocks().iter().all(|id| {
+                cfg.guarded_precision_losses()[id]
+                    .contains(&nera::verifier::GuardedStatePrecisionLoss::LoopWidening)
+            }));
+            assert!(summary.pool_proof().is_none());
             AnalysisPrecision
         };
         assert_eq!(summary.state, SummaryState::Unknown(vec![loss]));

@@ -644,6 +644,7 @@ pub(super) fn analyze(
         );
     }
     Some(FunctionCfgAnalysis {
+        pool: None,
         graft,
         insertion,
         drain,

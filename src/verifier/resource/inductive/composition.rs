@@ -11,6 +11,7 @@ pub(in crate::verifier) mod factory;
 mod footprint;
 pub(in crate::verifier) mod graft;
 pub(super) mod reader;
+pub mod replacement;
 mod storage;
 #[cfg(test)]
 mod tests;

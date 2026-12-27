@@ -399,7 +399,10 @@ The program checks all 28 links, frees each job once in age order and returns
 also check which links each move may write. Moving one job at a time or a
 whole range satisfies the corresponding sequence of moves. Writing just the
 eight final links gives the same result but skips the intermediate states
-required by both sequences. The extra checks are not part of `nera verify`.
+required by both sequences. A separate [simultaneous edit](../tests/stage9_modules/owner_sets/multi/exchange/joint.rs)
+checks the eight writes against both original ranges together. It does not
+relax the two sequential specifications. These extra checks are not part of
+`nera verify`.
 
 ## Resource conservation
 
@@ -421,6 +424,49 @@ one site. They check specific inputs, not general balancing, hashing, eviction
 or reference-counting algorithms. The [tests](../tests/stage9_modules/composition.rs)
 show which changes are caught by ordinary verification and which need extra
 assertions or structural checks.
+
+## Resource composition
+
+The [pool loop](../tests/support/pool-loop.nera) checks repeated allocation,
+conditional removal and cleanup without fixing the number of iterations.
+The sentinel owns real storage even when the logical pool is empty.
+
+```sh
+cargo run --bin nera -- verify tests/support/pool-loop.nera
+cargo run --bin nera -- run tests/support/pool-loop.nera
+cargo test --test stage9_modules -- owner_sets::induction:: owner_sets::symbolic::
+```
+
+The following examples separate ordinary memory verification from additional
+properties checked through the Rust API:
+
+- [Tree repair](../tests/support/tree-repair.nera) checks node identity,
+  in-order traversal, cached heights and balance after a concrete insertion.
+- [Bucket growth](../tests/support/bucket-growth.nera) migrates the original
+  nodes between fixed-size arrays with runtime active lengths. Its function
+  summaries are not closed for independent use.
+- [An LRU cache](../tests/support/usage-cache.nera) checks the hash index and
+  usage order over the same owned nodes at each handoff.
+- [A shared DAG](../tests/support/shared-dag.nera) checks a bounded clone,
+  shared reads and final reclamation. This is a single-threaded example,
+  not a built-in shared ownership type.
+
+```sh
+cargo test --test stage9_modules -- models:: tree:: buckets:: joint:: shared::
+cargo test --test stage9_modules -- migration::
+cargo test --test stage9_modules --test native_acceptance -- deinterleav
+```
+
+The [module examples](../tests/support/protocol_modules.rs) verify a provider,
+a separate caller and the linked program. The caller can rely on a checked
+scalar result, not on access to the provider's private nodes.
+
+The [deinterleaving example](../tests/support/deinterleave.rs) groups the first
+six samples of `0 1 2 3 4 5 6` into `0 2 4 1 3 5 6`. All payloads are equal.
+The [checks](../tests/stage9_modules/owner_sets/multi/deinterleave.rs) compare
+original allocations in both directions and preserve a separate reverse-order
+cleanup queue. The ten boundary writes stay fixed as the suffix grows, but
+the extra check reaches its default budget at ten nodes.
 
 ## Dynamic regions
 

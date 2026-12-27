@@ -1,6 +1,7 @@
 //! Source-only provider verification. The private result retains the complete
 //! implementation; consumers can borrow only separately allocated public data.
 use super::*;
+mod computation;
 mod segment;
 mod sequence;
 #[cfg(test)]
@@ -22,6 +23,8 @@ pub enum ProviderError {
     Verification(crate::VerificationError),
     Unproved(Vec<crate::VerifierDiagnostic>),
     Unclosed(String),
+    Indexed(crate::verifier::owner_sets::buckets::Failure),
+    Shared(crate::verifier::owner_sets::shared::Failure),
     Unsupported(&'static str),
 }
 impl fmt::Display for ProviderError {
@@ -42,11 +45,15 @@ impl Error for ProviderError {}
 /// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct AuthorizedModule {
+    pub(super) computations: BTreeMap<InterfaceDeclarationIdentity, protocol::Computation>,
     pub(super) summary: PublicModuleSummary,
     pub(super) effects: BTreeMap<InterfaceDeclarationIdentity, ObservedEffects>,
     pub(super) exits: BTreeMap<InterfaceDeclarationIdentity, crate::interface_contract::SealedExit>,
 }
 impl AuthorizedModule {
+    pub fn computations(&self) -> &BTreeMap<InterfaceDeclarationIdentity, protocol::Computation> {
+        &self.computations
+    }
     pub fn summary(&self) -> &PublicModuleSummary {
         &self.summary
     }
@@ -63,6 +70,7 @@ impl AuthorizedModule {
 /// ```
 #[derive(PartialEq, Eq)]
 pub struct VerifiedProvider {
+    request: Option<(String, protocol::Demand, usize)>,
     analysis: SourceAnalysis,
     report: ProgramVerification,
     versions: CompilerVersions,
@@ -177,6 +185,7 @@ impl CompilerSession {
             modules.insert(
                 name,
                 AuthorizedModule {
+                    computations: BTreeMap::new(),
                     summary,
                     effects,
                     exits,
@@ -184,6 +193,7 @@ impl CompilerSession {
             );
         }
         Ok(VerifiedProvider {
+            request: None,
             analysis,
             report,
             versions: CompilerVersions::CURRENT,

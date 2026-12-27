@@ -2,6 +2,9 @@
 //! instantiate a callee from diagnostic substitutions. Replay the real link
 //! and its original, independently proved caller before inspecting the ABI.
 use super::*;
+mod route;
+#[cfg(test)]
+mod tests;
 use crate::{
     InterfaceDeclarationIdentity as Key, InterfaceFunction, InterfaceType as Ty,
     VerifierFindingSite, VirAbiSignature, VirAbiValue, VirInterfaceTransfer as Transfer,
@@ -10,6 +13,7 @@ use crate::{
     session::protocol::{self, Buffer, Failure as F, LinkedReport, Operation, Resource},
     verifier::summary::{CallSummaryOutcome, SummaryState},
 };
+use route::Route;
 
 impl LinkedApplication<'_> {
     /// Optional cross-check, currently for direct applications (no relays).
@@ -26,11 +30,41 @@ impl LinkedApplication<'_> {
         protocol::spend(budget, 1)?;
         self.replay(session).map_err(|e| F::Link(Box::new(e)))?;
         let caller = self.app.replay_protocols(budget)?;
+        self.check_routes(caller, budget, start, false)
+    }
+
+    /// Direct split/merge and joint tree transfer additionally require the
+    /// physical carrier ledger. Scalar projections require private substitution.
+    pub(super) fn check_migrated(&self) -> Result<Option<LinkedReport>, F> {
+        let caller = self.app.protocols().ok_or(F::Caller)?;
+        if !caller
+            .operations
+            .values()
+            .any(|op| op.computation.is_some() || transport(op))
+        {
+            return Ok(None);
+        }
+        if !self.relays.is_empty() {
+            return Err(F::Unsupported);
+        }
+        let b = &mut LogicBudget::default();
+        self.check_routes(caller.clone(), b, b.remaining(), true)
+            .map(Some)
+    }
+    fn check_routes(
+        &self,
+        caller: protocol::Report,
+        budget: &mut LogicBudget,
+        start: usize,
+        production: bool,
+    ) -> Result<LinkedReport, F> {
         let plan = Plan::new(self.app, &[], &self.providers).map_err(|e| F::Link(Box::new(e)))?;
         let resolved = self
             .validated_unit()
             .resolve()
             .map_err(|_| F::Application)?;
+        let boundary =
+            crate::verifier::summary::audit::CallBoundary::new(&resolved).ok_or(F::Application)?;
         let runtime = resolved.runtime();
         let proof = self.preview.verification().ok_or(F::Application)?;
         let functions = proof.functions();
@@ -49,13 +83,14 @@ impl LinkedApplication<'_> {
                 .find(|f| &f.identity == key)
                 .ok_or(F::Application)?;
             // Re-project the selected issuance, not the caller's old copy.
-            let actual = protocol::project(
+            let mut actual = protocol::project(
                 view.summary(),
                 signature,
                 view.exits.get(key).copied(),
                 view.effects().get(key).ok_or(F::Application)?,
                 budget,
             )?;
+            actual.bind_computation(signature, view.computations().get(key), budget)?;
             if &actual != expected {
                 return Err(F::Disagreement(Box::new(key.clone())));
             }
@@ -77,7 +112,7 @@ impl LinkedApplication<'_> {
             if summary.state != SummaryState::Closed || !summary.audit_complete {
                 return Err(F::Application);
             }
-            bindings.insert(symbol, (key, target.id, &summary.binding));
+            bindings.insert(symbol, (key, target.id, summary, signature));
         }
         let module = self.app.logical_name().replace('/', "::");
         let local = |symbol: &str| {
@@ -85,6 +120,7 @@ impl LinkedApplication<'_> {
                 .rsplit_once("::")
                 .is_some_and(|(path, _)| path == module)
         };
+        let mut physical = BTreeSet::new();
         let mut observations = 0;
         let mut actual = Vec::new();
         let mut unreachable = 0;
@@ -93,18 +129,27 @@ impl LinkedApplication<'_> {
             // A closed run may exclude complete match arms. Count the original
             // instructions separately from observations, and require a proof
             // for *each* case that actually reaches one of those instructions.
-            let mut pending = BTreeMap::new();
+            let sites = crate::verifier::assign_instruction_sites(
+                &f.blocks.iter().map(|b| (b.id, b)).collect(),
+            )
+            .map_err(|_| F::Application)?;
+            let mut pending = route::Pending::default();
             for block in &f.blocks {
                 let cfg = body.cfg().block(block.id).ok_or(F::Application)?;
                 for (ordinal, inst) in block.instructions.iter().enumerate() {
-                    let crate::VirInstruction::Call { target, .. } = &inst.instruction else {
+                    let crate::VirInstruction::Call {
+                        target,
+                        arguments,
+                        results,
+                    } = &inst.instruction
+                    else {
                         continue;
                     };
                     if local(&target.symbol) {
                         continue;
                     }
                     protocol::spend(budget, 1)?;
-                    let (key, id, _) = bindings.get(&target.symbol).ok_or(F::Application)?;
+                    let (key, id, ..) = bindings.get(&target.symbol).ok_or(F::Application)?;
                     if runtime.call_target_id(target) != Some(*id) {
                         return Err(F::Application);
                     }
@@ -122,14 +167,25 @@ impl LinkedApplication<'_> {
                         }
                         unreachable += 1;
                     }
-                    let site = VerifierFindingSite::Runtime(VirLocation::Instruction {
+                    let site = VirLocation::Instruction {
                         function: f.id,
                         block: block.id,
                         ordinal: ordinal as u64,
-                    });
+                    };
                     protocol::spend(budget, before.cases().len())?;
-                    for (i, state) in before.cases().iter().enumerate() {
-                        pending.insert((site, i), (*key, state.path_condition()));
+                    let instance = sites[&(block.id, ordinal)];
+                    for (case, state) in before.cases().iter().enumerate() {
+                        let route = Route {
+                            key,
+                            site,
+                            case,
+                            instance,
+                            before: state,
+                            target,
+                            arguments,
+                            results,
+                        };
+                        pending.insert(route)?;
                     }
                 }
             }
@@ -138,30 +194,27 @@ impl LinkedApplication<'_> {
                     continue;
                 }
                 protocol::spend(budget, 1)?;
-                let (key, _, binding) = bindings.get(&call.symbol).ok_or(F::Application)?;
-                let obs = &call.observation;
-                let Some(
-                    site @ VerifierFindingSite::Runtime(VirLocation::Instruction {
-                        function, ..
-                    }),
-                ) = obs.finding.map(|f| f.site())
-                else {
-                    return Err(F::Application);
-                };
-                if function != f.id
-                    || call.outcome != CallSummaryOutcome::Applied
-                    || obs.dependency.as_ref() != Some(*binding)
-                    || obs.mapping_loss.is_some()
-                    || obs.worlds.is_empty()
-                    || pending.remove(&(site, obs.case_ordinal)) != Some((*key, &obs.guard))
-                {
-                    return Err(F::Application);
+                let route = pending.take(call)?;
+                let (key, id, summary, signature) = bindings
+                    .get(&call.symbol)
+                    .ok_or_else(|| route.failure(None))?;
+                route.check(call, key, summary, &boundary)?;
+                let op = &caller.operations[*key];
+                if let Some(c) = &op.computation {
+                    route.scalar(self, call, summary, signature, c, budget)?;
+                }
+                if production && transport(op) {
+                    physical.insert((*key, *id));
                 }
                 observations += 1;
             }
-            if !pending.is_empty() {
-                return Err(F::Application);
-            }
+            pending.finish()?;
+        }
+        let mut conservation = BTreeMap::new();
+        for (key, id) in physical {
+            let checked = crate::verifier::algebra::linked_calls(self, id, budget)
+                .map_err(|e| F::Transport(Box::new(key.clone()), e))?;
+            conservation.insert(key.clone(), (checked.steps.len(), checked.logic_steps));
         }
         let mut expected = self
             .app
@@ -175,6 +228,7 @@ impl LinkedApplication<'_> {
             return Err(F::Application);
         }
         Ok(LinkedReport {
+            conservation,
             sites: actual.len(),
             unreachable,
             observations,
@@ -182,6 +236,21 @@ impl LinkedApplication<'_> {
             logic_steps: start - budget.remaining(),
         })
     }
+}
+
+fn transport(op: &Operation) -> bool {
+    let [arm] = op.branches.as_slice() else {
+        return false;
+    };
+    let [protocol::Flow::Deliver { inputs, outputs }] = arm.flows.as_slice() else {
+        return false;
+    };
+    arm.case == protocol::Case::Normal
+        && !inputs.is_empty()
+        && (inputs.len() > 1 || outputs.len() > 1)
+        && outputs
+            .iter()
+            .all(|o| matches!(o.resource, Resource::Package(_) | Resource::Tree(_)))
 }
 
 // Physical slot numbers stay on this side of the boundary. The validated

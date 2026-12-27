@@ -26,6 +26,7 @@ mod vc;
 mod verify;
 pub(crate) mod work;
 
+pub(crate) use cfg::assign_instruction_sites;
 pub use cfg::resource_steps;
 pub use cfg::{
     CfgAnalysisConfig, CfgAnalysisError, CfgBlockAnalysis, CfgObligation, CfgObligationOrigin,

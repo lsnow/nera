@@ -49,7 +49,7 @@ impl Projector<'_> {
     }
 
     fn segment_input(&self, f: &HirFunction) -> Option<(crate::VirPredicateId, HirTypeId, Role)> {
-        if self.version != InterfaceArtifactVersion::V2 {
+        if self.version != InterfaceArtifactVersion::PUBLIC_SUMMARY {
             return None;
         }
         let unit = self.analysis.frontend().vir()?.as_unit();

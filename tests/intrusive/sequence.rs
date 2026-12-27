@@ -44,7 +44,7 @@ fn prove(v: &VerificationPreview, name: &str, spec: &SequenceSpec) -> SequenceRe
     );
     proof
 }
-fn extraction(v: &VerificationPreview, name: &str, by: Selector) {
+fn extraction(v: &VerificationPreview, name: &str, by: Selector) -> SequenceReport {
     let proof = prove(v, name, &SequenceSpec::first_internal(by));
     let summary = v.verification().unwrap().functions()[&id(v, name)].summary();
     let exits = &summary.extraction.as_ref().unwrap().exits;
@@ -73,6 +73,7 @@ fn extraction(v: &VerificationPreview, name: &str, by: Selector) {
             }
         );
     }
+    proof
 }
 
 #[test]
@@ -142,6 +143,7 @@ fn standalone_provider_checks_source_field_names_without_strengthening_the_inter
         .verify_provider_sequence(&signed, "insert", SequenceSpec::after_root(), &mut budget)
         .unwrap();
     assert_eq!((take.equations.len(), insert.equations.len()), (5, 2));
+    assert_eq!((take.logic_steps, insert.logic_steps), (1113, 249));
     eprintln!(
         "standalone take/insert: {}/{} steps",
         take.logic_steps, insert.logic_steps
@@ -338,7 +340,7 @@ fn the_optional_pass_has_a_separate_bounded_budget_and_never_uses_an_unchecked_b
         let proof = prove(&v, name, &spec);
         assert_eq!(
             (proof.logic_steps, proof.block_visits),
-            if name == "take" { (850, 29) } else { (156, 5) }
+            if name == "take" { (1115, 29) } else { (250, 5) }
         );
         let mut budget = LogicBudget::default();
         budget
@@ -380,8 +382,9 @@ fn the_optional_pass_has_a_separate_bounded_budget_and_never_uses_an_unchecked_b
 fn insertion_precedes_an_existing_match_and_restores_the_entire_target_suffix() {
     let lib = matching_destination();
     let v = rehome(&lib, REHOME_MATCH).verify("rehome").unwrap();
-    extraction(&v, "take", key(&v));
-    prove(&v, "insert", &SequenceSpec::after_root());
+    use std::collections::BTreeMap;
+    let removed = extraction(&v, "take", key(&v));
+    let inserted = prove(&v, "insert", &SequenceSpec::after_root());
     let entry = &v.verification().unwrap().functions()[&id(&v, "main")];
     let [left, right, take, insert, miss, old, repeated, rest] =
         entry.summary().call_uses.as_slice()
@@ -391,7 +394,25 @@ fn insertion_precedes_an_existing_match_and_restores_the_entire_target_suffix() 
     let mut source = owners(left, true);
     let destination = owners(right, true);
     assert_eq!(owners(take, false), source);
+    let original = source.clone();
     let moved = source.remove(2);
+    let b = &mut LogicBudget::default();
+    let deeper = &removed.decompositions[4];
+    let bindings = BTreeMap::from([(Head, original[0]), (Next, original[1]), (Item, moved)]);
+    let spans = BTreeMap::from([(Prefix, vec![]), (Suffix, original[3..].to_vec())]);
+    deeper
+        .compare(
+            &bindings,
+            &spans,
+            SequenceExample {
+                input: &original,
+                separate: None,
+                remaining: &source,
+                detached: Some(moved),
+            },
+            b,
+        )
+        .unwrap();
     assert_eq!(owners(miss, false), source);
     assert_eq!(owners(old, false), source);
     assert_eq!(destination.len(), 4);
@@ -400,6 +421,31 @@ fn insertion_precedes_an_existing_match_and_restores_the_entire_target_suffix() 
     let world = &insert.observation.worlds[0];
     assert_eq!(world.resources.last().unwrap().allocation, moved);
     assert_eq!(owners(repeated, false), joined);
+    let after_root = &inserted.decompositions[1];
+    let nodes = BTreeMap::from([(Head, destination[0]), (Item, moved)]);
+    let tail = BTreeMap::from([(Suffix, destination[1..].to_vec())]);
+    let observed = SequenceExample {
+        input: &destination,
+        separate: Some(moved),
+        remaining: &joined,
+        detached: None,
+    };
+    after_root.compare(&nodes, &tail, observed, b).unwrap();
+    let mut wrong = joined.clone();
+    wrong.swap(1, 3);
+    assert!(
+        after_root
+            .compare(
+                &nodes,
+                &tail,
+                SequenceExample {
+                    remaining: &wrong,
+                    ..observed
+                },
+                b
+            )
+            .is_err()
+    );
     for call in [take, repeated] {
         let [w] = call.observation.worlds.as_slice() else {
             panic!()
@@ -432,13 +478,46 @@ fn duplicate_keys_remove_distinct_original_members_in_sequence_order() {
     let link = full.link_application(&proof, &[], &[&issuer]).unwrap();
     link.replay(&full).unwrap();
     let v = link.preview();
-    extraction(v, "take", key(v));
+    let model = extraction(v, "take", key(v));
     let entry = &v.verification().unwrap().functions()[&id(v, "main")];
     let [left, right, first, walk, next, rest, other] = entry.summary().call_uses.as_slice() else {
         panic!()
     };
+    let here = &model.decompositions[2];
+    assert_eq!(here.detached, Some(Item));
     let mut seq = owners(left, true);
     for (call, remaining) in [(first, walk), (next, rest)] {
+        use std::collections::BTreeMap;
+        let b = &mut LogicBudget::default();
+        let single = BTreeMap::from([(Head, seq[0]), (Item, seq[1])]);
+        let words = BTreeMap::from([(Suffix, seq[2..].to_vec())]);
+        let input = here.input.instantiate(&single, &words, b).unwrap();
+        assert_eq!(input.elements(), seq);
+        assert_eq!(input.identities(b).unwrap().len(), seq.len());
+        // All keys match. A substitution interchanging equal-key objects
+        // preserves the set but not the original ordered input.
+        let swapped = BTreeMap::from([(Head, seq[1]), (Item, seq[0])]);
+        let bad = here.input.instantiate(&swapped, &words, b).unwrap();
+        assert_eq!(input.identities(b), bad.identities(b));
+        assert_ne!(bad, input);
+        let actual = owners(remaining, false);
+        let observed = SequenceExample {
+            input: &seq,
+            separate: None,
+            remaining: &actual,
+            detached: Some(seq[1]),
+        };
+        assert_eq!(here.compare(&single, &words, observed, b), Ok(()));
+        assert_eq!(
+            here.compare(&swapped, &words, observed, b),
+            Err(nera::predicate_logic::LogicError::Unproved)
+        );
+        assert_eq!(
+            here.compare(&single, &BTreeMap::from([(Suffix, vec![])]), observed, b),
+            Err(nera::predicate_logic::LogicError::MissingWitness)
+        );
+        let output = here.remaining.instantiate(&single, &words, b).unwrap();
+        assert_eq!(output.elements(), owners(remaining, false));
         assert_eq!(owners(call, false), seq);
         let removed = seq.remove(1);
         let [w] = call.observation.worlds.as_slice() else {

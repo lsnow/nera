@@ -4,10 +4,18 @@
 mod algebra;
 #[path = "stage9_modules/architecture.rs"]
 mod architecture;
+#[path = "stage9_modules/buckets.rs"]
+mod buckets;
 #[path = "stage9_modules/composition.rs"]
 mod composition;
 #[path = "stage9_modules/costs.rs"]
 mod costs;
+#[path = "stage9_modules/joint.rs"]
+mod joint;
+#[path = "stage9_modules/migration.rs"]
+mod migration;
+#[path = "stage9_modules/models.rs"]
+mod models;
 #[path = "stage9_modules/owner_sets.rs"]
 mod owner_sets;
 #[path = "stage9_modules/protocols.rs"]
@@ -18,12 +26,16 @@ mod readiness;
 mod rejections;
 #[path = "stage9_modules/restoration.rs"]
 mod restoration;
+#[path = "stage9_modules/shared.rs"]
+mod shared;
 #[path = "stage9_modules/steps.rs"]
 mod steps;
 #[path = "stage9_modules/ticket_access.rs"]
 mod ticket_access;
 #[path = "stage9_modules/transitions.rs"]
 mod transitions;
+#[path = "stage9_modules/tree.rs"]
+mod tree;
 use nera::{
     interface_contract::SealedExit,
     session::{CallerError, CompilerSession, LinkError, ReuseKind, VerifiedProvider},

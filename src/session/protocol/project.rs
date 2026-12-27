@@ -290,6 +290,7 @@ fn describe(
         _ => return None,
     };
     Some(Operation {
+        computation: None,
         inputs,
         buffers,
         branches,

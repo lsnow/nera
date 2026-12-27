@@ -1,0 +1,92 @@
+struct Item { prev:ptr<Item>, key:usize, bucket:ptr<Item>, value:u64, next:ptr<Item>, }
+fn main()->u64 { return cache(3usize,1usize); }
+
+// Fixed three-entry profile. Zero capacity and unsupported sizes allocate nothing.
+fn cache(limit:usize, query:usize)->u64 {
+    if limit!=3usize { return 0; }
+    let nil=null<Item>();
+    let heads=alloc<[ptr<Item>;2]>(1); heads[0]=nil; heads[1]=nil;
+    let ends=alloc<[ptr<Item>;2]>(1); ends[0]=nil; ends[1]=nil;
+    let e0=ends;
+
+    // Insert 0, 5 and 1. Keys >=2 collide with zero.
+    assert heads[0]==nil;
+    let a=alloc<Item>(1); let pa=&raw mut *a;
+    a.key=0usize; a.value=10; a.bucket=heads[0]; heads[0]=pa;
+    a.prev=nil; a.next=nil; e0[0]=pa; e0[1]=pa;
+    let e1=e0;
+    assert heads[0]==pa; assert a.key!=5usize; assert a.bucket==nil;
+    let b=alloc<Item>(1); let pb=&raw mut *b;
+    b.key=5usize; b.value=20; b.bucket=heads[0]; heads[0]=pb;
+    b.prev=nil; b.next=pa; a.prev=pb; e1[0]=pb;
+    let e2=e1;
+    assert heads[1]==nil;
+    let c=alloc<Item>(1); let pc=&raw mut *c;
+    c.key=1usize; c.value=30; c.bucket=heads[1]; heads[1]=pc;
+    c.prev=nil; c.next=pb; b.prev=pc; e2[0]=pc;
+    let e3=e2;
+
+    // Get 5 twice. The second hit must not rewrite any link.
+    assert heads[0]==pb; assert b.key==5usize; assert b.value==20;
+    c.next=pa; a.prev=pc; b.prev=nil; b.next=pc; c.prev=pb; e3[0]=pb;
+    let e4=e3;
+    assert heads[0]==pb; assert b.key==5usize; assert b.value==20;
+    let e5=e4;
+
+    // Put an existing key while full; touch five again.
+    assert heads[1]==pc; assert c.key==1usize; c.value=42;
+    b.next=pa; a.prev=pb; c.prev=nil; c.next=pb; b.prev=pc; e5[0]=pc;
+    let e6=e5;
+    assert heads[0]==pb; assert b.key==5usize;
+    c.next=pa; a.prev=pc; b.prev=nil; b.next=pc; c.prev=pb; e6[0]=pb;
+    let e7=e6;
+
+    // Full put of 9: a is the tail but *not* the bucket head.
+    assert heads[0]==pb; assert b.key!=9usize; assert b.bucket==pa;
+    assert a.key!=9usize; assert a.bucket==nil;
+    assert e7[1]==pa;
+    assert heads[0]==pb; assert b.key!=0usize; assert b.bucket==pa; assert a.key==0usize;
+    b.bucket=a.bucket;
+    c.next=nil; a.prev=nil; e7[1]=pc;
+    free(a);
+    let d=alloc<Item>(1); let pd=&raw mut *d;
+    d.key=9usize; d.value=42; d.bucket=heads[0]; heads[0]=pd;
+    d.prev=nil; d.next=pb; b.prev=pd; e7[0]=pd;
+    let e8=e7;
+
+    // Explicit eviction of c, then remove the head and the last singleton.
+    assert e8[1]==pc; assert heads[1]==pc; assert c.key==1usize;
+    heads[1]=c.bucket; b.next=nil; c.prev=nil; e8[1]=pb;
+    free(c);
+    let e9=e8;
+    assert heads[0]==pd; assert d.key==9usize;
+    heads[0]=d.bucket; d.bucket=nil;
+    b.prev=nil; d.next=nil; e9[0]=pb;
+    free(d);
+    let e10=e9;
+    assert heads[0]==pb; assert b.key==5usize;
+    heads[0]=b.bucket; e10[0]=nil; e10[1]=nil;
+    free(b);
+    let e11=e10;
+
+    // Reuse the arrays and the old key, not its previous allocation.
+    assert heads[1]==nil;
+    let f=alloc<Item>(1); let pf=&raw mut *f;
+    f.key=1usize; f.value=42; f.bucket=heads[1]; heads[1]=pf;
+    f.prev=nil; f.next=nil; e11[0]=pf; e11[1]=pf;
+    let e12=e11;
+    let mut answer=0;
+    let mut slot=0usize;
+    if query<2usize {slot=query;}
+    let found=heads[slot];
+    if found==pf { if f.key==query {answer=f.value;} }
+    let e13=e12;
+
+    // Clear and destroy.
+    assert e13[1]==pf; assert heads[1]==pf; assert f.key==1usize;
+    heads[1]=f.bucket; e13[0]=nil; e13[1]=nil;
+    free(f);
+    let e14=e13;
+    free(e14); free(heads);
+    return answer;
+}

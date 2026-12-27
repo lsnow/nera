@@ -4,6 +4,17 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Added loop induction for a restricted pool of dynamically allocated nodes
+  and checks for replacing several disjoint list ranges in one edit.
+- Added symbolic set, sequence, map and tree proofs, with examples of AVL
+  repair, bucket migration, LRU ordering and single-threaded reference counting.
+- Added `CompilerSession::verify_provider_protocol` for selected scalar
+  guarantees. Direct callers use checked resource flows, and linking rechecks
+  the implementation, call cases and supported resource transfers.
+- Updated public summaries to V3 and resource summaries to v213. Previous
+  provider authorizations must be reissued. Added `check-stage9rii-matrix`
+  and a stable channel deinterleaving example.
+
 - Added optional resource conservation checks for finite package operations,
   subtree transfers and objects with multiple link groups. Added examples that
   distinguish verified memory access from stronger data structure properties.

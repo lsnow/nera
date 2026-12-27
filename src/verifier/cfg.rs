@@ -4,6 +4,7 @@ use std::fmt;
 mod closure;
 mod extraction;
 mod loops;
+mod pool;
 mod predicate;
 pub mod resource_steps;
 pub use loops::LoopCandidateAttempt;
@@ -360,6 +361,7 @@ impl FunctionReturnState {
 /// Final CFG result for one structurally validated VIR function.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionCfgAnalysis {
+    pub(super) pool: Option<Box<super::owner_sets::symbolic::PoolProof>>,
     pub(super) insertion: Option<super::inductive::extraction::Insertion>,
     pub(crate) extraction: Option<super::summary::ExtractionSummary>,
     pub(crate) drain: Option<super::summary::DrainSummary>,
@@ -982,6 +984,14 @@ pub(super) fn analyze_function_cfg_with_summaries(
     }
     supplied.seed_scalar_origins();
     if let Some(registry) = registry
+        && let Some(header) =
+            crate::vir::inductive_interface::pool_header(program.as_unit(), function)
+    {
+        return pool::analyze(
+            program, function, contracts, config, registry, &supplied, header,
+        );
+    }
+    if let Some(registry) = registry
         && (crate::vir::inductive_interface::insertion_predicate(program.as_unit(), function)
             .is_some()
             || crate::vir::inductive_interface::position_transfer(program.as_unit(), function)
@@ -1334,6 +1344,7 @@ fn analyze_function_cfg_attempt(
     }
 
     Ok(FunctionCfgAnalysis {
+        pool: None,
         insertion: None,
         extraction: None,
         drain: None,
@@ -1463,7 +1474,8 @@ fn evaluate_conditional_block(
         }
         let mut next_cases = Vec::new();
         for (case_ordinal, case) in current.cases().iter().enumerate() {
-            let evaluated = evaluate_block_step(context, block, case, case_ordinal, step, |_| {})?;
+            let evaluated =
+                evaluate_block_step(context, block, case, case_ordinal, step, None, |_| {})?;
             relation_evidence.extend(evaluated.relation_evidence);
             relation_queries.extend(evaluated.relation_queries);
             provenance_evidence.extend(evaluated.provenance_evidence);
@@ -1608,6 +1620,7 @@ fn evaluate_block_step(
     entry: &ResourceState,
     case_ordinal: usize,
     step: usize,
+    mut pool: Option<&mut pool::Iteration<'_>>,
     mut observe: impl FnMut(StepObservation<'_>),
 ) -> Result<BlockStepEvaluation, CfgAnalysisError> {
     let BlockEvaluationContext {
@@ -1656,7 +1669,18 @@ fn evaluate_block_step(
                 index,
             },
         )?;
-        let transferred = if let Some(t) =
+        let custom = if let Some(path) = pool.as_deref_mut() {
+            path.apply(context, block, index, case_ordinal, call_site, &state)
+                .ok_or(CfgAnalysisError::ClosureAuditFailed {
+                    block: block.id,
+                    reason: "invalid pool transition",
+                })?
+        } else {
+            None
+        };
+        let transferred = if let Some(t) = custom {
+            t
+        } else if let Some(t) =
             extraction::call(context, block, index, case_ordinal, call_site, &state)
         {
             t
@@ -2181,7 +2205,7 @@ fn evaluate_block_step(
     })
 }
 
-fn assign_instruction_sites(
+pub(crate) fn assign_instruction_sites(
     blocks: &BTreeMap<VirBlockId, &VirBasicBlock>,
 ) -> Result<BTreeMap<(VirBlockId, usize), u64>, CfgAnalysisError> {
     let mut sites = BTreeMap::new();

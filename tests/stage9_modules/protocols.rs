@@ -28,6 +28,7 @@ const PROFILE: [(usize, usize, usize, usize, usize, usize); 11] = [
 fn all_public_exits_rebuild_the_original_independent_proofs() {
     let mut count = 0;
     let mut calls = 0;
+    let mut cases = (0, 0);
     for ((lib, source, client, app), profile) in architecture::CASES.into_iter().zip(PROFILE) {
         let signed = provider(lib, source);
         let only = caller(client, app, "main");
@@ -36,6 +37,7 @@ fn all_public_exits_rebuild_the_original_independent_proofs() {
         let got = got.unwrap_or_else(|e| panic!("{lib}: {e:?}"));
         assert_eq!(cost.programs, 1);
         assert_eq!(got.calls, proof.calls().len());
+        assert_eq!(Some(&got), proof.protocols());
         count += got.operations.len();
         calls += got.calls;
         let full = CompilerSession::modules(
@@ -50,6 +52,26 @@ fn all_public_exits_rebuild_the_original_independent_proofs() {
             .unwrap_or_else(|e| panic!("{lib}: {e:?}"));
         assert_eq!(checked.sites, got.calls);
         assert_eq!(checked.caller, got);
+        cases.0 += checked.unreachable;
+        cases.1 += checked.observations;
+        if matches!(lib, "splice" | "nursery") {
+            let prod = linked.checked_protocols().unwrap();
+            assert_eq!(prod.caller, got);
+            assert_eq!(
+                (prod.sites, prod.unreachable, prod.observations),
+                (checked.sites, checked.unreachable, checked.observations)
+            );
+            let mut counts = prod.conservation.values().copied().collect::<Vec<_>>();
+            counts.sort();
+            if lib == "splice" {
+                assert_eq!(counts, [(1, 309), (2, 514)]);
+                assert_eq!(prod.logic_steps, 871);
+            } else {
+                assert_eq!(counts, [(1, 154)]);
+                assert_eq!(prod.logic_steps, 195);
+            }
+            assert!(checked.conservation.is_empty());
+        }
         assert_eq!(
             interpret(linked.validated_unit().resolve().unwrap().runtime())
                 .unwrap()
@@ -76,7 +98,7 @@ fn all_public_exits_rebuild_the_original_independent_proofs() {
             roles(lib, name, op);
         }
     }
-    assert_eq!((count, calls), (49, 152));
+    assert_eq!((count, calls, cases), (49, 152, (5, 415)));
 }
 
 fn roles(lib: &str, name: &str, op: &Operation) {

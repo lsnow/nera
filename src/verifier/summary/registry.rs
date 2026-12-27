@@ -199,6 +199,7 @@ impl SummaryRegistry {
             == summary.link_requirements
             && summary.link_requirements == summary.link_shape
             && self.proposing.is_none()
+            && summary.pool_applications_match()
             && summary
                 .factory
                 .as_ref()

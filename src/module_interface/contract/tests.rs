@@ -15,7 +15,8 @@ fn trust_is_a_separate_entry_clause_not_a_proved_fact() {
     )
     .analyze("input.nera")
     .unwrap();
-    let mut projector = Projector::new(&analysis, InterfaceArtifactVersion::V2).unwrap();
+    let mut projector =
+        Projector::new(&analysis, InterfaceArtifactVersion::PUBLIC_SUMMARY).unwrap();
     let base = projector.hir;
     let mut tables = HirProgramTables {
         data_layout: base.data_layout(),

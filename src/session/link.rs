@@ -18,6 +18,7 @@ pub enum LinkError {
     Replay(String),
     Import { caller: String, error: ReuseError },
     ClosedVerification,
+    Protocol(Box<super::protocol::Failure>),
 }
 impl fmt::Display for LinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -44,6 +45,7 @@ pub enum LinkStep {
 /// issuances alive for replay; no proof-only model is passed to the runtime.
 pub struct LinkedApplication<'a> {
     preview: VerificationPreview,
+    checked_protocols: Option<super::protocol::LinkedReport>,
     steps: Vec<LinkStep>,
     app: &'a VerifiedCaller,
     relays: Vec<&'a VerifiedCaller>,
@@ -61,12 +63,19 @@ impl LinkedApplication<'_> {
     /// including the final closed VIR and report. Not a certificate checker.
     pub fn replay(&self, session: &CompilerSession) -> Result<(), LinkError> {
         let fresh = session.link_application(self.app, &self.relays, &self.providers)?;
-        if self.steps != fresh.steps || self.preview != fresh.preview {
+        if self.steps != fresh.steps
+            || self.preview != fresh.preview
+            || self.checked_protocols != fresh.checked_protocols
+        {
             return Err(LinkError::Replay(
                 self.app.logical_name().replace('/', "::"),
             ));
         }
         Ok(())
+    }
+    /// Mandatory direct-link checks for migrated operations, if selected.
+    pub fn checked_protocols(&self) -> Option<&super::protocol::LinkedReport> {
+        self.checked_protocols.as_ref()
     }
     pub fn steps(&self) -> &[LinkStep] {
         &self.steps
@@ -249,8 +258,8 @@ impl CompilerSession {
                 if !provider.matches_session(&session, &name) {
                     return Err(LinkError::Input(name));
                 }
-                if !session
-                    .verify_provider(&name)
+                if !provider
+                    .reissue(&session)
                     .is_ok_and(|fresh| fresh == *provider)
                 {
                     return Err(LinkError::Replay(name));
@@ -298,12 +307,17 @@ impl CompilerSession {
             .verify(&logical)
             .map_err(|_| LinkError::ClosedVerification)?;
         check_closed_application(&preview)?;
-        Ok(LinkedApplication {
+        let mut linked = LinkedApplication {
             preview,
+            checked_protocols: None,
             steps,
             app,
             relays: relays.to_vec(),
             providers: providers.to_vec(),
-        })
+        };
+        linked.checked_protocols = linked
+            .check_migrated()
+            .map_err(|e| LinkError::Protocol(Box::new(e)))?;
+        Ok(linked)
     }
 }

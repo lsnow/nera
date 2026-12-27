@@ -66,6 +66,13 @@ pub(super) fn validate(
         .iter()
         .find(|f| f.id == function)
         .ok_or(E::Binding)?;
+    if !summary.pool_applications_match()
+        || (summary.state == SummaryState::Closed
+            && summary.pool_proof().map(|p| p.header)
+                != crate::vir::inductive_interface::pool_header(program.as_unit(), function))
+    {
+        return Err(E::Evidence);
+    }
     if !matches!(summary.state, SummaryState::Unknown(_))
         && (summary.insertion.as_ref().map(|p| p.predicate)
             != crate::vir::inductive_interface::insertion_predicate(program.as_unit(), function)

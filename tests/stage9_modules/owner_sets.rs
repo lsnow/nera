@@ -22,6 +22,8 @@ mod chain_reverse;
 mod chains;
 #[path = "owner_sets/graph.rs"]
 mod graph;
+#[path = "owner_sets/induction.rs"]
+mod induction;
 #[path = "owner_sets/multi.rs"]
 mod multi;
 #[path = "../support/multi_link.rs"]
@@ -30,6 +32,8 @@ mod multi_link;
 mod range_exchange;
 #[path = "owner_sets/rejections.rs"]
 mod rejections;
+#[path = "owner_sets/symbolic.rs"]
+mod symbolic;
 const A: Place = Set(7);
 const B: Place = Set(42);
 

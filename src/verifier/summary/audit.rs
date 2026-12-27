@@ -4,6 +4,47 @@ use super::*;
 use crate::verifier::{AbstractAllocationId, AbstractValue, PathCondition};
 use crate::{ProgramVerification, VerifierFinding, VirValueId};
 
+/// Reconstruct the argument snapshot at the same boundary as call transfer.
+/// In particular, a finite predicate can still own a *consumed* SSA token
+/// on entry to the instruction. Its export must actually succeed before
+/// comparing the available token in the observation. Never commit this copy.
+pub(crate) struct CallBoundary(crate::verifier::contract::InstantiatedContracts);
+impl CallBoundary {
+    pub(crate) fn new(program: &crate::ResolvedVirUnit<'_>) -> Option<Self> {
+        crate::verifier::contract::instantiate_contracts(program)
+            .ok()
+            .map(Self)
+    }
+    pub(crate) fn matches(
+        &self,
+        target: &crate::VirCallTarget,
+        before: &crate::ResourceState,
+        args: &[VirValueId],
+        obs: &CallObservation,
+    ) -> bool {
+        let Some(contract) = self.0.get(target.contract) else {
+            return false;
+        };
+        let mut export;
+        let state = if contract.inductive.is_none()
+            && contract.predicates.iter().any(|p| !p.metadata.ensures)
+        {
+            export = before.clone();
+            for interface in contract.predicates.iter().filter(|p| !p.metadata.ensures) {
+                if interface.export_call(&mut export, args).is_err() {
+                    return false;
+                }
+            }
+            &export
+        } else {
+            before
+        };
+        args.iter()
+            .map(|&id| (id, state.value(id).copied()))
+            .eq(obs.arguments.iter().copied())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MappingLoss {
     Guard,

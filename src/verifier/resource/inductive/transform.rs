@@ -8,7 +8,9 @@ use super::*;
 use crate::predicate_logic::auxiliary::{self, CheckedDeclaration, Claim, Definitions, Proof};
 use auxiliary::induction::{InductionRule, Segment, SegmentShape, segment_shape};
 mod rewrite;
+pub(super) mod sequence;
 use rewrite::PackageRewrite;
+pub use sequence::{Concatenation, SegmentPart, verify_concatenation};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PackageSelection {

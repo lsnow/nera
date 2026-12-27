@@ -565,6 +565,7 @@ pub(crate) fn project(
         .clone()
         .filter(|_| state == SummaryState::Candidate);
     let summary = FunctionSummary {
+        pool: cfg.pool.clone(),
         factory,
         insertion: cfg.insertion.clone(),
         insertion_shape: cfg.insertion.as_ref().and_then(|_| {

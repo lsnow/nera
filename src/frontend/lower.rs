@@ -175,6 +175,7 @@ fn lower_sources(
             .flat_map(|b| &b.instructions)
             .find(|i| matches!(i.instruction, VirInstruction::PermissionDetach { .. }))
             && !runtime_slots
+            && crate::vir::inductive_interface::pool_header(&unit, function).is_none()
             && !keyed(function)
             && !(consumer
                 && function.id == unit.runtime.entry

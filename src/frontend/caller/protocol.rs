@@ -40,7 +40,7 @@ type Product = (Key, [(String, usize); 2]);
 pub(super) struct Imports {
     pub protocols: Vec<Protocol>,
     pub products: Vec<Product>,
-    pub words: BTreeMap<String, Key>,
+    pub words: BTreeMap<String, (Key, Option<crate::session::protocol::Computation>)>,
     pub actions: BTreeMap<String, (Key, usize, Action)>,
     pub capacity: u64,
     pub data: data::Data,
@@ -163,7 +163,13 @@ impl Imports {
         let mut capacity = 1;
         for (local, f, module) in functions {
             if protocols.is_empty() && word_only(f, module) {
-                words.insert(local.into(), f.identity.clone());
+                words.insert(
+                    local.into(),
+                    (
+                        f.identity.clone(),
+                        module.computations.get(&f.identity).cloned(),
+                    ),
+                );
                 continue;
             }
             if let Some(op) = data.operation(f, module, &protocols) {
@@ -197,7 +203,8 @@ impl Imports {
 }
 
 // A word-only import can hide local resources, but must have *known*
-// empty external effects. No postcondition is assumed in the caller.
+// empty external effects. Without a separately issued computation the
+// application must still prove its assertions for an arbitrary return.
 fn word_only(f: &InterfaceFunction, m: &ImportAssumption) -> bool {
     let Some(c) = m.summary.contracts().functions.get(&f.identity) else {
         return false;
@@ -206,7 +213,10 @@ fn word_only(f: &InterfaceFunction, m: &ImportAssumption) -> bool {
         return false;
     };
     f.calling_convention == crate::HirCallingConvention::Nera
-        && f.parameters == [Ty::Integer(I::U64)]
+        && match m.computations.get(&f.identity) {
+            Some(relation) => c.ensures.is_empty() && relation.signature(f),
+            None => f.parameters == [Ty::Integer(I::U64)],
+        }
         && f.result == Ty::Integer(I::U64)
         && f.borrow_result.is_none()
         && f.borrow_result_alternatives.is_empty()

@@ -1,0 +1,68 @@
+// A sentinel owns no logical job. Every other head carries the original
+// permission for its suffix. The field is a coordinate, not a token.
+struct Job { key:u64, link:ptr<Job>, }
+predicate Jobs(root:ptr<Job>,end:ptr<Job>) {
+    if (root == end) { }
+    else {
+        exists rest:ptr<Job>=root.link;
+        owns(root); initialized(root,0usize..1usize);
+        Jobs(rest,end);
+    }
+}
+
+fn main()->u64 { return process(5,2,8,9,1); }
+
+fn process(n:u64,remove:u64,stop:u64,early:u64,keep:u64)->u64 {
+    let nil=null<Job>();
+    let mut root=alloc<Job>(1);
+    root.key=0; root.link=nil;
+    let mut i=0;
+    while i<n {
+        // The selected owner was allocated on a previous iteration.
+        let saved=root.link;
+        if saved!=nil {
+            if root.key==remove {
+                let tail=detach_owner(root,saved);
+                free(root);
+                root=tail;
+            }
+        }
+        let job=alloc<Job>(1);
+        let prior=&raw mut *root;
+        job.key=i; job.link=prior;
+        attach_owner(job,root);
+        root=job;
+        i=i+1;
+        if i==stop { break; }
+        if i==keep { continue; }
+        if i==early { return drain(root,nil); }
+    }
+    // A separate same-type owner must survive the consuming call.
+    let other=alloc<Job>(1);
+    other.key=42; other.link=nil;
+    let answer=drain(root,nil);
+    assert other.key==42;
+    free(other);
+    return answer;
+}
+
+fn drain(root:Own<Job>,end:ptr<Job>)->u64
+    requires Jobs(root,end);
+{
+    let addr=&raw mut *root;
+    if addr!=end {
+        unfold Jobs(root,end);
+        let next=root.link;
+        if next!=end {
+            free(root);
+            return drain(next,end);
+        } else {
+            free(root);
+            return 42;
+        }
+    } else {
+        unfold Jobs(root,end);
+        free(root);
+        return 42;
+    }
+}

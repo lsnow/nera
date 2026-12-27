@@ -24,13 +24,14 @@ use std::path::PathBuf;
 pub enum InterfaceArtifactVersion {
     V1,
     V2,
+    V3,
 }
 
 impl InterfaceArtifactVersion {
     /// Version emitted by the source-bound `interface_artifact` API.
     pub const CURRENT: Self = InterfaceArtifactVersion::V1;
     /// Detached public shapes are not interchangeable with V1 artifacts.
-    pub const PUBLIC_SUMMARY: Self = Self::V2;
+    pub const PUBLIC_SUMMARY: Self = Self::V3;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -712,7 +713,7 @@ impl<'a> Projector<'a> {
                 "explicit interface contracts are not part of artifact v1",
             ));
         }
-        // Only top-level V2 signatures can carry a private group by value.
+        // Only top-level public signatures can carry a private group by value.
         // contracts() must subsequently validate every occurrence. Nested
         // raw pointers and public fields still use the stricter ty() path.
         let output = function.signature.return_type;
@@ -729,7 +730,7 @@ impl<'a> Projector<'a> {
                     pointee: Box::new(self.referent(*pointee)?),
                     mutability: *mutability,
                 })
-            } else if self.version == InterfaceArtifactVersion::V2
+            } else if self.version == InterfaceArtifactVersion::PUBLIC_SUMMARY
                 && self.package_fields(module, ty).is_some()
             {
                 self.referent(ty)
@@ -813,7 +814,7 @@ impl<'a> Projector<'a> {
     }
 
     fn ty(&mut self, id: HirTypeId) -> Result<InterfaceType, InterfaceArtifactError> {
-        if self.version == InterfaceArtifactVersion::V2
+        if self.version == InterfaceArtifactVersion::PUBLIC_SUMMARY
             && self
                 .hir
                 .type_definition(id)

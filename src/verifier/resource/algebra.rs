@@ -1,4 +1,4 @@
-//! Optional, non-authorizing conservation checks. Identities in a report are
+//! Conservation checks at selected links and optional non-authorizing replay. Identities in a report are
 //! local to one verified caller or one replayed block. No report is an input
 //! to the verifier. In particular, a carrier is a *coordinate*, not a token.
 use super::*;
@@ -19,7 +19,9 @@ mod ledger;
 mod tests;
 pub use borrow::borrowed;
 pub use calls::calls;
+pub(crate) use calls::linked_calls;
 pub use fields::hooks;
+pub(super) use fields::replacement;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Carrier {

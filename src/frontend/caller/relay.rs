@@ -139,6 +139,7 @@ pub(super) fn verify(
         .profile()
         .clone();
     Ok(ImportAssumption {
+        computations: BTreeMap::new(),
         summary: PublicModuleSummary::sealed_relay(profile, module, contracts, opaque),
         effects,
         exits,
