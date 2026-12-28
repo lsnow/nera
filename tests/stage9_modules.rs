@@ -4,6 +4,8 @@
 mod algebra;
 #[path = "stage9_modules/architecture.rs"]
 mod architecture;
+#[path = "stage9_modules/authority.rs"]
+mod authority;
 #[path = "stage9_modules/buckets.rs"]
 mod buckets;
 #[path = "stage9_modules/composition.rs"]
@@ -12,12 +14,20 @@ mod composition;
 mod costs;
 #[path = "stage9_modules/joint.rs"]
 mod joint;
+#[path = "stage9_modules/lemma.rs"]
+mod lemma;
+#[path = "stage9_modules/linear.rs"]
+mod linear;
 #[path = "stage9_modules/migration.rs"]
 mod migration;
 #[path = "stage9_modules/models.rs"]
 mod models;
 #[path = "stage9_modules/owner_sets.rs"]
 mod owner_sets;
+#[path = "stage9_modules/physical.rs"]
+mod physical;
+#[path = "stage9_modules/proof.rs"]
+mod proof;
 #[path = "stage9_modules/protocols.rs"]
 mod protocols;
 #[path = "stage9_modules/readiness.rs"]

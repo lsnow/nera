@@ -58,9 +58,34 @@ fn equation([x, y, z]: [Expr; 3]) -> [Expr; 2] {
     ]
 }
 
-/// The only producer is the two-branch replay. No user-supplied axiom.
+/// Only checked derivations can supply the law. No user-supplied axiom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Associative(());
+impl Associative {
+    /// Eliminate a previously proved equation at three arbitrary sequence
+    /// binders. No assumptions, no finite instantiation or proof generator.
+    pub(crate) fn from_prefix(
+        prefix: &crate::predicate_logic::lemmas::Prefix<'_>,
+        application: &crate::predicate_logic::lemmas::Apply,
+        b: &mut LogicBudget,
+    ) -> Result<Self, E> {
+        use crate::predicate_logic::lemmas::{
+            Conclusion,
+            Op::{Append, Var},
+            Sort,
+        };
+        let claim = prefix.unconditional(application, &[Sort::Seq; 3], b)?;
+        if claim
+            != Conclusion::Equal([
+                vec![Var(0), Var(1), Append, Var(2), Append],
+                vec![Var(0), Var(1), Var(2), Append, Append],
+            ])
+        {
+            return Err(E::Unproved);
+        }
+        Ok(Self(()))
+    }
+}
 impl Proof {
     pub fn propose() -> Self {
         use Rule::*;

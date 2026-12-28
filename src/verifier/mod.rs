@@ -27,12 +27,12 @@ mod verify;
 pub(crate) mod work;
 
 pub(crate) use cfg::assign_instruction_sites;
-pub use cfg::resource_steps;
 pub use cfg::{
     CfgAnalysisConfig, CfgAnalysisError, CfgBlockAnalysis, CfgObligation, CfgObligationOrigin,
     FunctionCfgAnalysis, FunctionReturnState, analyze_function_cfg,
     analyze_function_cfg_with_config, analyze_function_cfg_with_entry,
 };
+pub use cfg::{proof, resource_steps};
 pub use contract::{ContractApplicationError, ContractFactOrigin};
 pub use finding::{VerifierFinding, VerifierFindingSite, VerifierSpecEntity};
 pub use guarded::{ConditionalResourceState, GuardedStatePrecisionLoss};

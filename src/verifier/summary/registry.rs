@@ -22,6 +22,43 @@ impl SummaryRegistry {
             links: Default::default(),
         }
     }
+    /// Local instruction replay only. Re-close a dependency-free leaf from
+    /// this checked implementation, never a caller-provided summary DTO.
+    pub(in crate::verifier) fn replay_leaf(
+        preview: &crate::verification::VerificationPreview,
+        caller: VirFunctionId,
+        callee: VirFunctionId,
+        target: &crate::VirCallTarget,
+    ) -> Option<Self> {
+        let report = preview.verification()?;
+        let leaf = report.functions().get(&callee)?;
+        let s = leaf.summary();
+        if !preview.is_checked()
+            || !report.trust_report().entries().is_empty()
+            || !leaf.is_verified()
+            || !s.closed
+            || s.state != SummaryState::Closed
+            || !s.dependencies.is_empty()
+            || !s.call_uses.is_empty()
+            || s.recursion.is_some()
+            || preview
+                .validated_unit()?
+                .resolve()
+                .ok()?
+                .runtime()
+                .call_target_id(target)
+                != Some(callee)
+        {
+            return None;
+        }
+        let mut registry = Self::new(report.functions().get(&caller)?.summary().binding.clone());
+        registry.links.insert(callee, s.link_requirements.clone());
+        let mut candidate = s.clone();
+        candidate.state = SummaryState::Candidate;
+        candidate.closed = false;
+        registry.close(&target.symbol, &mut candidate);
+        (registry.get(target) == Some(s)).then_some(registry)
+    }
     pub fn get(&self, target: &crate::VirCallTarget) -> Option<&FunctionSummary> {
         self.entries
             .get(&target.symbol)

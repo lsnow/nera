@@ -89,13 +89,13 @@ pub fn check(
 }
 
 // Observations stay private until the real partition replay below succeeds.
-pub(in crate::verifier::resource) fn walk(
-    preview: &VerificationPreview,
+pub(in crate::verifier::resource) fn walk<'a>(
+    preview: &'a VerificationPreview,
     function: VirFunctionId,
     plan: &Plan,
     spec: &Spec,
     budget: &mut LogicBudget,
-    mut frames: Option<&mut Vec<ResourceFootprint>>,
+    mut frames: Option<&mut Vec<(&'a ResourceState, ResourceFootprint)>>,
 ) -> Result<Checked, Failure> {
     let start = budget.remaining();
     spend(budget, spec.steps.len())?;
@@ -125,7 +125,10 @@ pub(in crate::verifier::resource) fn walk(
     let mut uses = Vec::new();
     let mut reclaimed = Vec::new();
     if let Some(out) = &mut frames {
-        out.push(footprint::capture(&trace, element, spec, &book, budget)?);
+        out.push((
+            trace.state(),
+            footprint::capture(&trace, element, spec, &book, budget)?,
+        ));
     }
     for (index, step) in spec.steps.iter().enumerate() {
         match *step {
@@ -181,7 +184,10 @@ pub(in crate::verifier::resource) fn walk(
             }
         }
         if let Some(out) = &mut frames {
-            out.push(footprint::capture(&trace, element, spec, &book, budget)?);
+            out.push((
+                trace.state(),
+                footprint::capture(&trace, element, spec, &book, budget)?,
+            ));
         }
     }
     trace.exhausted()?;

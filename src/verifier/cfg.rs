@@ -6,6 +6,7 @@ mod extraction;
 mod loops;
 mod pool;
 mod predicate;
+pub mod proof;
 pub mod resource_steps;
 pub use loops::LoopCandidateAttempt;
 

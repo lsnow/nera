@@ -1249,6 +1249,20 @@ a link observation even if the value is unchanged. `algebra::borrowed` inspects
 actual loans at a local instruction boundary; it does not authorize a move.
 None of these reports can be used as a permission or a signed module.
 
+The optional Rust [proof API](../src/verifier/cfg/proof.rs) checks editable
+candidate derivations against goals reconstructed from a verified program and
+the requested specification. Checking does not search for missing steps.
+`proof::physical` checks selected transfers and unchanged resources.
+`proof::linear` tracks finite registrations and their current holders. Moving
+a claim invalidates the old binding; closing an empty manager returns the
+original owner but does not free it.
+
+`proof::lemma` checks typed substitutions and premises for both equations and
+resource transformations. Structural induction is limited to strict children.
+A segment concatenation must establish the actual inputs, boundary and unchanged
+resources at every use. Pure model facts cannot supply a missing permission.
+These local checks add no source syntax, runtime operations or import rights.
+
 For a simultaneous list edit, the [linear context](../src/verifier/resource/owner_sets/chains/multi/context.rs)
 checks disjoint intervals in the original order, consumes each interval once
 and matches the actual boundary writes. Reordering within a queue may

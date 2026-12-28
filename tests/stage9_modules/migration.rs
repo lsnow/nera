@@ -89,6 +89,7 @@ fn check(name: &str, src: &str, op: &str, client: &str, goal: Demand) {
     let old = r
         .replay_protocols(&full, &mut LogicBudget::default())
         .unwrap();
+    authority::routes(name, "app", &r, &old);
     assert_eq!(actual.caller, old.caller);
     let report = r.preview().verification().unwrap();
     assert!(
@@ -97,6 +98,23 @@ fn check(name: &str, src: &str, op: &str, client: &str, goal: Demand) {
             .values()
             .all(|f| f.summary().state == SummaryState::Closed)
     );
+    let body = &report.functions()[&transitions::id(r.preview(), &format!("{name}::{op}"))];
+    // The pool induction is part of ordinary verification. The other two
+    // scalar projections require extra judgments at issuance, not a PoolProof.
+    if matches!(goal, Demand::Pool) {
+        let pool = body.summary().pool_proof().unwrap();
+        assert!(body.cfg().closure_audited());
+        assert_eq!(
+            (pool.routes.len(), pool.events.len(), pool.logic_steps),
+            (48, 44, 745)
+        );
+        assert_eq!(
+            (body.cfg().returns().len(), body.summary().call_uses.len()),
+            (8, 8)
+        );
+    } else {
+        assert!(body.summary().pool_proof().is_none());
+    }
     let worlds = report.functions()[&r.validated_unit().runtime().entry]
         .summary()
         .call_uses[0]

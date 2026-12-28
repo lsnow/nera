@@ -3,6 +3,31 @@
 use super::*;
 use crate::VirFieldId;
 
+impl ResourceState {
+    /// Resolve an observed raw cell against its nominal layout. Offset or
+    /// size alone cannot identify the field, or establish an owner.
+    pub(in crate::verifier::resource) fn link_cell(
+        &self,
+        memory: &VirMemorySchema,
+        id: Id,
+        element: VirMemoryAccess,
+        access: VirMemoryAccess,
+        range: ByteRange,
+    ) -> Option<(VirFieldId, Address)> {
+        let field = memory
+            .layout(element.layout)?
+            .fields
+            .iter()
+            .find(|f| f.offset_bytes == range.start())?
+            .field;
+        let cell = Cell::resolve(memory, element, field)?;
+        if cell.access != access || cell.range != range {
+            return None;
+        }
+        Some((field, cell.contents(self, id)?))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Cell {
     pub field: VirFieldId,

@@ -9,6 +9,7 @@ use crate::{
 mod fields;
 #[path = "../../../../tests/support/multi_link.rs"]
 mod sample;
+mod transaction;
 
 fn limited(n: usize) -> LogicBudget {
     let mut b = LogicBudget::default();

@@ -119,6 +119,159 @@ fn spec(x: &Example) -> Spec {
     }
 }
 #[test]
+fn physical_field_steps_preserve_the_other_groups_and_all_retirements() {
+    use nera::verifier::{algebra, proof::physical::Target};
+    for text in [TASKS.to_owned(), reordered()] {
+        let x = Example::new(&text);
+        let s = spec(&x);
+        let old = algebra::hooks(&x.v, x.f, &x.plan, &s, &mut LogicBudget::default()).unwrap();
+        let t = Target::Fields {
+            plan: &x.plan,
+            spec: &s,
+        };
+        let (d, j) = super::super::physical::audited(&x.v, x.f, t, Some(&old));
+        assert_eq!(j.steps().len(), 18);
+        assert_eq!(j.logic_steps(), old.logic_steps + 520);
+        let run = |d: &nera::verifier::proof::physical::Derivation| {
+            nera::verifier::proof::physical::check(&x.v, x.f, t, d, &mut LogicBudget::default())
+        };
+        use nera::verifier::{algebra::Failure as A, proof::physical::Failure as P};
+        let mut bad = d.clone();
+        bad.steps[0].delta.accesses[0].range = ByteRange::new(0, 40).unwrap();
+        assert!(matches!(
+            run(&bad),
+            Err(P::Step {
+                index: 0,
+                reason: A::Range(_)
+            })
+        ));
+        let mut bad = d.clone();
+        bad.steps[0].delta.invalidated.clear();
+        assert_eq!(
+            run(&bad),
+            Err(P::Step {
+                index: 0,
+                reason: A::Effect
+            })
+        );
+        let mut bad = d.clone();
+        let (stamp, _, _) = bad.steps[0].delta.accesses[0].field.as_mut().unwrap();
+        stamp.revision = 0;
+        assert!(matches!(
+            run(&bad),
+            Err(P::Step {
+                index: 0,
+                reason: A::Generation
+            })
+        ));
+        let mut bad = d.clone();
+        bad.steps[0].delta.flows[0]
+            .destination
+            .as_mut()
+            .unwrap()
+            .groups
+            .remove(&TIMER)
+            .unwrap();
+        assert!(matches!(
+            run(&bad),
+            Err(P::Step {
+                index: 0,
+                reason: A::Destination(_)
+            })
+        ));
+        let mut bad = d.clone();
+        let last = bad.steps[17].delta.flows.pop().unwrap();
+        assert_eq!(
+            run(&bad),
+            Err(P::Step {
+                index: 17,
+                reason: A::Source(last.source)
+            })
+        );
+        assert_eq!(run(&d), Ok(j));
+    }
+}
+
+#[test]
+fn physical_owner_store_observes_real_loans_and_invalidates_even_an_equal_link() {
+    use nera::verifier::{
+        algebra::Failure as A,
+        proof::physical::{self as p, Failure as P, Target},
+    };
+    for (write, start) in [("a.key=42;", 16), ("a.timer_next=nil;", 8)] {
+        let text = borrowed(TASKS).replace("*left=nil;", &format!("{write} *left=nil;"));
+        let x = Example::new(&text);
+        let mut ops = x.instructions().zip(&x.sites);
+        let mut loan = || {
+            ops.find(|(op, _)| matches!(op, I::LoanBegin { .. } | I::LoanBeginChecked { .. }))
+                .unwrap()
+        };
+        loan();
+        loan();
+        let (_, &site) = ops
+            .find(|(op, _)| matches!(op, I::Write { .. } | I::Store { .. }))
+            .unwrap();
+        let t = Target::Store(site);
+        let (d, j) = super::super::physical::audited(&x.v, x.f, t, None);
+        assert_eq!(j.logic_steps(), if start == 16 { 606 } else { 611 });
+        let (before, after) = &j.endpoints()[0];
+        assert_eq!(before, after);
+        assert_eq!(before.loans.len(), 2);
+        let delta = &d.steps[0].delta;
+        assert_eq!(
+            delta.accesses[0].range,
+            ByteRange::new(start, start + 8).unwrap()
+        );
+        let id = x.id(0);
+        let run = |d: &p::Derivation| p::check(&x.v, x.f, t, d, &mut LogicBudget::default());
+        let mut bad = d.clone();
+        if start == 16 {
+            bad.steps[0].delta.accesses[0].range = ByteRange::new(16, 25).unwrap();
+            assert_eq!(
+                run(&bad),
+                Err(P::Step {
+                    index: 0,
+                    reason: A::Borrowed(id)
+                })
+            );
+        } else {
+            assert_eq!(before.facts.len(), 1);
+            assert_eq!(
+                delta.invalidated.iter().copied().collect::<Vec<_>>(),
+                [(id, VirFieldId::new(1))]
+            );
+            bad.steps[0].delta.invalidated.clear();
+            assert_eq!(
+                run(&bad),
+                Err(P::Step {
+                    index: 0,
+                    reason: A::Effect
+                })
+            );
+        }
+        let mut bad = d.clone();
+        bad.steps[0].delta.flows[0].destination = None;
+        assert_eq!(
+            run(&bad),
+            Err(P::Step {
+                index: 0,
+                reason: A::Borrowed(id)
+            })
+        );
+        let mut bad = d.clone();
+        bad.steps[0].delta.accesses.clear();
+        bad.steps[0].delta.invalidated.clear();
+        assert_eq!(
+            run(&bad),
+            Err(P::Step {
+                index: 0,
+                reason: A::Effect
+            })
+        );
+    }
+}
+
+#[test]
 fn algebra_tracks_each_field_duty_without_copying_the_cleanup_owner() {
     use nera::verifier::algebra;
     for (src, units) in [(TASKS.to_owned(), 2240), (reordered(), 2246)] {

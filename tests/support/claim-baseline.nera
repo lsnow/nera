@@ -1,0 +1,31 @@
+// Physical carrier only. The Copy record is not a linear protocol.
+struct Entity { value:u64, busy:u64, epoch:u64, }
+struct Claim { origin:ptr<u64>, stamp:u64, }
+
+fn main()->u64 {
+    let a=alloc<Entity>(1); a.value=42; a.busy=0; a.epoch=0;
+    let b=alloc<Entity>(1); b.value=42; b.busy=0; b.epoch=0;
+    let left=create(a); let right=create(b);
+    let t=issue(&mut *left);
+    let u=transfer(t);
+    let v=redeem(&mut *left,u);
+    let fresh=issue(&mut *left);
+    let w=redeem(&mut *left,fresh);
+    let x=close(left); let y=close(right);
+    let answer=x.value;
+    free(x); free(y);
+    return answer;
+}
+
+fn create(x:Own<Entity>)->Own<Entity> { return x; }
+fn issue(m:&mut Entity)->Claim {
+    m.busy=1;
+    m.epoch=m.epoch+1;
+    return Claim{origin:&raw mut m.value,stamp:m.epoch};
+}
+fn transfer(t:Claim)->Claim { return t; }
+fn redeem(m:&mut Entity,t:Claim)->u64 {
+    m.busy=0;
+    return t.stamp;
+}
+fn close(m:Own<Entity>)->Own<Entity> { return m; }

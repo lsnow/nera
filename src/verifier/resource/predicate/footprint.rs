@@ -6,6 +6,7 @@ use super::super::{
 };
 use super::*;
 use crate::{VirMemorySchema, predicate_logic::LogicBudget};
+mod regroup;
 
 impl ResourceState {
     pub(in crate::verifier::resource) fn finite_footprint(

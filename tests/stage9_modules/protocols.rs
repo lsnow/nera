@@ -50,6 +50,7 @@ fn all_public_exits_rebuild_the_original_independent_proofs() {
         let checked = linked
             .replay_protocols(&full, &mut LogicBudget::default())
             .unwrap_or_else(|e| panic!("{lib}: {e:?}"));
+        authority::routes(lib, client, &linked, &checked);
         assert_eq!(checked.sites, got.calls);
         assert_eq!(checked.caller, got);
         cases.0 += checked.unreachable;

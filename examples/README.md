@@ -468,6 +468,28 @@ original allocations in both directions and preserve a separate reverse-order
 cleanup queue. The ten boundary writes stay fixed as the suffix grows, but
 the extra check reaches its default budget at ten nodes.
 
+## Local resource proofs
+
+The [claim example](../tests/support/linear-claim.nera) allocates two objects
+with identical payloads. The [Rust proof](../tests/stage9_modules/linear.rs)
+checks which holder can return each claim after a transfer. Both branches must
+return all claims before reclaiming the original objects. Copying the recorded
+coordinates does not create another claim.
+
+The [segment example](../tests/support/lemma-frame.nera) calls `keep` twice
+and returns `42`. Both calls use the same `join` lemma. The second call must
+use the owner returned by the first, and neither may change the third segment.
+The [proof tests](../tests/stage9_modules/lemma.rs) also check model equations
+and reject an unrelated empty segment offered as the boundary.
+
+```sh
+cargo run --bin nera -- verify tests/support/lemma-frame.nera
+cargo test --test stage9_modules -- proof:: physical:: linear:: lemma::
+```
+
+The first command verifies the Nera source. The tests check additional Rust
+specifications and derivations; `verify` does not load those proofs.
+
 ## Dynamic regions
 
 The [page operations](../spec/cases/modules/regions/regions.nera) borrow

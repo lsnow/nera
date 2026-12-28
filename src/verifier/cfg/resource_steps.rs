@@ -23,7 +23,7 @@ use crate::{VirInstruction as I, VirPredicateActionKind, VirPredicateId};
 /// tape is allowed, including deleting steps; replay must reject bad edits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
-    binding: SummaryBinding,
+    pub(super) binding: SummaryBinding,
     pub steps: Vec<Step>,
 }
 
@@ -381,7 +381,7 @@ impl Cursor<'_> {
     }
 }
 
-fn token(state: &ResourceState, ssa: VirValueId, site: Site) -> Result<Token, E> {
+pub(super) fn token(state: &ResourceState, ssa: VirValueId, site: Site) -> Result<Token, E> {
     let Some(AbstractValue::Permission(p)) = state.value(ssa) else {
         return Err(E::State(site));
     };

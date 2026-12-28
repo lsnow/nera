@@ -15,6 +15,7 @@ mod borrow;
 mod calls;
 mod fields;
 mod ledger;
+pub(in crate::verifier) mod physical;
 #[cfg(test)]
 mod tests;
 pub use borrow::borrowed;

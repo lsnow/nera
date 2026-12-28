@@ -12,7 +12,7 @@ use boundary::{Application, Destination, Frame, Outcome, Partition};
 mod positions;
 
 #[derive(Clone, Copy)]
-enum Source<'a> {
+pub(super) enum Source<'a> {
     Independent(&'a VerificationPreview),
     Linked(&'a crate::session::LinkedApplication<'a>),
 }
@@ -357,12 +357,31 @@ pub(crate) fn linked_calls(
 ) -> Check<Report> {
     verify(Source::Linked(link), callee, b)
 }
+impl<'a> Source<'a> {
+    fn preview(self) -> &'a VerificationPreview {
+        match self {
+            Source::Independent(v) => v,
+            Source::Linked(link) => link.preview(),
+        }
+    }
+}
 fn verify(source: Source<'_>, callee: VirFunctionId, b: &mut LogicBudget) -> Check<Report> {
-    let v = match source {
-        Source::Independent(v) => v,
-        Source::Linked(link) => link.preview(),
-    };
     let start = b.remaining();
+    let mut steps = Vec::new();
+    walk(source, callee, b, &mut ledger::Sink::Record(&mut steps))?;
+    Ok(Report {
+        steps,
+        logic_steps: start - b.remaining(),
+    })
+}
+
+pub(super) fn walk(
+    source: Source<'_>,
+    callee: VirFunctionId,
+    b: &mut LogicBudget,
+    sink: &mut ledger::Sink<'_>,
+) -> Check<()> {
+    let v = source.preview();
     let t = boundary::observe(v, callee).map_err(E::Boundary)?;
     if t.applications.is_empty() {
         return Err(E::Unpaired);
@@ -371,7 +390,6 @@ fn verify(source: Source<'_>, callee: VirFunctionId, b: &mut LogicBudget) -> Che
     let runtime = unit.runtime();
     let resolved = unit.resolve().map_err(|_| E::Unpaired)?;
     let verified = v.verification().ok_or(E::Unsupported)?.functions();
-    let mut steps = vec![];
     for a in &t.applications {
         let Frame::Compared { changed, .. } = &a.frame else {
             return Err(E::Unpaired);
@@ -482,8 +500,12 @@ fn verify(source: Source<'_>, callee: VirFunctionId, b: &mut LogicBudget) -> Che
             positions::check(&t, a, o, &input, &output, b)?;
         }
         let delta = bind(a, o, &pair, &mut input, &mut output, b)?;
+        if matches!(sink, ledger::Sink::Gather(_)) {
+            physical::initialized(before, &input, b)?;
+            physical::initialized(after, &output, b)?;
+        }
         ledger::record(
-            &mut steps,
+            sink,
             Boundary::Application(a.site),
             &mut input,
             &output,
@@ -492,10 +514,7 @@ fn verify(source: Source<'_>, callee: VirFunctionId, b: &mut LogicBudget) -> Che
             b,
         )?;
     }
-    Ok(Report {
-        steps,
-        logic_steps: start - b.remaining(),
-    })
+    Ok(())
 }
 
 #[test]

@@ -256,6 +256,19 @@ impl ResourceFootprint {
         released: &BTreeSet<Id>,
         b: &mut LogicBudget,
     ) -> Check<()> {
+        self.commit_checked(delta, expected, released, b, |_, _| Ok(()))
+    }
+
+    /// Run any additional binding checks on the private successor. Neither
+    /// they nor the last charge can fail after the only publication point.
+    pub(super) fn commit_checked(
+        &mut self,
+        delta: &ResourceDelta,
+        expected: &Self,
+        released: &BTreeSet<Id>,
+        b: &mut LogicBudget,
+        check: impl FnOnce(&Self, &mut LogicBudget) -> Check<()>,
+    ) -> Check<()> {
         transition::publish(self, |old| {
             old.separated(b)?;
             charge(
@@ -360,14 +373,22 @@ impl ResourceFootprint {
             if next != *expected {
                 return Err(E::Effect);
             }
+            check(&next, b)?;
             charge(b, 1)?;
             Ok(next)
         })
     }
 }
 
+/// The same adapters can feed the existing ledger or expose *uncommitted*
+/// physical premises to the check-only proof path. Never mix both modes.
+pub(super) enum Sink<'a> {
+    Record(&'a mut Vec<Step>),
+    Gather(&'a mut Vec<physical::Premise>),
+}
+
 pub(super) fn record(
-    steps: &mut Vec<Step>,
+    sink: &mut Sink<'_>,
     at: Boundary,
     current: &mut ResourceFootprint,
     expected: &ResourceFootprint,
@@ -375,8 +396,24 @@ pub(super) fn record(
     released: &BTreeSet<Id>,
     b: &mut LogicBudget,
 ) -> Check<()> {
-    let input = current.clone();
-    current.commit(&delta, expected, released, b)?;
-    steps.push(Step { at, input, delta });
+    match sink {
+        Sink::Record(steps) => {
+            let input = current.clone();
+            current.commit(&delta, expected, released, b)?;
+            steps.push(Step { at, input, delta });
+        }
+        Sink::Gather(premises) => {
+            // This cursor only traverses independently observed snapshots.
+            // No proposed output or delta has entered it.
+            charge(b, 1 + expected.owners.len() + expected.facts.len())?;
+            premises.push(physical::Premise {
+                at,
+                input: std::mem::replace(current, expected.clone()),
+                output: expected.clone(),
+                required: delta,
+                released: released.clone(),
+            });
+        }
+    }
     Ok(())
 }

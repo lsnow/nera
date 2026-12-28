@@ -4,6 +4,11 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Added optional `verifier::proof` APIs for checking typed derivations,
+  physical resource transfers, single-use claims and inductive lemmas against
+  verified programs. Added examples of claim transfer and repeated segment
+  concatenation. These checks do not issue module authorizations.
+
 - Added loop induction for a restricted pool of dynamically allocated nodes
   and checks for replacing several disjoint list ranges in one edit.
 - Added symbolic set, sequence, map and tree proofs, with examples of AVL

@@ -126,7 +126,7 @@ fn apply_unit(
 // Malformed validated inputs abort analysis; a failed proof instead emits
 // a located obligation and leaves the input state intact.
 #[derive(Debug)]
-enum ActionFailure {
+pub(super) enum ActionFailure {
     Invalid,
     Rejected(PredicateError),
 }
@@ -145,6 +145,19 @@ fn repartition(
     module: u32,
     state: &ResourceState,
 ) -> ActionResult {
+    let folds = decode_folds(unit, group, module)?;
+    Ok(state.repartition_links(&folds)?)
+}
+
+type Fold = (PredicateHolder, PredicateDefinition, Vec<PredicateBinding>);
+
+/// Decode only the actual declarations and their bindings. Whether the
+/// complete group is a valid transition is checked separately.
+pub(super) fn decode_folds(
+    unit: &crate::VirUnit,
+    group: &[&crate::VirPredicateAction],
+    module: u32,
+) -> Result<Vec<Fold>, ActionFailure> {
     let mut folds = Vec::new();
     for action in group {
         let Action::Fold { holder, bindings } = &action.kind else {
@@ -173,7 +186,7 @@ fn repartition(
             .collect::<Vec<_>>();
         folds.push((PredicateHolder(*holder), definition, actual));
     }
-    Ok(state.repartition_links(&folds)?)
+    Ok(folds)
 }
 
 fn finite_transfer(

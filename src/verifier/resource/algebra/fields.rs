@@ -105,9 +105,37 @@ pub fn hooks(
     b: &mut LogicBudget,
 ) -> Check<Report> {
     let start = b.remaining();
+    let mut steps = Vec::new();
+    walk(
+        v,
+        function,
+        plan,
+        spec,
+        b,
+        &mut ledger::Sink::Record(&mut steps),
+    )?;
+    Ok(Report {
+        steps,
+        logic_steps: start - b.remaining(),
+    })
+}
+
+pub(super) fn walk(
+    v: &VerificationPreview,
+    function: VirFunctionId,
+    plan: &resource_steps::Plan,
+    spec: &multi::Spec,
+    b: &mut LogicBudget,
+    sink: &mut ledger::Sink<'_>,
+) -> Check<()> {
     let mut frames = vec![];
     let proof = multi::walk(v, function, plan, spec, b, Some(&mut frames)).map_err(E::Local)?;
-    let mut frames = frames.into_iter();
+    if matches!(sink, ledger::Sink::Gather(_)) {
+        for (state, fp) in &frames {
+            physical::initialized(state, fp, b)?;
+        }
+    }
+    let mut frames = frames.into_iter().map(|(_, fp)| fp);
     let mut current = frames.next().ok_or(E::Unpaired)?;
     let mut actions = proof.actions.iter();
     let mut replacements = proof.replacements.into_iter();
@@ -121,7 +149,6 @@ pub fn hooks(
             Event::Released { id, binding } => Some((*id, *binding, *site)),
             _ => None,
         });
-    let mut steps = vec![];
     for (index, step) in spec.steps.iter().enumerate() {
         let expected = frames.next().ok_or(E::Unpaired)?;
         let mut at = Boundary::Local(index);
@@ -220,7 +247,7 @@ pub fn hooks(
                 }
             }
         };
-        ledger::record(&mut steps, at, &mut current, &expected, delta, &released, b)?;
+        ledger::record(sink, at, &mut current, &expected, delta, &released, b)?;
     }
     if !current.owners.is_empty()
         || frames.next().is_some()
@@ -232,8 +259,5 @@ pub fn hooks(
     {
         return Err(E::Unpaired);
     }
-    Ok(Report {
-        steps,
-        logic_steps: start - b.remaining(),
-    })
+    Ok(())
 }

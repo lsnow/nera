@@ -1,0 +1,22 @@
+// The proof binds erased credentials to linear places, not to these words.
+struct Entity { value:u64, busy:u64, }
+fn main()->u64 { return handle(true); }
+fn handle(flag:bool)->u64 {
+    let a=alloc<Entity>(1); a.value=42; a.busy=0;
+    let b=alloc<Entity>(1); b.value=42; b.busy=0;
+    a.busy=1;
+    b.busy=1;
+    if flag {
+        a.busy=0;
+        a.busy=1;
+        a.busy=0;
+        b.busy=0;
+        free(a); free(b);
+        return 42;
+    } else {
+        b.busy=0;
+        a.busy=0;
+        free(b); free(a);
+        return 42;
+    }
+}

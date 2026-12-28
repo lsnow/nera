@@ -60,6 +60,22 @@ pub(in crate::verifier::resource::inductive) fn compare(
 ) -> Result<Concatenation, InductiveCheckError> {
     let start = b.remaining();
     let law = ListProof::propose().replay(b).map_err(logic)?;
+    let mut out = compare_with(input, output, [left, right], end, destination, law, b)?;
+    out.logic_steps = start - b.remaining();
+    Ok(out)
+}
+
+/// Check-only path: the association law was obtained by explicit replay.
+pub(super) fn compare_with(
+    input: &ResourceState,
+    output: &ResourceState,
+    [left, right]: [PackageSelection; 2],
+    end: InductiveInstanceId,
+    destination: PredicateHolder,
+    law: crate::predicate_logic::models::sequence::Associative,
+    b: &mut LogicBudget,
+) -> Result<Concatenation, InductiveCheckError> {
+    let start = b.remaining();
     for state in [input, output] {
         charge(
             b,

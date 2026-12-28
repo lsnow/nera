@@ -202,6 +202,11 @@ show how separate checks establish tree balance, cache order and reference
 counts. Selected providers can export a verified scalar result without
 exporting the underlying resources.
 
+The [local proof examples](examples/README.md#local-resource-proofs) show why
+copying a ticket does not duplicate a claim, and why applying the same lemma
+twice requires checking the resources at each call. These optional Rust checks
+do not change what `nera verify` proves.
+
 The [dynamic region examples](examples/README.md#dynamic-regions) borrow
 multiple parts of the same allocation for writing. They cover adjacent or
 separated slices, blocks, matrix rows and columns, three-way scatter/gather,

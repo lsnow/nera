@@ -12,6 +12,7 @@ mod capture_join;
 mod evaluation;
 pub(crate) mod facts;
 pub mod inductive;
+pub mod lemmas;
 pub mod models;
 mod propositional;
 pub(crate) mod query;
