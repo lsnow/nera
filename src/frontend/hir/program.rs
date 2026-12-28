@@ -153,11 +153,13 @@ pub enum HirVersion {
     V69,
     /// Module-scoped protocol operations and fresh owner results.
     V70,
+    /// Private owner path equations for module issuance.
+    V71,
 }
 
 impl HirVersion {
     /// The only supported in-memory schema. Older tags are not compatibility modes.
-    pub const CURRENT: Self = Self::V70;
+    pub const CURRENT: Self = Self::V71;
 
     /// Manifest numbering starts at 1. Tags are contiguous and append-only;
     /// keep their historical zero-based Rust discriminants unchanged.
@@ -2696,6 +2698,7 @@ mod version_tests {
             HirVersion::V67,
             HirVersion::V68,
             HirVersion::V69,
+            HirVersion::V70,
         ] {
             assert_eq!(format!("{old:?}"), format!("V{}", old.schema_number()));
             program.version = old;

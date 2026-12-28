@@ -9,8 +9,11 @@ All notable changes to the public Nera preview are documented here.
 - Added `pub protocol` for opaque providers. Direct clients can transfer live
   claims using only issued public contracts. Linking rechecks the selected
   implementation, its call sites and each resource transfer.
-- Updated HIR to v70, VIR to v75, public summaries to V4 and resource summaries
-  to v215. Providers must be reissued. The runtime ABI is unchanged.
+- Added private `delivery` equations for finite owner packages. Issuing a
+  split or merge now requires a mapping from result fields to original owners.
+  Linking checks that mapping again against the selected implementation.
+- Updated HIR to v71, VIR to v75, public summaries to V4 and resource summaries
+  to v216. Providers must be reissued. The runtime ABI is unchanged.
 
 - Added optional `verifier::proof` APIs for checking typed derivations,
   physical resource transfers, single-use claims and inductive lemmas against

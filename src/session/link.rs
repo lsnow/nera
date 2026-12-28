@@ -46,6 +46,7 @@ pub enum LinkStep {
 pub struct LinkedApplication<'a> {
     preview: VerificationPreview,
     checked_protocols: Option<super::protocol::LinkedReport>,
+    delivery_steps: usize,
     steps: Vec<LinkStep>,
     app: &'a VerifiedCaller,
     relays: Vec<&'a VerifiedCaller>,
@@ -65,6 +66,7 @@ impl LinkedApplication<'_> {
         let fresh = session.link_application(self.app, &self.relays, &self.providers)?;
         if self.steps != fresh.steps
             || self.preview != fresh.preview
+            || self.delivery_steps != fresh.delivery_steps
             || self.checked_protocols != fresh.checked_protocols
         {
             return Err(LinkError::Replay(
@@ -72,6 +74,11 @@ impl LinkedApplication<'_> {
             ));
         }
         Ok(())
+    }
+    /// Private delivery reprojection, charged before the application routes
+    /// from the same budget. Excludes the ordinary closed verification.
+    pub fn delivery_steps(&self) -> usize {
+        self.delivery_steps
     }
     /// Mandatory direct-link checks for migrated operations, if selected.
     pub fn checked_protocols(&self) -> Option<&super::protocol::LinkedReport> {
@@ -309,14 +316,19 @@ impl CompilerSession {
         check_closed_application(&preview)?;
         let mut linked = LinkedApplication {
             preview,
+            delivery_steps: 0,
             checked_protocols: None,
             steps,
             app,
             relays: relays.to_vec(),
             providers: providers.to_vec(),
         };
+        let mut budget = crate::predicate_logic::LogicBudget::default();
+        linked.delivery_steps = linked
+            .check_deliveries(self, &mut budget)
+            .map_err(|e| LinkError::Protocol(Box::new(e)))?;
         linked.checked_protocols = linked
-            .check_migrated()
+            .check_migrated(&mut budget)
             .map_err(|e| LinkError::Protocol(Box::new(e)))?;
         Ok(linked)
     }

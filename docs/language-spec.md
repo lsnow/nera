@@ -1003,7 +1003,7 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v215 and the relation
+execution alone is not a resource proof. Summary schema/profile is v216 and the relation
 kernel is v174. HIR is V68, VIR is V73, and the runtime dump is `runtime-vir-v29`.
 
 A resource transition publishes its new state only after all required checks
@@ -1284,6 +1284,32 @@ arguments do not affect runtime code. Revalidating raw VIR cannot reconstruct
 the source instance mapping. Matching a recorded memory trace alone does not
 establish a specification proof. Replay runs the Rust verifier again; it is not
 an independent certificate checker.
+
+#### Finite package delivery
+
+A private `delivery` declaration in an explicit module names a public function
+in that module. It is required to issue a supported package split or merge
+and optional for a one-package permutation. For example, in [splice](../spec/cases/modules/intrusive/splice.nera):
+
+```nera
+delivery remove {
+    result.rest.head == q.head;
+    result.rest.last == q.last;
+    result.item.node == q.first;
+}
+```
+
+Each equation identifies the same original `Own` object on both sides, not
+an equal payload. The left side names a result package field, optionally under
+one public product field. The right side names an input package field of the
+same type. Each result and input leaf must occur exactly once. Equation order
+does not change the public result order.
+
+The provider must prove the equations on every return, including the separate
+return of permissions for argument storage and the result buffer. The client
+sees only the issued public contract. Linking repeats the proof on the selected
+program. The equations add no runtime instructions or trusted assumptions;
+checking a closed program alone does not issue an import authorization.
 
 #### Source-declared resource protocols
 

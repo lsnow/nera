@@ -188,7 +188,8 @@ impl CompilerSession {
                 .public_module_summary(&name)
                 .map_err(E::Interface)?;
             let (effects, exits) =
-                module_effects(&analysis, &summary, report.functions()).map_err(E::Interface)?;
+                module_effects(&analysis, &summary, report.functions(), &mut budget)
+                    .map_err(E::Interface)?;
             let relations = protocol::relation::project_relations(
                 unit.as_unit(),
                 &summary,

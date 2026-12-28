@@ -38,7 +38,13 @@ impl crate::verification::VerificationPreview {
         self.checked_evidence_identity(analysis)
             .ok_or(invalid("missing matching local evidence"))?;
         let summary = analysis.public_module_summary(path)?;
-        Ok(module_effects(analysis, &summary, self.verification().unwrap().functions())?.0)
+        Ok(module_effects(
+            analysis,
+            &summary,
+            self.verification().unwrap().functions(),
+            &mut Default::default(),
+        )?
+        .0)
     }
 }
 
@@ -157,6 +163,7 @@ pub(crate) fn module_effects(
     analysis: &SourceAnalysis,
     summary: &PublicModuleSummary,
     functions: &BTreeMap<crate::VirFunctionId, crate::FunctionVerification>,
+    budget: &mut crate::predicate_logic::LogicBudget,
 ) -> Result<Effects> {
     let mut exits = BTreeMap::new();
     let projector = Projector::new(analysis, summary.profile().version)?;
@@ -176,15 +183,21 @@ pub(crate) fn module_effects(
             .function(id)
             .ok_or(invalid("missing effect ABI"))?
             .signature;
-        let body = functions
+        let verified = functions
             .get(&id)
-            .ok_or(invalid("missing effect summary"))?
-            .summary();
+            .ok_or(invalid("missing effect summary"))?;
+        let body = verified.summary();
         if body.state != SummaryState::Closed
             || !body.audit_complete
             || !body.link_requirements.is_empty()
         {
             return Err(invalid("effects require a complete unspecialized summary"));
+        }
+        let equation = projector.hir.specs().deliveries.get(&f.id);
+        if equation.is_some()
+            && (!summary.contracts().trees.is_empty() || !summary.contracts().segments.is_empty())
+        {
+            return Err(invalid("unexpected delivery on a recursive interface"));
         }
         if !summary.contracts().trees.is_empty() {
             use crate::verifier::summary::TreeExit;
@@ -308,11 +321,24 @@ pub(crate) fn module_effects(
             let output = (returns || product.is_some())
                 .then(|| layout(f.signature.return_type))
                 .transpose()?;
-            let (exit, effects) = package::audit(body, abi, &inputs, output, &parts)
-                .ok_or(invalid("incomplete package exit or effects"))?;
+            if equation.is_some()
+                && !crate::verifier::summary::transition::product_abi(
+                    body,
+                    abi,
+                    verified.cfg().returns(),
+                )
+            {
+                return Err(invalid("incomplete delivery storage or return coverage"));
+            }
+            let (exit, effects) =
+                package::prove(body, abi, &inputs, output, &parts, equation, budget)
+                    .ok_or(invalid("incomplete package exit or effects"))?;
             exits.insert(key.clone(), exit);
             result.insert(key, effects);
             continue;
+        }
+        if equation.is_some() {
+            return Err(invalid("delivery requires a by-value package"));
         }
         if let Some(fact) = sealed_exit(body) {
             let fact = if fact == SealedExit::LiveInput {

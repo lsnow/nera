@@ -182,6 +182,7 @@ pub(crate) fn verify(
         || !ast.enums.is_empty()
         || !ast.structs.is_empty()
         || ast.protocol.is_some()
+        || !ast.deliveries.is_empty()
         || !ast.public.is_empty()
         || !ast.helpers.is_empty()
         || !ast.predicates.is_empty()

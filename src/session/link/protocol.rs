@@ -34,9 +34,49 @@ impl LinkedApplication<'_> {
         self.check_routes(caller, budget, start, false)
     }
 
+    /// Prove the private equations again in the selected closed unit. The
+    /// provider-only summary has different IDs and is not this proof's input.
+    pub(super) fn check_deliveries(
+        &self,
+        session: &CompilerSession,
+        b: &mut LogicBudget,
+    ) -> Result<usize, F> {
+        let start = b.remaining();
+        let mut analysis = None;
+        for (path, view) in self.providers.iter().flat_map(|p| p.modules()) {
+            if view.summary().contracts().packages.is_empty() {
+                continue;
+            }
+            if analysis.is_none() {
+                analysis = Some(
+                    session
+                        .analyze(self.app.logical_name())
+                        .map_err(|_| F::Application)?,
+                );
+            }
+            let a = analysis.as_ref().ok_or(F::Application)?;
+            self.preview
+                .checked_evidence_identity(a)
+                .ok_or(F::Application)?;
+            let current = a.public_module_summary(path).map_err(|_| F::Application)?;
+            let functions = self
+                .preview
+                .verification()
+                .ok_or(F::Application)?
+                .functions();
+            let (effects, exits) =
+                crate::interface_contract::module_effects(a, &current, functions, b)
+                    .map_err(|_| F::Application)?;
+            if &current != view.summary() || &effects != view.effects() || exits != view.exits {
+                return Err(F::Application);
+            }
+        }
+        Ok(start - b.remaining())
+    }
+
     /// Direct split/merge and joint tree transfer additionally require the
     /// physical carrier ledger. Scalar projections require private substitution.
-    pub(super) fn check_migrated(&self) -> Result<Option<LinkedReport>, F> {
+    pub(super) fn check_migrated(&self, b: &mut LogicBudget) -> Result<Option<LinkedReport>, F> {
         let caller = self.app.protocols().ok_or(F::Caller)?;
         if caller.relations.is_empty()
             && !caller
@@ -49,7 +89,6 @@ impl LinkedApplication<'_> {
         if !self.relays.is_empty() {
             return Err(F::Unsupported);
         }
-        let b = &mut LogicBudget::default();
         self.check_routes(caller.clone(), b, b.remaining(), true)
             .map(Some)
     }

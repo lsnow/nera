@@ -47,6 +47,10 @@ impl SourceCost {
             ..Self::default()
         };
         let mut spans: Vec<_> = ast.helpers.iter().map(|h| h.span).collect();
+        for d in &ast.deliveries {
+            spans.push(d.span);
+            s.ensures += d.equations.len();
+        }
         if let Some(p) = &ast.protocol {
             spans.push(p.span);
             s.predicates += p.states.len();

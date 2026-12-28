@@ -9,6 +9,7 @@ mod boolean;
 mod boolean_equivalence;
 mod boolean_normalize;
 mod capture_join;
+pub mod delivery;
 mod evaluation;
 pub(crate) mod facts;
 pub mod inductive;

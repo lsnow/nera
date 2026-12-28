@@ -36,6 +36,7 @@ fn fixture(
         &ast,
         caller.assumptions(),
         &mut ModuleDiagnostic::new(ModuleReason::Unsupported),
+        false,
     )
     .unwrap();
     let m = &caller.assumptions()[lib];
@@ -59,6 +60,63 @@ fn fixture(
     assert_eq!(
         imports.migrate(caller.assumptions(), &mut LogicBudget::default(), true),
         Err(Failure::Disagreement(Box::new(key)))
+    );
+}
+
+#[test]
+fn by_value_imports_start_without_a_legacy_action_and_replay_the_same_public_plan() {
+    let db = |name: &str, text: &str| {
+        SourceDatabase::new(vec![SourceInput::new(
+            name,
+            SourceFile::from_text(format!("{name}.nera"), text),
+        )])
+        .unwrap()
+    };
+    let p = CompilerSession::new(
+        db(
+            "splice",
+            include_str!("../../../../../spec/cases/modules/intrusive/splice.nera"),
+        ),
+        Default::default(),
+    )
+    .unwrap()
+    .verify_provider("splice")
+    .unwrap();
+    let c = CompilerSession::modules(
+        db(
+            "exchange",
+            include_str!("../../../../../spec/cases/modules/intrusive/exchange.nera"),
+        ),
+        Default::default(),
+        "exchange::main",
+    )
+    .unwrap();
+    let a = c.verify_caller("exchange", &[p.root()]).unwrap();
+    let input = c.input("exchange").unwrap();
+    let src = input.source();
+    let ast = parser::parse(src, lex(src).tokens(), true).unwrap().ast;
+    let imports = |direct| {
+        Imports::resolve(
+            &ast,
+            a.assumptions(),
+            &mut ModuleDiagnostic::new(ModuleReason::Unsupported),
+            direct,
+        )
+        .unwrap()
+    };
+    let mut current = imports(true);
+    let old = imports(false);
+    assert!(current.actions.is_empty());
+    assert_eq!(current.pending.len(), 6);
+    let ops = current
+        .migrate(a.assumptions(), &mut LogicBudget::default(), true)
+        .unwrap();
+    assert_eq!(current.actions, old.actions);
+    assert_eq!(ops, a.protocols().unwrap().operations);
+    assert!(
+        imports(true)
+            .migrate(a.assumptions(), &mut LogicBudget::default(), false)
+            .is_err()
     );
 }
 

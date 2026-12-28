@@ -614,6 +614,62 @@ impl Context<'_> {
         }
         Ok(())
     }
+    // The import projection has already fixed the joint domain and result
+    // order. Consume each proof binding once. Additional/fewer proof tokens
+    // do not model allocation/release by the callee.
+    fn product(
+        &mut self,
+        inputs: &[usize],
+        args: &[AstExpression],
+        outputs: &[(usize, String)],
+        span: ByteSpan,
+        out: &mut Vec<AstStatement>,
+    ) -> Result<()> {
+        if inputs.len() != args.len()
+            || args
+                .iter()
+                .any(|a| outputs.iter().any(|(_, n)| name(a) == Some(n)))
+        {
+            return Err(reject("unbound package argument"));
+        }
+        for (i, (dest, n)) in outputs.iter().enumerate() {
+            if let Some(arg) = args.get(i) {
+                self.action(
+                    inputs[i],
+                    Action::PackageMove(*dest),
+                    std::slice::from_ref(arg),
+                    Some(n.clone()),
+                    span,
+                    out,
+                )?;
+            } else {
+                self.action(
+                    *dest,
+                    Action::PackageCreate,
+                    &[],
+                    Some(n.clone()),
+                    span,
+                    out,
+                )?;
+            }
+        }
+        for (arg, ty) in args.iter().zip(inputs).skip(outputs.len()) {
+            let owner = name(arg).ok_or(reject("expected a named package"))?;
+            if self.tokens.get(owner) != Some(ty) || !self.owned.remove(owner) {
+                self.d.target(&self.calls.last().unwrap().target);
+                self.d.primary = Some(arg.span);
+                return Err(reject("expected a live package of the declared type"));
+            }
+            out.push(AstStatement {
+                kind: S::Free {
+                    pointer: owner.into(),
+                },
+                span,
+            });
+        }
+        Ok(())
+    }
+
     fn action(
         &mut self,
         protocol: usize,
@@ -729,80 +785,20 @@ impl Context<'_> {
                     out,
                 )?;
             }
-            (Action::TreeTransfer(product), [_, _], Some(n)) => {
-                // Both original roots move into the result in parameter order.
-                // The branch choice never grants an extra owner to the client.
-                for (i, arg) in args.iter().enumerate() {
-                    self.action(
-                        protocol,
-                        Action::PackageMove(protocol),
-                        std::slice::from_ref(arg),
-                        Some(format!("$part{i}${n}")),
-                        span,
-                        out,
-                    )?;
-                }
+            (Action::TreeTransfer(product), [_, _], Some(n))
+            | (Action::TreePair(product), [], Some(n))
+            | (Action::PackageSplit(product), [_], Some(n)) => {
+                let outputs = self.imports.products[product]
+                    .1
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, part))| (*part, format!("$part{i}${n}")))
+                    .collect::<Vec<_>>();
+                self.product(&vec![protocol; args.len()], args, &outputs, span, out)?;
                 self.products.insert(n, product);
             }
-            (Action::TreePair(product), [], Some(n)) => {
-                self.products.insert(n.clone(), product);
-                for (i, (_, part)) in self.imports.products[product].1.iter().enumerate() {
-                    self.action(
-                        *part,
-                        Action::PackageCreate,
-                        &[],
-                        Some(format!("$part{i}${n}")),
-                        span,
-                        out,
-                    )?;
-                }
-            }
-            (Action::PackageSplit(product), [arg], Some(n)) => {
-                let [(_, base), (_, extra)] = &self.imports.products[product].1;
-                self.products.insert(n.clone(), product);
-                self.action(
-                    protocol,
-                    Action::PackageMove(*base),
-                    std::slice::from_ref(arg),
-                    Some(format!("$part0${n}")),
-                    span,
-                    out,
-                )?;
-                // The extra *proof token* represents an existing part of the
-                // input; its carrier is not a fresh provider allocation.
-                self.action(
-                    *extra,
-                    Action::PackageCreate,
-                    &[],
-                    Some(format!("$part1${n}")),
-                    span,
-                    out,
-                )?;
-            }
-            (Action::PackageMerge { second, dest }, [arg, other], Some(n)) => {
-                // Neither source argument can refer to the new result binding.
-                if name(other) == Some(&n) {
-                    return Err(reject("unbound package argument"));
-                }
-                self.action(
-                    protocol,
-                    Action::PackageMove(dest),
-                    std::slice::from_ref(arg),
-                    Some(n),
-                    span,
-                    out,
-                )?;
-                let owner = name(other).ok_or(reject("expected a named package"))?;
-                if self.tokens.get(owner) != Some(&second) || !self.owned.remove(owner) {
-                    self.d.target(&self.calls[idx].target);
-                    self.d.primary = Some(other.span);
-                    return Err(reject("expected a live package of the declared type"));
-                }
-                // Retire only the redundant proof token: the provider exit
-                // transports both groups into the result and frees neither.
-                out.push(statement(S::Free {
-                    pointer: owner.into(),
-                }));
+            (Action::PackageMerge { second, dest }, [_, _], Some(n)) => {
+                self.product(&[protocol, second], args, &[(dest, n)], span, out)?;
             }
             (Action::PackageMove(_) | Action::PackageRelease, [arg], Some(n)) => {
                 let owner = name(arg).ok_or(reject("expected a named package"))?;

@@ -330,6 +330,25 @@ The CLI commands above use both sources. The [session tests](../tests/intrusive/
 verify the client without the provider's source, then link and replay the
 application against the verified implementation.
 
+## Finite package delivery
+
+[splice](../spec/cases/modules/intrusive/splice.nera) declares that `remove`
+returns the original `q.first` in `result.item.node`. The other two nodes
+stay in `result.rest`. The [exchange client](../spec/cases/modules/intrusive/exchange.nera)
+inserts that node into a different list without accessing private fields.
+
+The [delivery tests](../tests/stage9_modules/delivery.rs) verify the provider
+and client separately, then link the actual sources. They also show why
+returning a different node with the same value fails the proof.
+
+```sh
+cargo test -p nera --test stage9_modules -- delivery::
+```
+
+See [finite package delivery](../docs/language-spec.md#finite-package-delivery)
+for the declaration rules and the distinction between issuance and closed
+program verification.
+
 ## Parent-linked trees
 
 The [garden client](../spec/cases/modules/intrusive/garden.nera) passes two

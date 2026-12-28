@@ -38,6 +38,9 @@ pub(super) struct Protocol {
 }
 type Product = (Key, [(String, usize); 2]);
 pub(super) struct Imports {
+    /// Issued functions awaiting direct product projection. No legacy
+    /// action is constructed for these in the production application.
+    pending: BTreeMap<Key, String>,
     pub protocols: Vec<Protocol>,
     pub products: Vec<Product>,
     pub words: BTreeMap<String, (Key, Option<crate::session::protocol::Computation>)>,
@@ -50,6 +53,7 @@ impl Imports {
         ast: &AstFile,
         authorized: &BTreeMap<String, ImportAssumption>,
         d: &mut ModuleDiagnostic,
+        direct: bool,
     ) -> Result<Self> {
         let mut symbols = BTreeSet::new();
         let mut modules = BTreeSet::new();
@@ -158,6 +162,7 @@ impl Imports {
             };
             products.push((key, [component(&parts[0])?, component(&parts[1])?]));
         }
+        let mut pending = BTreeMap::new();
         let mut actions = BTreeMap::new();
         let mut words = BTreeMap::new();
         let mut capacity = 1;
@@ -170,6 +175,24 @@ impl Imports {
                         module.computations.get(&f.identity).cloned(),
                     ),
                 );
+                continue;
+            }
+            if direct && f.parameters.iter().chain([&f.result]).any(|t| {
+                matches!(t, Ty::Nominal(k) if module.summary.contracts().packages.contains(k))
+            }) {
+                let imported = |k: &Key| module.summary.contracts().packages.contains(k)
+                    && protocols.iter().any(|p| p.predicate.is_none() && &p.nominal == k);
+                if !module.summary.contracts().functions.get(&f.identity).is_some_and(|c| plain_signature(f, c))
+                    || !f.parameters.iter().all(|ty| matches!(ty, Ty::Nominal(k) if imported(k)))
+                    || !match &f.result {
+                        Ty::Integer(I::U64) => true,
+                        Ty::Nominal(k) => imported(k) || products.iter().any(|(p,_)| p == k),
+                        _ => false,
+                    } {
+                    d.target(&f.identity);
+                    return Err(Error::Import(local.into()));
+                }
+                pending.insert(f.identity.clone(), local.into());
                 continue;
             }
             if let Some(op) = data.operation(f, module, &protocols) {
@@ -188,10 +211,15 @@ impl Imports {
             }
             actions.insert(local.into(), (f.identity.clone(), index, action));
         }
-        if actions.is_empty() && words.is_empty() && data.operations.is_empty() {
+        if pending.is_empty()
+            && actions.is_empty()
+            && words.is_empty()
+            && data.operations.is_empty()
+        {
             return Err(reject("missing authorized operations"));
         }
         Ok(Self {
+            pending,
             protocols,
             products,
             words,
@@ -268,6 +296,18 @@ pub(super) fn upper_bound(clause: &Clause) -> bool {
         Term::Observe(Observation::Entry(1) | Observation::Value(Parameter(1)))
     )
 }
+fn plain_signature(f: &InterfaceFunction, c: &FunctionContract) -> bool {
+    c.predicates.is_empty()
+        && c.requires.is_empty()
+        && c.ensures.is_empty()
+        && c.reads.is_none()
+        && c.writes.is_none()
+        && c.entry_trust.is_empty()
+        && c.sealed_slice.is_none()
+        && f.calling_convention == crate::HirCallingConvention::Nera
+        && f.borrow_result.is_none()
+        && f.borrow_result_alternatives.is_empty()
+}
 fn package_action(
     f: &InterfaceFunction,
     m: &ImportAssumption,
@@ -275,16 +315,7 @@ fn package_action(
     products: &[Product],
     c: &FunctionContract,
 ) -> Option<(usize, Action)> {
-    if !c.requires.is_empty()
-        || !c.ensures.is_empty()
-        || c.reads.is_some()
-        || c.writes.is_some()
-        || !c.entry_trust.is_empty()
-        || c.sealed_slice.is_some()
-        || f.calling_convention != crate::HirCallingConvention::Nera
-        || f.borrow_result.is_some()
-        || !f.borrow_result_alternatives.is_empty()
-    {
+    if !plain_signature(f, c) {
         return None;
     }
     let e = m.effects.get(&f.identity)?;

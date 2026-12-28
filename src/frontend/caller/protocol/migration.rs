@@ -27,6 +27,7 @@ pub(crate) fn replay(
         &path,
         authorized,
         &mut ModuleDiagnostic::new(ModuleReason::Unsupported),
+        false,
         |imports| {
             projected = imports.migrate(authorized, budget, false);
             projected
@@ -52,6 +53,7 @@ pub(crate) fn replay(
 
 #[derive(PartialEq, Eq)]
 enum Recipe {
+    Pending,
     Word(Option<public::Computation>),
     Linear(usize, Action),
     Data(data::Operation),
@@ -64,8 +66,12 @@ impl Imports {
         install: bool,
     ) -> StdResult<BTreeMap<Key, Operation>, Failure> {
         use std::mem::take;
-        let count = self.actions.len() + self.words.len() + self.data.operations.len();
+        let count =
+            self.pending.len() + self.actions.len() + self.words.len() + self.data.operations.len();
         let mut expected = BTreeMap::new();
+        for (key, local) in take(&mut self.pending) {
+            expected.insert(key, (local, Recipe::Pending));
+        }
         for (name, (key, i, a)) in take(&mut self.actions) {
             expected.insert(key, (name, Recipe::Linear(i, a)));
         }
@@ -103,10 +109,17 @@ impl Imports {
             op.bind_computation(f, m.computations.get(&key), budget)?;
             let proposed = self
                 .recipe(&op, f, m)
-                .filter(|new| new == &original)
+                .filter(|new| {
+                    if original == Recipe::Pending {
+                        install
+                    } else {
+                        new == &original
+                    }
+                })
                 .ok_or_else(|| Failure::Disagreement(Box::new(key.clone())))?;
             out.insert(key.clone(), op);
             match if install { proposed } else { original } {
+                Recipe::Pending => return Err(Failure::Unsupported),
                 Recipe::Word(relation) => {
                     self.words.insert(local, (key, relation));
                 }

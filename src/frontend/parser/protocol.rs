@@ -18,7 +18,47 @@ pub(in crate::frontend) struct Operation {
     pub ensures: Vec<(String, String)>,
     pub span: ByteSpan,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::frontend) struct Delivery {
+    pub function: String,
+    pub equations: Vec<(Vec<String>, String, String)>,
+    pub span: ByteSpan,
+}
 impl Parser<'_, '_> {
+    pub(super) fn parse_delivery(&mut self) -> Result<Delivery, FrontendFailure> {
+        use Punctuation::*;
+        let start = self.bump().span().start();
+        let function = self.protocol_identifier()?;
+        self.expect_punctuation(LeftBrace, "expected delivery equations")?;
+        let mut equations = vec![];
+        while !self.at_punctuation(RightBrace) {
+            if equations.len() == crate::predicate_logic::MAX_PREDICATE_PARAMETERS {
+                return Err(FrontendFailure::unsupported(
+                    self.current().span(),
+                    "too many delivery equations",
+                ));
+            }
+            self.expect(TokenKind::Keyword(Keyword::Result), "expected result path")?;
+            self.expect_punctuation(Dot, "expected result field")?;
+            let mut output = vec![self.protocol_identifier()?];
+            if self.at_punctuation(Dot) {
+                self.bump();
+                output.push(self.protocol_identifier()?);
+            }
+            self.expect_punctuation(EqualEqual, "expected `==` between owner paths")?;
+            let input = self.protocol_identifier()?;
+            self.expect_punctuation(Dot, "expected input field")?;
+            let field = self.protocol_identifier()?;
+            self.expect_punctuation(Semicolon, "expected `;` after delivery equation")?;
+            equations.push((output, input, field));
+        }
+        Ok(Delivery {
+            function,
+            equations,
+            span: span(start, self.bump().span().end()),
+        })
+    }
+
     fn protocol_identifier(&mut self) -> Result<String, FrontendFailure> {
         let tok = self.expect(TokenKind::Identifier, "expected protocol identifier")?;
         Ok(self.identifier_text(tok))

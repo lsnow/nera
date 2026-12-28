@@ -1,6 +1,6 @@
-//! Read-only boundary resource flow for a restricted set of checked programs.
-//! Neither the public exit vocabulary nor the call registry consumes this view.
-//! The only input is an immutable preview, never a caller-supplied summary.
+//! Boundary resource flow for a restricted set of checked programs. The
+//! public view is read-only. Private delivery checking also uses the physical
+//! projection before issuance, with the original function's frozen returns.
 mod call;
 mod flow;
 #[cfg(test)]
@@ -158,6 +158,34 @@ pub fn observe(
 }
 
 type Inputs<'a> = BTreeMap<&'a ResourceName, Role>;
+
+/// A permutation of stored leaves cannot pay for the surrounding storage.
+/// Match both sides of each indirect binding and every actual return index.
+pub(crate) fn product_abi(
+    body: &FunctionSummary,
+    abi: &VirAbiSignature,
+    returns: &[FunctionReturnState],
+) -> bool {
+    let Ok((inputs, outcomes)) = project(body, abi, returns) else {
+        return false;
+    };
+    outcomes.iter().all(|outcome| {
+        outcome.partition == Partition::Ordinary
+            && outcome.destinations.len() == inputs.len()
+            && inputs.iter().all(
+                |(name, role)| match (role, outcome.destinations.get(name)) {
+                    (
+                        Role::ArgumentStorage(_) | Role::ResultStorage(_),
+                        Some(Destination::Storage { .. }),
+                    ) => true,
+                    (Role::Owner(_), Some(Destination::Stored { buffer, .. })) => {
+                        matches!(inputs.get(buffer), Some(Role::ResultStorage(_)))
+                    }
+                    _ => false,
+                },
+            )
+    })
+}
 
 fn project<'a>(
     body: &'a FunctionSummary,

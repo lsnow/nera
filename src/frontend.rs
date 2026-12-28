@@ -167,6 +167,7 @@ pub struct AstFile {
     predicates: Vec<AstPredicate>,
     helpers: Vec<AstHelper>,
     protocol: Option<parser::protocol::Declaration>,
+    deliveries: Vec<parser::protocol::Delivery>,
     structs: Vec<AstStruct>,
     enums: Vec<AstEnum>,
     functions: Vec<AstFunction>,

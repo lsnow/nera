@@ -225,7 +225,7 @@ fn representation_and_formal_origins_survive_lowering_and_raw_tables_are_revalid
     let p = h.specs().protocol.as_ref().unwrap();
     let unit = out.vir().unwrap().as_unit();
     let q = unit.specs.protocol.as_ref().unwrap();
-    assert_eq!(h.version(), HirVersion::V70);
+    assert_eq!(h.version(), HirVersion::V71);
     assert_eq!(unit.version, VirUnitVersion::V75);
     assert_eq!(
         unit.source_map

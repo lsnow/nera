@@ -212,6 +212,10 @@ a claim between calls without seeing an opaque library's internal fields.
 The module example uses two claims with the same numeric value that cannot
 be returned to each other's issuer.
 
+The [package delivery example](examples/README.md#finite-package-delivery)
+shows how a library proves which original node it hands to a client. Provider
+issuance and linking check the mapping even when two nodes store equal values.
+
 The [dynamic region examples](examples/README.md#dynamic-regions) borrow
 multiple parts of the same allocation for writing. They cover adjacent or
 separated slices, blocks, matrix rows and columns, three-way scatter/gather,

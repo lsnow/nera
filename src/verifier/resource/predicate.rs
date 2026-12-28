@@ -21,6 +21,7 @@ mod matching;
 mod memory_observation;
 mod observation_frame;
 mod parameter_join;
+#[cfg(test)]
 mod repartition;
 mod representation;
 mod storage;

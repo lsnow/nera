@@ -49,9 +49,66 @@ fn split_and_merge_require_each_actual_slot_and_footprint_in_every_world() {
                 parts.push(hir.layout_of(hir.field(field.field).unwrap().ty).unwrap());
             }
         }
-        let check = |s: &FunctionSummary| audit(s, abi, &inputs, Some(output), &parts);
+        let declaration = &hir.specs().deliveries[&hir.functions()[id.get() as usize].id];
+        let check = |s: &FunctionSummary| {
+            let legacy = audit(s, abi, &inputs, Some(output), &parts);
+            let projected = prove(
+                s,
+                abi,
+                &inputs,
+                Some(output),
+                &parts,
+                Some(declaration),
+                &mut Default::default(),
+            );
+            assert_eq!(projected, legacy);
+            projected
+        };
         let s = preview.verification().unwrap().functions()[&id].summary();
         assert_eq!(check(s).unwrap().0, exit);
+        let returns = preview.verification().unwrap().functions()[&id]
+            .cfg()
+            .returns();
+        let valid = |summary: &FunctionSummary| {
+            crate::verifier::summary::transition::product_abi(summary, abi, returns)
+        };
+        assert!(valid(s));
+        for change in 0..4 {
+            let mut bad = s.clone();
+            let Knowledge::Known(alts) = &mut bad.normal_returns else {
+                panic!()
+            };
+            let world = &mut alts[0].worlds[0];
+            match change {
+                0 => world.return_evidence += 1,
+                1 => world.values.swap(0, 1),
+                2 => {
+                    world.values.pop();
+                }
+                _ => {
+                    world.values[0].value = world.values[1].value.clone();
+                }
+            }
+            assert!(!valid(&bad));
+        }
+        use crate::predicate_logic::{LogicBudget, MAX_SUBSTITUTION_NODES};
+        let run = |n| {
+            let mut budget = LogicBudget::default();
+            budget.charge(MAX_SUBSTITUTION_NODES - n).unwrap();
+            let result = prove(
+                s,
+                abi,
+                &inputs,
+                Some(output),
+                &parts,
+                Some(declaration),
+                &mut budget,
+            );
+            (result, n - budget.remaining())
+        };
+        let (_, cost) = run(MAX_SUBSTITUTION_NODES);
+        assert_eq!(run(cost).0, check(s));
+        assert!(run(cost - 1).0.is_none());
         let out = buffer(&abi.results()[0]).unwrap();
         let last = buffer(abi.parameters().last().unwrap()).unwrap();
         let mut partial = s.clone();

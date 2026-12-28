@@ -244,6 +244,38 @@ fn repartition_rolls_back_the_first_fold_if_the_second_owner_has_no_permission()
             .all(|o| o.obligation.status() == ObligationStatus::Proven)
     );
     assert_eq!(complete.predicate_instances().len(), 2);
+    // Historical partition is available only in test builds. Neither it
+    // nor an endpoint from it is used in production.
+    let module = unit
+        .source_map
+        .source_span_for_origin(unit.specs.predicates()[actions[2].predicate.get() as usize].origin)
+        .unwrap()
+        .source
+        .get();
+    let folds = decode_folds(unit, &[&actions[2], &actions[3]], module).unwrap();
+    assert_eq!(input.repartition_links(&folds).unwrap(), complete);
+    use crate::predicate_logic::{LogicBudget, MAX_SUBSTITUTION_NODES};
+    let mut budget = LogicBudget::default();
+    assert_eq!(
+        input
+            .fold_product(&unit.memory, &folds, &mut budget)
+            .unwrap(),
+        complete
+    );
+    let cost = MAX_SUBSTITUTION_NODES - budget.remaining();
+    for n in [cost - 1, cost] {
+        let mut budget = LogicBudget::default();
+        budget.charge(MAX_SUBSTITUTION_NODES - n).unwrap();
+        let mut pending = input.clone();
+        let result = pending.try_replace(|s| s.fold_product(&unit.memory, &folds, &mut budget));
+        if n < cost {
+            assert_eq!(result, Err(PredicateError::Budget));
+            assert_eq!(pending, input);
+        } else {
+            assert_eq!(result, Ok(()));
+            assert_eq!(pending, complete);
+        }
+    }
     let mut replay = complete.clone();
     let duplicate = apply_unit(unit, at, &mut replay).unwrap();
     assert!(
@@ -252,6 +284,25 @@ fn repartition_rolls_back_the_first_fold_if_the_second_owner_has_no_permission()
             .all(|o| o.obligation.status() != ObligationStatus::Proven)
     );
     assert_eq!(replay, complete);
+    // Re-run with a third, unrelated folded owner at the same boundary.
+    let framed = text.replace("let h=alloc<Node>(1);", "let z=alloc<Node>(1); z.value=12; z.prev=null<Node>(); z.next=null<Node>(); fold Detached(z); let h=alloc<Node>(1);")
+        .replace("return 0;", "unfold Detached(z); free(z); finish Detached(z); return 0;");
+    let source = crate::SourceFile::from_text("framed.nera", &framed);
+    let output = crate::analyze(&source);
+    let framed = output.vir().unwrap().as_unit();
+    let actions = framed.specs.predicate_actions();
+    let mut state = before(framed, actions[3].location);
+    let snapshot = state.clone();
+    let folds = decode_folds(framed, &[&actions[3], &actions[4]], module).unwrap();
+    let legacy = snapshot.repartition_links(&folds).unwrap();
+    let findings = apply_unit(framed, actions[3].location, &mut state).unwrap();
+    assert!(
+        findings
+            .iter()
+            .all(|o| o.obligation.status() == ObligationStatus::Proven)
+    );
+    assert_eq!(state, legacy);
+    assert_eq!(state.predicate_instances().len(), 3);
     let mut broken = input;
     let Some(AbstractValue::Permission(p)) = broken.value(owner).copied() else {
         panic!()

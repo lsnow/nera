@@ -82,6 +82,7 @@ fn typed_spec_tables() -> HirProgramTables {
     let u64_ty = type_id(&base, HirTypeKind::Integer(nera::HirIntegerType::U64));
 
     tables.specs = HirSpecEnvironment {
+        deliveries: Default::default(),
         helpers: vec![],
         protocol: None,
         helper_applications: vec![],

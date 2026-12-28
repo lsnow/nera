@@ -104,3 +104,16 @@ requires Detached(item.node);
     free(a); finish Detached(a);
     return value;
 }
+
+// Private equations for issuing the two public operations. These name
+// original owners, not their values or the storage carrying the result.
+delivery remove {
+    result.rest.head == q.head;
+    result.rest.last == q.last;
+    result.item.node == q.first;
+}
+delivery insert {
+    result.head == q.head;
+    result.first == item.node;
+    result.last == q.last;
+}

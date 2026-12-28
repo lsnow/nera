@@ -4,6 +4,7 @@ mod auxiliary;
 mod body_validation;
 mod borrow_inference;
 mod contract_resources;
+mod delivery;
 mod ids;
 mod lifetimes;
 mod local_spec;
@@ -904,6 +905,9 @@ impl Elaborator {
             specs: std::mem::replace(&mut self.specs, HirSpecEnvironment::empty()),
         };
         for (i, file) in files.iter().enumerate() {
+            for d in &file.deliveries {
+                delivery::declare(&mut tables, HirModuleId::new(i as u32), d)?;
+            }
             if let Some(decl) = &file.protocol {
                 let module = HirModuleId::new(i as u32);
                 if tables.specs.protocol.is_some()

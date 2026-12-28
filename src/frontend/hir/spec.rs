@@ -303,6 +303,9 @@ pub struct HirSpecLoopInvariant {
 /// Separate pure-term and assertion arenas owned by one HIR program.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HirSpecEnvironment {
+    /// Private issuance obligations, never assumptions for a function body.
+    pub deliveries:
+        std::collections::BTreeMap<HirFunctionId, crate::predicate_logic::delivery::Equation>,
     pub protocol: Option<
         crate::predicate_logic::protocol::Protocol<
             super::HirTypeId,
@@ -328,6 +331,7 @@ impl HirSpecEnvironment {
     #[must_use]
     pub const fn empty() -> Self {
         Self {
+            deliveries: std::collections::BTreeMap::new(),
             protocol: None,
             helpers: Vec::new(),
             helper_applications: Vec::new(),

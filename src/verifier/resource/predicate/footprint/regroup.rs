@@ -6,8 +6,7 @@ use algebra::{Boundary, Flow, ResourceDelta, physical::Premise};
 
 type Fold = (PredicateHolder, PredicateDefinition, Vec<PredicateBinding>);
 impl ResourceState {
-    /// The old CFG transition supplies only the comparison endpoint. Rebuild
-    /// from the raw post-instruction state, with normal fold evidence checks.
+    /// Replay the product independently of the frozen endpoint.
     pub(in crate::verifier) fn regroup(
         &self,
         memory: &VirMemorySchema,
@@ -16,6 +15,33 @@ impl ResourceState {
         ordinal: usize,
         b: &mut LogicBudget,
     ) -> Result<Premise, E> {
+        // This standalone target describes the whole direct state. The
+        // production cut also accepts an independently preserved frame.
+        let ledger = &self.predicates;
+        if ledger.len() != ledger.finite.len()
+            || !ledger.sealed_inductive.is_empty()
+            || ledger.extraction.is_some()
+        {
+            return Err(E::Unsupported);
+        }
+        let sources = ledger.finite.keys().copied().collect();
+        let (rebuilt, mut premise) = self.rebuild_product(memory, &sources, folds, ordinal, b)?;
+        self.check_complete(&mut premise.input, b)?;
+        rebuilt.check_complete(&mut premise.output, b)?;
+        if &rebuilt != expected {
+            return Err(E::Effect);
+        }
+        Ok(premise)
+    }
+
+    pub(in crate::verifier::resource::predicate) fn rebuild_product(
+        &self,
+        memory: &VirMemorySchema,
+        sources: &BTreeSet<PredicateHolder>,
+        folds: &[Fold],
+        ordinal: usize,
+        b: &mut LogicBudget,
+    ) -> Result<(Self, Premise), E> {
         let mut bindings = BTreeMap::new();
         let mut destinations = BTreeSet::new();
         for (holder, def, args) in folds {
@@ -33,11 +59,11 @@ impl ResourceState {
                 }
             }
         }
-        let input = self.direct_product(memory, &bindings, false, b)?;
+        let input = self.direct_product(memory, sources, &bindings, false, b)?;
         let mut rebuilt = self.transition_candidate();
-        // direct_product proved complete coverage of *all* finite holders.
-        // Removing these open records releases no storage and grants no SSA.
-        rebuilt.predicates.finite.clear();
+        for h in sources {
+            rebuilt.predicates.finite.remove(h);
+        }
         for (holder, def, args) in folds {
             let effect = PredicateEffect::Fold {
                 holder: *holder,
@@ -48,10 +74,7 @@ impl ResourceState {
             check_predicate_evidence(&rebuilt, &proof).map_err(|_| E::Effect)?;
             rebuilt = proof.output;
         }
-        let output = rebuilt.direct_product(memory, &bindings, true, b)?;
-        if &rebuilt != expected {
-            return Err(E::Effect);
-        }
+        let output = rebuilt.direct_product(memory, &destinations, &bindings, true, b)?;
         let mut flows = Vec::new();
         for (&source, owner) in &input.owners {
             let new = output.owners.get(&source).ok_or(E::Source(source))?;
@@ -70,33 +93,33 @@ impl ResourceState {
             returned_buffers: BTreeMap::new(),
             invalidated: BTreeSet::new(),
         };
-        Ok(Premise {
-            at: Boundary::Local(ordinal),
-            input,
-            output,
-            required,
-            released: BTreeSet::new(),
-        })
+        Ok((
+            rebuilt,
+            Premise {
+                at: Boundary::Local(ordinal),
+                input,
+                output,
+                required,
+                released: BTreeSet::new(),
+            },
+        ))
     }
 
     fn direct_product(
         &self,
         memory: &VirMemorySchema,
+        holders: &BTreeSet<PredicateHolder>,
         bindings: &BTreeMap<VirValueId, PredicateBinding>,
         closed: bool,
         b: &mut LogicBudget,
     ) -> Result<ResourceFootprint, E> {
-        let ledger = &self.predicates;
-        if ledger.finite.is_empty()
-            || ledger.len() != ledger.finite.len()
-            || !ledger.sealed_inductive.is_empty()
-            || ledger.extraction.is_some()
-        {
+        if holders.is_empty() {
             return Err(E::Unsupported);
         }
         let mut out = ResourceFootprint::default();
         let mut used = BTreeSet::new();
-        for (&holder, p) in &ledger.finite {
+        for &holder in holders {
+            let p = self.predicates.finite.get(&holder).ok_or(E::Storage)?;
             algebra::charge(b, 1 + p.resources.len())?;
             if p.folded != closed
                 || p.resources.is_empty()
@@ -167,12 +190,15 @@ impl ResourceState {
         if used.len() != bindings.len() {
             return Err(E::Storage);
         }
+        Ok(out)
+    }
+
+    fn check_complete(&self, out: &mut ResourceFootprint, b: &mut LogicBudget) -> Result<(), E> {
         for (&id, a) in self.allocations() {
             if a.ownership() != OwnershipState::Unowned && !out.owners.contains_key(&id) {
                 return Err(E::Source(id));
             }
         }
-        out.loans_from(self, b)?;
-        Ok(out)
+        out.loans_from(self, b)
     }
 }

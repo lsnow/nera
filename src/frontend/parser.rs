@@ -88,6 +88,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let mut predicates = Vec::new();
         let mut helpers = Vec::new();
         let mut protocol = None;
+        let mut deliveries = vec![];
         let mut enums = Vec::new();
         let mut functions = Vec::new();
         while self.current().kind() != TokenKind::Eof {
@@ -96,6 +97,15 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 self.bump();
             }
             match self.current().kind() {
+                TokenKind::Identifier if self.current().raw(self.source) == b"delivery" => {
+                    if is_public || !module_input || module.is_none() {
+                        return Err(FrontendFailure::unsupported(
+                            self.current().span(),
+                            "expected a private module delivery",
+                        ));
+                    }
+                    deliveries.push(self.parse_delivery()?);
+                }
                 TokenKind::Identifier if self.current().raw(self.source) == b"protocol" => {
                     if protocol.is_some()
                         || !matches!(
@@ -192,6 +202,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 public,
                 predicates,
                 protocol,
+                deliveries,
                 helpers,
                 structs,
                 enums,

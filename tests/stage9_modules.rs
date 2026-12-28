@@ -12,6 +12,8 @@ mod buckets;
 mod composition;
 #[path = "stage9_modules/costs.rs"]
 mod costs;
+#[path = "stage9_modules/delivery.rs"]
+mod delivery;
 #[path = "stage9_modules/joint.rs"]
 mod joint;
 #[path = "stage9_modules/lemma.rs"]

@@ -6,6 +6,7 @@ use super::super::{
 };
 use super::*;
 use crate::{VirMemorySchema, predicate_logic::LogicBudget};
+mod product;
 mod regroup;
 
 impl ResourceState {

@@ -1,6 +1,8 @@
 //! Collapse offsets only *after* checking the complete group, including the
 //! indirect output buffer, separately for every normal world.
 use super::*;
+mod delivery;
+pub(super) use delivery::prove;
 #[cfg(test)]
 mod tests;
 use crate::verifier::summary::{
@@ -108,18 +110,45 @@ fn owners(
 // Restricted anchored splice: insert a complete group after the first
 // owner, preserving the order of both inputs. Splitting is its exact inverse.
 // Compare actual names, not just the union of the two groups.
+#[cfg(test)]
 fn splice(base: &[ResourceName], extra: &[ResourceName], whole: &[ResourceName]) -> bool {
     !base.is_empty()
         && !extra.is_empty()
         && base[..1].iter().chain(extra).chain(&base[1..]).eq(whole)
 }
 
-pub(super) fn audit(
+#[cfg(test)]
+fn audit(
     body: &FunctionSummary,
     abi: &VirAbiSignature,
     before: &[&HirLayout],
     after: Option<&HirLayout>,
     parts: &[&HirLayout],
+) -> Option<(SealedExit, ObservedEffects)> {
+    inspect(body, abi, before, after, parts, |groups, output| {
+        match (groups, parts) {
+            ([(_, whole)], [left, _]) => {
+                let (base, extra) = output.split_at_checked(left.fields.len())?;
+                splice(base, extra, whole).then_some(())
+            }
+            ([(_, base), (_, extra)], []) => splice(base, extra, output).then_some(()),
+            ([_], []) => Some(()),
+            _ => None,
+        }
+    })
+}
+
+type Group = (ResourceName, Vec<ResourceName>);
+
+/// Shared physical premises. Every world must also move the whole input
+/// storage, not merely return a permutation of values.
+fn inspect(
+    body: &FunctionSummary,
+    abi: &VirAbiSignature,
+    before: &[&HirLayout],
+    after: Option<&HirLayout>,
+    parts: &[&HirLayout],
+    mut check: impl FnMut(&[Group], &[ResourceName]) -> Option<()>,
 ) -> Option<(SealedExit, ObservedEffects)> {
     let exit = match (before, after, parts) {
         ([], Some(_), []) => SealedExit::PackageCreated,
@@ -215,14 +244,12 @@ pub(super) fn audit(
                 SealedExit::PackageCreated => {
                     output.iter().all(|n| matches!(n, ResourceName::Fresh(_)))
                 }
-                SealedExit::PackageReturned => {
+                SealedExit::PackageReturned
+                | SealedExit::PackageSplit
+                | SealedExit::PackageMerged => {
+                    check(&groups, &output)?;
                     output.into_iter().collect::<BTreeSet<_>>() == inputs
                 }
-                SealedExit::PackageSplit => {
-                    let (base, extra) = output.split_at_checked(parts[0].fields.len())?;
-                    splice(base, extra, &groups[0].1)
-                }
-                SealedExit::PackageMerged => splice(&groups[0].1, &groups[1].1, &output),
                 _ => false,
             };
             if !frees.is_empty() || !correct {

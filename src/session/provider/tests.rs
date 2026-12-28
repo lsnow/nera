@@ -41,7 +41,7 @@ fn earlier_protocol_and_summary_versions_are_not_the_current_issuance() {
         assert!(!p.matches_session(&session, "arena"));
     }
     p.versions = CompilerVersions::CURRENT;
-    p.versions.hir = crate::HirVersion::V69;
+    p.versions.hir = crate::HirVersion::V70;
     assert!(!p.matches_session(&session, "arena"));
     p.versions = CompilerVersions::CURRENT;
     p.versions.vir = crate::VirUnitVersion::V74;

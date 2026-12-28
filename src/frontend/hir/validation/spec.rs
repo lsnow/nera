@@ -16,6 +16,12 @@ mod assertions;
 pub(super) fn validate_specs(program: &HirProgram) -> Result<(), HirProgramValidationError> {
     let specs = program.specs();
     require(
+        super::super::delivery::validate(program),
+        "delivery",
+        0,
+        "invalid owner path equation",
+    )?;
+    require(
         super::super::protocol::validate(program),
         "protocol",
         0,

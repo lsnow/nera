@@ -46,26 +46,33 @@ pub(crate) fn verify(
             .map(|(p, r)| (p, Some(r)));
     }
     let mut plan = None;
-    let proof = verify_using(input, path, authorized, d, |imports| {
-        if input.entry().is_some() {
-            let mut budget = LogicBudget::default();
-            let start = budget.remaining();
-            budget.charge(1).map_err(|_| reject("protocol budget"))?;
-            let operations = imports
-                .migrate(authorized, &mut budget, true)
-                .map_err(|_| {
-                    reject("public resource protocol disagrees with the admitted import")
-                })?;
-            plan = Some(Report {
-                relations: BTreeMap::new(),
-                applications: vec![],
-                operations,
-                calls: 0,
-                logic_steps: start - budget.remaining(),
-            });
-        }
-        Ok(())
-    })?;
+    let proof = verify_using(
+        input,
+        path,
+        authorized,
+        d,
+        input.entry().is_some(),
+        |imports| {
+            if input.entry().is_some() {
+                let mut budget = LogicBudget::default();
+                let start = budget.remaining();
+                budget.charge(1).map_err(|_| reject("protocol budget"))?;
+                let operations = imports
+                    .migrate(authorized, &mut budget, true)
+                    .map_err(|_| {
+                        reject("public resource protocol disagrees with the admitted import")
+                    })?;
+                plan = Some(Report {
+                    relations: BTreeMap::new(),
+                    applications: vec![],
+                    operations,
+                    calls: 0,
+                    logic_steps: start - budget.remaining(),
+                });
+            }
+            Ok(())
+        },
+    )?;
     if let Some(report) = &mut plan {
         report.calls = proof.0.len();
     }
@@ -79,6 +86,7 @@ fn verify_using(
     path: &str,
     authorized: &BTreeMap<String, ImportAssumption>,
     d: &mut ModuleDiagnostic,
+    direct: bool,
     prepare: impl FnOnce(&mut Imports) -> Result<()>,
 ) -> Result<CallerProof> {
     let source = input.source();
@@ -98,14 +106,15 @@ fn verify_using(
         || !ast.enums.is_empty()
         || !ast.predicates.is_empty()
         || ast.protocol.is_some()
+        || !ast.deliveries.is_empty()
         || !ast.helpers.is_empty()
         || ast.functions.iter().any(|f| !f.generics.is_empty())
     {
         return Err(reject("expected a concrete sealed-interface caller"));
     }
     let declarations = ast.imports.clone();
-    let mut imports =
-        Imports::resolve(&ast, authorized, d).inspect_err(|_| d.import_sites(&declarations))?;
+    let mut imports = Imports::resolve(&ast, authorized, d, direct)
+        .inspect_err(|_| d.import_sites(&declarations))?;
     prepare(&mut imports)?;
     // A local grouping of imported coordinates is itself Copy. In particular,
     // never admit a local declaration that could hold an owner or view.
