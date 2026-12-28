@@ -17,6 +17,7 @@ use Error::Unsupported as reject;
 use std::collections::{BTreeMap, BTreeSet};
 type CallerProof = (Vec<ImportedCall>, Proof, Vec<(String, ByteSpan)>);
 mod lower;
+pub(crate) mod products;
 mod protocol;
 pub(crate) use protocol::migration::replay;
 mod relay;
@@ -30,6 +31,7 @@ fn frontend(e: FrontendFailure) -> Error {
 pub(crate) enum Proof {
     Delegate(Box<ImportAssumption>),
     Application(Box<crate::ProgramVerification>),
+    Products,
 }
 
 pub(crate) fn verify(
@@ -39,6 +41,10 @@ pub(crate) fn verify(
     d: &mut ModuleDiagnostic,
 ) -> Result<(CallerProof, Option<crate::session::protocol::Report>)> {
     use crate::{predicate_logic::LogicBudget, session::protocol::Report};
+    if authorized.values().any(|a| !a.relations.is_empty()) {
+        return products::verify(input, path, authorized, &mut LogicBudget::default())
+            .map(|(p, r)| (p, Some(r)));
+    }
     let mut plan = None;
     let proof = verify_using(input, path, authorized, d, |imports| {
         if input.entry().is_some() {
@@ -51,6 +57,8 @@ pub(crate) fn verify(
                     reject("public resource protocol disagrees with the admitted import")
                 })?;
             plan = Some(Report {
+                relations: BTreeMap::new(),
+                applications: vec![],
                 operations,
                 calls: 0,
                 logic_steps: start - budget.remaining(),
@@ -89,6 +97,7 @@ fn verify_using(
     if ast.module_name() != Some(path)
         || !ast.enums.is_empty()
         || !ast.predicates.is_empty()
+        || ast.protocol.is_some()
         || !ast.helpers.is_empty()
         || ast.functions.iter().any(|f| !f.generics.is_empty())
     {

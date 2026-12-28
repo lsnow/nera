@@ -11,6 +11,7 @@ use super::{AstConstExpression, AstGenericArgument, AstGenericParameter};
 use crate::lexer::{Keyword, Punctuation, Token, TokenKind};
 use crate::{ByteSpan, SourceFile};
 mod helper;
+pub(super) mod protocol;
 mod spec;
 
 /// A finite parser budget turns adversarial nesting into a diagnostic, not a process abort.
@@ -86,6 +87,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
         let mut structs = Vec::new();
         let mut predicates = Vec::new();
         let mut helpers = Vec::new();
+        let mut protocol = None;
         let mut enums = Vec::new();
         let mut functions = Vec::new();
         while self.current().kind() != TokenKind::Eof {
@@ -94,6 +96,20 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 self.bump();
             }
             match self.current().kind() {
+                TokenKind::Identifier if self.current().raw(self.source) == b"protocol" => {
+                    if protocol.is_some()
+                        || !matches!(
+                            (is_public, module_input, module.is_some()),
+                            (false, false, false) | (true, true, true)
+                        )
+                    {
+                        return Err(FrontendFailure::unsupported(
+                            self.current().span(),
+                            "expected one private local protocol or one public module protocol",
+                        ));
+                    }
+                    protocol = Some(self.parse_protocol()?);
+                }
                 TokenKind::Identifier if self.current().raw(self.source) == b"lemma" => {
                     if is_public {
                         return Err(FrontendFailure::unsupported(
@@ -175,6 +191,7 @@ impl<'source, 'tokens> Parser<'source, 'tokens> {
                 imports,
                 public,
                 predicates,
+                protocol,
                 helpers,
                 structs,
                 enums,

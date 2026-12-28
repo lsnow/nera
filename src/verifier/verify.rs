@@ -345,9 +345,14 @@ pub struct ProgramVerification {
     functions: BTreeMap<VirFunctionId, FunctionVerification>,
     diagnostics: Vec<VerifierDiagnostic>,
     trust_report: VerifierTrustReport,
+    protocol: Option<super::proof::linear::declared::Report>,
 }
 
 impl ProgramVerification {
+    pub fn local_protocol(&self) -> Option<&super::proof::linear::declared::Report> {
+        self.protocol.as_ref()
+    }
+
     #[must_use]
     pub const fn functions(&self) -> &BTreeMap<VirFunctionId, FunctionVerification> {
         &self.functions
@@ -380,6 +385,47 @@ pub fn verify_program(
     program: &ResolvedVirUnit<'_>,
     config: CfgAnalysisConfig,
 ) -> Result<ProgramVerification, VerificationError> {
+    verify_using(
+        program,
+        config,
+        None,
+        &mut crate::predicate_logic::LogicBudget::default(),
+    )
+}
+
+pub(super) fn verify_using(
+    program: &ResolvedVirUnit<'_>,
+    config: CfgAnalysisConfig,
+    explicit: Option<&super::proof::linear::declared::Guidance>,
+    budget: &mut crate::predicate_logic::LogicBudget,
+) -> Result<ProgramVerification, VerificationError> {
+    let pending = analyze(program, config)?;
+    let protocol = if pending.diagnostics.is_empty() {
+        super::proof::linear::declared::verify(program, &pending, config, explicit, budget)?
+    } else {
+        None
+    };
+    Ok(ProgramVerification {
+        protocol,
+        functions: pending.functions,
+        diagnostics: pending.diagnostics,
+        trust_report: pending.trust_report,
+    })
+}
+
+// Not a verification result. Only verify_using may publish after the final
+// protocol check. Preparing questions for manual evidence cannot do so.
+pub(super) struct Pending {
+    pub functions: BTreeMap<VirFunctionId, FunctionVerification>,
+    pub contracts: super::contract::InstantiatedContracts,
+    pub summaries: super::summary::SummaryRegistry,
+    diagnostics: Vec<VerifierDiagnostic>,
+    trust_report: VerifierTrustReport,
+}
+pub(super) fn analyze(
+    program: &ResolvedVirUnit<'_>,
+    config: CfgAnalysisConfig,
+) -> Result<Pending, VerificationError> {
     #[cfg(test)]
     crate::verification::scale_tests::assert_not_rendering();
     super::work::program();
@@ -485,7 +531,9 @@ pub fn verify_program(
         collect_trust_entries(program).ok_or(VerificationError::InvalidFinding)?;
     trust_entries.sort_by_key(|entry| (entry.finding(), entry.id()));
 
-    Ok(ProgramVerification {
+    Ok(Pending {
+        contracts,
+        summaries,
         functions,
         diagnostics,
         trust_report: VerifierTrustReport {
@@ -1248,6 +1296,11 @@ fn contract_suggestion(kind: ResourceObligationKind) -> Option<String> {
 /// Failure of verifier orchestration or its closed modular environment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VerificationError {
+    Protocol {
+        function: VirFunctionId,
+        origin: crate::VirOriginId,
+        error: super::proof::linear::Failure,
+    },
     Summary {
         function: VirFunctionId,
         error: super::summary::SummaryValidationError,
@@ -1272,6 +1325,7 @@ impl VerificationError {
             Self::ContractInstantiation
             | Self::InvalidFinding
             | Self::Cfg { .. }
+            | Self::Protocol { .. }
             | Self::Summary { .. } => None,
         }
     }
@@ -1280,6 +1334,16 @@ impl VerificationError {
 impl fmt::Display for VerificationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Protocol {
+                function,
+                origin,
+                error,
+            } => write!(
+                formatter,
+                "cannot verify local protocol for fn{} at origin{}: {error:?}",
+                function.get(),
+                origin.get()
+            ),
             Self::Summary { function, error } => {
                 write!(formatter, "cannot project fn{}: {error}", function.get())
             }
@@ -1304,9 +1368,10 @@ impl Error for VerificationError {
         match self {
             Self::Summary { error, .. } => Some(error),
             Self::Cfg { error, .. } => Some(error),
-            Self::UnsupportedCapability(_) | Self::ContractInstantiation | Self::InvalidFinding => {
-                None
-            }
+            Self::Protocol { .. }
+            | Self::UnsupportedCapability(_)
+            | Self::ContractInstantiation
+            | Self::InvalidFinding => None,
         }
     }
 }

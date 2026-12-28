@@ -498,6 +498,35 @@ fn lower_hir_specs(
         });
     }
 
+    if let Some(p) = &hir.specs().protocol {
+        use crate::predicate_logic::protocol::{Operation, Protocol};
+        let module = hir
+            .function_by_id(p.operations[0].function)
+            .ok_or_else(|| invalid_hir(p.origin))?
+            .module;
+        let origin = |s| spec_source_origin(module, s).ok_or_else(|| invalid_hir(s));
+        specs.protocol = Some(Protocol {
+            name: p.name.clone(),
+            states: p.states.clone(),
+            fragment: p.fragment.clone(),
+            owner: memory.access(p.owner, p.origin)?,
+            field: memory.field(p.field, p.origin)?,
+            words: p.words,
+            origin: origin(p.origin)?,
+            operations: p
+                .operations
+                .iter()
+                .map(|op| {
+                    Ok(Operation {
+                        function: VirFunctionId::new(op.function.get()),
+                        requires: op.requires.clone(),
+                        ensures: op.ensures.clone(),
+                        origin: origin(op.origin)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, FrontendFailure>>()?,
+        });
+    }
     for helper in &hir.specs().helpers {
         use crate::predicate_logic::{
             LogicType as T,
@@ -1104,6 +1133,18 @@ pub(super) fn spec_source_spans(hir: &HirProgram, module: crate::HirModuleId) ->
         .iter()
         .filter(|predicate| predicate.module == module)
         .map(|predicate| predicate.span)
+        .chain(
+            hir.specs()
+                .protocol
+                .iter()
+                .filter(|p| {
+                    hir.function_by_id(p.operations[0].function)
+                        .is_some_and(|f| f.module == module)
+                })
+                .flat_map(|p| {
+                    std::iter::once(p.origin).chain(p.operations.iter().map(|o| o.origin))
+                }),
+        )
         .chain(
             hir.specs()
                 .predicate_interfaces

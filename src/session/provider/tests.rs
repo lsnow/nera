@@ -28,9 +28,23 @@ fn earlier_protocol_and_summary_versions_are_not_the_current_issuance() {
     assert!(p.matches_session(&session, "arena"));
     p.versions.public_summary = crate::InterfaceArtifactVersion::V2;
     assert!(!p.matches_session(&session, "arena"));
+    p.versions.public_summary = crate::InterfaceArtifactVersion::V3;
+    assert!(!p.matches_session(&session, "arena"));
     p.versions = CompilerVersions::CURRENT;
-    p.versions.summary_schema = 212;
-    p.versions.summary_profile = "nera-resource-summary-v212";
+    for (version, profile) in [
+        (212, "nera-resource-summary-v212"),
+        (213, "nera-resource-summary-v213"),
+        (214, "nera-resource-summary-v214"),
+    ] {
+        p.versions.summary_schema = version;
+        p.versions.summary_profile = profile;
+        assert!(!p.matches_session(&session, "arena"));
+    }
+    p.versions = CompilerVersions::CURRENT;
+    p.versions.hir = crate::HirVersion::V69;
+    assert!(!p.matches_session(&session, "arena"));
+    p.versions = CompilerVersions::CURRENT;
+    p.versions.vir = crate::VirUnitVersion::V74;
     assert!(!p.matches_session(&session, "arena"));
 }
 

@@ -333,7 +333,7 @@ pub(crate) fn module_effects(
     Ok((result, exits))
 }
 
-fn project(
+pub(crate) fn project(
     effects: &SummaryEffects,
     parameters: &[crate::VirAbiBinding],
     results: &[crate::VirAbiBinding],

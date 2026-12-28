@@ -1,0 +1,46 @@
+struct Entity { value:u64, busy:u64, }
+protocol Gate(cell:Entity) {
+    predicate Idle { cell.busy == 0; }
+    predicate Active(Claim) { cell.busy == 1; }
+    fn create   { requires owns(x); ensures Idle(result); }
+    fn issue    { requires Idle(m); ensures Active(m) * Claim(result); }
+    fn transfer { requires Claim(t); ensures Claim(result); }
+    fn redeem   { requires Active(m) * Claim(t); ensures Idle(m); }
+    fn close    { requires Idle(x); ensures owns(result); }
+}
+fn main()->u64 {
+    let a=alloc<Entity>(1); a.value=20; a.busy=0;
+    let b=alloc<Entity>(1); b.value=22; b.busy=0;
+    let left=create(a); let right=create(b);
+    let held=issue(&mut *right,false);
+    let mut i=0;
+    while i<1000 {
+        let t=issue(&mut *left,true);
+        i=i+1;
+        if i==2 { let r=redeem(&mut *left,t); continue; }
+        if i==17 {
+            let u=transfer(t);
+            let s=redeem(&mut *left,u);
+            let saved=redeem(&mut *right,held);
+            let x=close(left); let y=close(right);
+            let answer=x.value+y.value;
+            free(x); free(y);
+            return answer;
+        }
+        if i==3 { let first=redeem(&mut *left,t); }
+        else { let second=redeem(&mut *left,t); }
+    }
+    let last=redeem(&mut *right,held);
+    let x=close(left); let y=close(right);
+    let answer=x.value+y.value;
+    free(x); free(y);
+    return answer;
+}
+fn create(x:Own<Entity>)->Own<Entity> { return x; }
+fn issue(m:&mut Entity, flag:bool)->u64 {
+    if flag { m.busy=1; return 7; }
+    else { m.busy=1; return 7; }
+}
+fn transfer(t:u64)->u64 { return t; }
+fn redeem(m:&mut Entity,t:u64)->u64 { m.busy=0; return 0; }
+fn close(x:Own<Entity>)->Own<Entity> { return x; }

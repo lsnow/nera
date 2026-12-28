@@ -204,8 +204,13 @@ exporting the underlying resources.
 
 The [local proof examples](examples/README.md#local-resource-proofs) show why
 copying a ticket does not duplicate a claim, and why applying the same lemma
-twice requires checking the resources at each call. These optional Rust checks
-do not change what `nera verify` proves.
+twice requires checking the resources at each call. These Rust proofs are optional.
+
+By contrast, `nera verify` checks [source-declared resource protocols](examples/README.md#source-declared-resource-protocols)
+whenever they are present. A client can hold claims across a loop or transfer
+a claim between calls without seeing an opaque library's internal fields.
+The module example uses two claims with the same numeric value that cannot
+be returned to each other's issuer.
 
 The [dynamic region examples](examples/README.md#dynamic-regions) borrow
 multiple parts of the same allocation for writing. They cover adjacent or

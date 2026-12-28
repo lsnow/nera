@@ -6,6 +6,8 @@ use crate::{InterfaceDeclarationIdentity as Key, predicate_logic::LogicBudget};
 use std::collections::BTreeMap;
 mod computation;
 pub use computation::{Computation, Demand, Domain};
+pub mod relation;
+pub use relation::Relation;
 mod project;
 pub(crate) use project::project;
 
@@ -82,6 +84,9 @@ pub struct Operation {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
+    /// Nominal products, disjoint from the legacy flow recipes.
+    pub relations: BTreeMap<Key, Relation>,
+    pub applications: Vec<relation::Instantiation>,
     pub operations: BTreeMap<Key, Operation>,
     pub calls: usize,
     /// Additional protocol work only, not the cost of checking the caller.

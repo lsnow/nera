@@ -303,6 +303,14 @@ pub struct HirSpecLoopInvariant {
 /// Separate pure-term and assertion arenas owned by one HIR program.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HirSpecEnvironment {
+    pub protocol: Option<
+        crate::predicate_logic::protocol::Protocol<
+            super::HirTypeId,
+            super::HirFieldId,
+            super::HirFunctionId,
+            crate::ByteSpan,
+        >,
+    >,
     pub helpers: Vec<crate::predicate_logic::auxiliary::CheckedDeclaration<super::HirTypeId>>,
     pub helper_applications: Vec<crate::predicate_logic::auxiliary::Application>,
     pub predicate_interfaces: Vec<super::HirPredicateInterface>,
@@ -320,6 +328,7 @@ impl HirSpecEnvironment {
     #[must_use]
     pub const fn empty() -> Self {
         Self {
+            protocol: None,
             helpers: Vec::new(),
             helper_applications: Vec::new(),
             predicate_actions: Vec::new(),

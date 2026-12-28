@@ -103,6 +103,11 @@ pub(super) fn validate_specs(unit: &VirUnit) -> Result<(), VirValidationError> {
         }
     }
     validate_pure_specs(unit, &functions)?;
+    if !crate::vir::protocol::validate(unit) {
+        return Err(program_error(
+            VirValidationErrorKind::InvalidResourceProtocol,
+        ));
+    }
     if !crate::vir::auxiliary::validate(unit) {
         return Err(program_error(
             VirValidationErrorKind::InvalidAuxiliarySpecification,

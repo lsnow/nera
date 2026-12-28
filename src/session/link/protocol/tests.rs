@@ -2,6 +2,81 @@ use super::*;
 use crate::{source::SourceInput, verifier::summary::audit::CallBoundary};
 
 #[test]
+fn products_reject_missing_guards_old_bindings_and_incomplete_frames() {
+    let files = [
+        ("gate", include_str!("../../../../tests/support/gate.nera")),
+        (
+            "app",
+            include_str!("../../../../tests/support/gate-app.nera"),
+        ),
+    ]
+    .map(|(n, s)| SourceInput::new(n, SourceFile::from_text(format!("{n}.nera"), s)));
+    let full = CompilerSession::modules(
+        SourceDatabase::new(files.into()).unwrap(),
+        Default::default(),
+        "app::main",
+    )
+    .unwrap();
+    let p = full
+        .link_subset(["gate"].into_iter(), None)
+        .unwrap()
+        .verify_provider("gate")
+        .unwrap();
+    let a = full
+        .link_subset(["app"].into_iter(), Some("app::main"))
+        .unwrap()
+        .verify_caller("app", &[p.root()])
+        .unwrap();
+    let link = full.link_application(&a, &[], &[&p]).unwrap();
+    let caller = a.protocols().unwrap();
+    let cost = link.checked_protocols().unwrap().logic_steps;
+    let project = |n| {
+        let mut b = LogicBudget::default();
+        b.charge(b.remaining() - n).unwrap();
+        protocol::relation::project_relations(
+            link.validated_unit().as_unit(),
+            p.root().summary(),
+            link.preview().verification().unwrap().functions(),
+            &mut b,
+        )
+    };
+    assert_eq!(project(p.protocol_steps() - 1), Err(F::Budget));
+    assert_eq!(project(p.protocol_steps()).unwrap(), *p.root().relations());
+    let replay = |r, n| {
+        let mut b = LogicBudget::default();
+        b.charge(b.remaining() - n).unwrap();
+        products::check(&link, r, &mut b, n)
+    };
+    assert_eq!(replay(caller.clone(), cost - 1), Err(F::Budget));
+    assert_eq!(
+        replay(caller.clone(), cost).unwrap(),
+        *link.checked_protocols().unwrap()
+    );
+    for i in 0..10 {
+        let mut r = caller.clone();
+        let declaration = r.relations.get_mut(&r.applications[4].target).unwrap();
+        match i {
+            0 => {
+                declaration.outcomes.remove(0);
+            }
+            1 => declaration.outcomes[1].guard = Some((1, false)),
+            2 => declaration.outcomes[0].ensures[0].arguments.swap(1, 2),
+            3 => declaration.effects.may_write.clear(),
+            4 => r.applications[7].frame.clear(),
+            5 => r.applications[7].consumed[1].0 = 4,
+            6 => r.applications[10].variables[2].0 = 4,
+            7 => r.applications[6].outcome = 1,
+            8 => {
+                r.applications.remove(7);
+                r.calls -= 1;
+            }
+            _ => r.applications.swap(4, 6),
+        }
+        assert!(replay(r, 4096).is_err(), "{i}");
+    }
+}
+
+#[test]
 fn guarded_applications_bind_target_instance_arguments_and_every_private_world() {
     let src = include_str!("../../../../tests/support/pool-loop.nera")
         .replace("fn main()->u64 { return process(5,2,8,9,1); }", "")

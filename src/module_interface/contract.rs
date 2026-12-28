@@ -12,8 +12,8 @@ mod segment;
 #[cfg(test)]
 mod tests;
 pub use clause::*;
-pub(crate) use effects::module_effects;
 pub use effects::{EffectTarget, ObservedEffects, SealedExit};
+pub(crate) use effects::{module_effects, project as project_direct_effects};
 
 type Key = InterfaceDeclarationIdentity;
 type Result<T> = std::result::Result<T, InterfaceArtifactError>;

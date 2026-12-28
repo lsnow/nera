@@ -21,6 +21,7 @@ pub(crate) use drop_plan::ObjectDropPlan;
 pub(crate) mod auxiliary;
 pub(crate) mod inductive_interface;
 pub(crate) mod inductive_schema;
+pub(crate) mod protocol;
 mod provenance;
 mod resolve;
 mod semantics;
@@ -246,11 +247,15 @@ pub enum VirUnitVersion {
     V72,
     /// Local multi-child constructors and field-positioned permission transport.
     V73,
+    /// Erased private resource protocols with source and ABI bindings.
+    V74,
+    /// Source-scoped protocol implementations and checked factory boundaries.
+    V75,
 }
 
 impl VirUnitVersion {
     /// Only this unit schema is admitted, even for identical runtime semantics.
-    pub const CURRENT: Self = Self::V73;
+    pub const CURRENT: Self = Self::V75;
 
     /// Persisted tags start at 1. Keep the zero-based enum append-only.
     pub const fn schema_number(self) -> u32 {

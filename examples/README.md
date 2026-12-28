@@ -490,6 +490,28 @@ cargo test --test stage9_modules -- proof:: physical:: linear:: lemma::
 The first command verifies the Nera source. The tests check additional Rust
 specifications and derivations; `verify` does not load those proofs.
 
+## Source-declared resource protocols
+
+The [local example](../tests/support/source-protocol.nera) issues two claims
+that both carry the word `7`. Returning one to the wrong issuer fails even
+though the numbers match. The [loop example](../tests/support/protocol-loop.nera)
+keeps one claim live while repeatedly issuing and returning another. Both
+ordinary exit and early return release the two original objects.
+
+```sh
+cargo run --bin nera -- verify tests/support/source-protocol.nera
+cargo run --bin nera -- verify tests/support/protocol-loop.nera
+cargo run --bin nera -- verify --module gate=tests/support/gate.nera --module app=tests/support/gate-app.nera --entry app::main
+cargo test --test stage9_modules -- source_protocol:: products::
+```
+
+The third command checks both sources together. The [independent tests](../tests/stage9_modules/products.rs)
+first verify the [opaque provider](../tests/support/gate.nera) alone, then
+check the [client](../tests/support/gate-app.nera) using only its public
+contracts. Linking checks both sources again. A replacement provider changes
+the private layout and selects a different cleanup branch. After reissuing
+the provider, the same client proof works for both implementations.
+
 ## Dynamic regions
 
 The [page operations](../spec/cases/modules/regions/regions.nera) borrow

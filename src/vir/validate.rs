@@ -106,6 +106,7 @@ pub enum VirValidationErrorKind {
     InvalidPredicateAction(u32),
     InvalidPredicateInterface(u32),
     InvalidAuxiliarySpecification,
+    InvalidResourceProtocol,
     NonDensePredicateId {
         expected: super::VirPredicateId,
         found: super::VirPredicateId,
@@ -314,6 +315,9 @@ fn additional_origins(unit: &VirUnit) -> Vec<VirOriginId> {
                         .map(|action| action.origin),
                 )
                 .chain(unit.specs.predicate_interfaces().iter().map(|i| i.origin))
+                .chain(unit.specs.protocol.iter().flat_map(|p| {
+                    std::iter::once(p.origin).chain(p.operations.iter().map(|op| op.origin))
+                }))
                 .chain(unit.specs.trust_entries().iter().map(|entry| entry.origin))
                 .chain(
                     unit.specs

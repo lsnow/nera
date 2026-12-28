@@ -22,6 +22,7 @@ fn each_visible_effect_and_exit_is_checked_even_for_identical_declarations() {
     let new = p.root();
     for reason in [I::Read, I::Write, I::Free, I::Exit] {
         let mut old = ImportAssumption {
+            relations: new.relations().clone(),
             computations: new.computations().clone(),
             summary: new.summary().clone(),
             effects: new.effects().clone(),

@@ -25,13 +25,15 @@ pub enum InterfaceArtifactVersion {
     V1,
     V2,
     V3,
+    /// Session-issued abstract products, separate from detached shapes.
+    V4,
 }
 
 impl InterfaceArtifactVersion {
     /// Version emitted by the source-bound `interface_artifact` API.
     pub const CURRENT: Self = InterfaceArtifactVersion::V1;
     /// Detached public shapes are not interchangeable with V1 artifacts.
-    pub const PUBLIC_SUMMARY: Self = Self::V3;
+    pub const PUBLIC_SUMMARY: Self = Self::V4;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -25,6 +25,17 @@ pub(super) fn initialized(
     Ok(())
 }
 
+pub(in crate::verifier) fn direct_binding(
+    h: &ResourceState,
+    memory: &crate::VirMemorySchema,
+    element: VirMemoryAccess,
+    binding: PredicateBinding,
+) -> Check<Id> {
+    let id = whole::check_head_owner(h, memory, element, binding).map_err(|_| E::Storage)?;
+    whole::check_node_initialized(h, id).map_err(|_| E::Source(id))?;
+    Ok(id)
+}
+
 /// Complete, initialized product of homogeneous, direct local owners.
 /// Re-resolve the carrier after a CFG edge: allocation identity is stable,
 /// but the block parameters are not the predecessor's permission SSA.
@@ -34,7 +45,30 @@ pub(in crate::verifier) fn direct_product(
     element: VirMemoryAccess,
     b: &mut LogicBudget,
 ) -> Check<ResourceFootprint> {
-    charge(b, h.values().len() + h.allocations().len())?;
+    if !h.loans().is_empty() {
+        return Err(E::Storage);
+    }
+    direct_cut(h, memory, element, b)
+}
+
+/// A closed CFG edge may retain *ended* loan records. No active, suspended
+/// or imprecise loan can be forgotten when rebinding the owner parameters.
+pub(in crate::verifier) fn direct_cut(
+    h: &ResourceState,
+    memory: &crate::VirMemorySchema,
+    element: VirMemoryAccess,
+    b: &mut LogicBudget,
+) -> Check<ResourceFootprint> {
+    charge(
+        b,
+        h.values().len() + h.allocations().len() + h.loans().len(),
+    )?;
+    if h.loans()
+        .values()
+        .any(|l| l.activity() != crate::verifier::LoanActivity::Ended)
+    {
+        return Err(E::Storage);
+    }
     let mut pointers = BTreeMap::new();
     let mut permissions = BTreeMap::new();
     for (&ssa, value) in h.values() {
@@ -71,7 +105,7 @@ pub(in crate::verifier) fn direct_product(
         }
         fp.direct_owner(h, memory, id, element, binding)?;
     }
-    if !permissions.is_empty() || h.predicate_instance_count() != 0 || !h.loans().is_empty() {
+    if !permissions.is_empty() || h.predicate_instance_count() != 0 {
         return Err(E::Storage);
     }
     initialized(h, &fp, b)?;

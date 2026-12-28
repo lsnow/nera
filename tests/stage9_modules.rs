@@ -26,6 +26,8 @@ mod models;
 mod owner_sets;
 #[path = "stage9_modules/physical.rs"]
 mod physical;
+#[path = "stage9_modules/products.rs"]
+mod products;
 #[path = "stage9_modules/proof.rs"]
 mod proof;
 #[path = "stage9_modules/protocols.rs"]
@@ -38,6 +40,8 @@ mod rejections;
 mod restoration;
 #[path = "stage9_modules/shared.rs"]
 mod shared;
+#[path = "stage9_modules/source_protocol.rs"]
+mod source_protocol;
 #[path = "stage9_modules/steps.rs"]
 mod steps;
 #[path = "stage9_modules/ticket_access.rs"]

@@ -263,6 +263,70 @@ fn hand_written_application_reorders_the_frame_but_cannot_lose_its_empty_instanc
 }
 
 #[test]
+fn unique_proposal_requires_a_lemma_or_argument_only_when_ambiguous() {
+    let v = preview(SOURCE);
+    let (mut s, mut bodies) = library(&v);
+    s.models.clear();
+    s.additions.clear();
+    let g = goal(&v, F, &s, &mut budget()).unwrap();
+    let p = propose_unique(&g, &mut budget()).unwrap();
+    assert_eq!(
+        run(&v, &s, &g.candidate(bodies.clone(), p.steps))
+            .unwrap()
+            .products()
+            .len(),
+        2
+    );
+    s.library.push(s.library[8].clone());
+    bodies.push(join());
+    let g = goal(&v, F, &s, &mut budget()).unwrap();
+    assert_eq!(
+        propose_unique(&g, &mut budget()),
+        Err(Failure::Ambiguous {
+            target: 0,
+            argument: None
+        })
+    );
+    let explicit = g
+        .targets()
+        .iter()
+        .map(|(_, flow)| Step {
+            application: app(9, &[0, 1, 2], &[0]),
+            flow: flow.clone(),
+        })
+        .collect();
+    assert_eq!(
+        run(&v, &s, &g.candidate(bodies, explicit))
+            .unwrap()
+            .products()
+            .len(),
+        2
+    );
+    let v = preview("fn main()->u64{return 42;}");
+    let d = equation(vec![Sort::Object; 2], vec![], vec![Var(0)], vec![Var(0)]);
+    let s = Spec {
+        models: vec![model(&d, vec![Value::Object(10), Value::Object(11)])],
+        library: vec![d],
+        additions: vec![],
+    };
+    let g = goal(&v, F, &s, &mut budget()).unwrap();
+    assert_eq!(
+        propose_unique(&g, &mut budget()),
+        Err(Failure::Ambiguous {
+            target: 0,
+            argument: Some(1)
+        })
+    );
+    let d = g.candidate(
+        vec![Body::Equation(Proof::Direct(vec![]))],
+        vec![Step {
+            application: app(0, &[0, 1], &[]),
+            flow: None,
+        }],
+    );
+    run(&v, &s, &d).unwrap();
+}
+#[test]
 fn proposal_and_last_publication_have_independent_limits() {
     let v = preview(SOURCE);
     let (s, bodies) = library(&v);

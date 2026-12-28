@@ -23,7 +23,7 @@ mod model;
 mod search;
 mod spatial;
 pub use induction::Induction;
-pub use search::{Proposal, propose};
+pub use search::{Proposal, propose, propose_unique};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Declaration {
@@ -136,6 +136,11 @@ pub enum Failure {
     Model(usize, LogicError),
     Declaration(usize, LogicError),
     Application(usize, LogicError),
+    /// Supply the declaration (None) or distinguish the indicated formal.
+    Ambiguous {
+        target: usize,
+        argument: Option<usize>,
+    },
     Physical(usize, InductiveCheckError),
     Flow(usize),
     Site(VirLocation),

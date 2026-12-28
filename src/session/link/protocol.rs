@@ -2,6 +2,7 @@
 //! instantiate a callee from diagnostic substitutions. Replay the real link
 //! and its original, independently proved caller before inspecting the ABI.
 use super::*;
+mod products;
 mod route;
 #[cfg(test)]
 mod tests;
@@ -37,10 +38,11 @@ impl LinkedApplication<'_> {
     /// physical carrier ledger. Scalar projections require private substitution.
     pub(super) fn check_migrated(&self) -> Result<Option<LinkedReport>, F> {
         let caller = self.app.protocols().ok_or(F::Caller)?;
-        if !caller
-            .operations
-            .values()
-            .any(|op| op.computation.is_some() || transport(op))
+        if caller.relations.is_empty()
+            && !caller
+                .operations
+                .values()
+                .any(|op| op.computation.is_some() || transport(op))
         {
             return Ok(None);
         }
@@ -58,6 +60,9 @@ impl LinkedApplication<'_> {
         start: usize,
         production: bool,
     ) -> Result<LinkedReport, F> {
+        if !caller.relations.is_empty() {
+            return products::check(self, caller, budget, start);
+        }
         let plan = Plan::new(self.app, &[], &self.providers).map_err(|e| F::Link(Box::new(e)))?;
         let resolved = self
             .validated_unit()

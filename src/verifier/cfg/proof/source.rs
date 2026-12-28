@@ -356,7 +356,7 @@ impl Walk<'_, '_> {
     }
 }
 
-fn write(
+pub(super) fn write(
     op: &VirInstruction,
     site: Site,
     pre: &ResourceState,

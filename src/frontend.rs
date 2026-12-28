@@ -166,6 +166,7 @@ pub struct AstFile {
     public: std::collections::BTreeSet<String>,
     predicates: Vec<AstPredicate>,
     helpers: Vec<AstHelper>,
+    protocol: Option<parser::protocol::Declaration>,
     structs: Vec<AstStruct>,
     enums: Vec<AstEnum>,
     functions: Vec<AstFunction>,

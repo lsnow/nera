@@ -15,6 +15,12 @@ mod assertions;
 
 pub(super) fn validate_specs(program: &HirProgram) -> Result<(), HirProgramValidationError> {
     let specs = program.specs();
+    require(
+        super::super::protocol::validate(program),
+        "protocol",
+        0,
+        "invalid protocol representation or linear parameter binding",
+    )?;
     validate_dense("spec binder", &specs.binders, |item| item.id.get())?;
     validate_dense("spec term", &specs.terms, |item| item.id.get())?;
     validate_dense("spec clause", &specs.clauses, |item| item.id.get())?;

@@ -2,7 +2,7 @@
 //! there is no continuation, callback or alias carrying an open invariant.
 use super::*;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Manager {
     id: Id,
     key: Authority,
@@ -26,7 +26,7 @@ impl Manager {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct World {
     // A raw original must pass through the representation and be extracted
     // again before cleanup. Nothing in this table is a physical capability.
@@ -44,6 +44,22 @@ impl World {
     }
     pub fn weight(&self) -> usize {
         self.raw.len() + self.managers.len() + self.held.len()
+    }
+    /// Only the current revision is abstracted at a cut. The actual instance,
+    /// every registration, issuance and most recent move must still agree.
+    pub fn at_cut(mut self, revision: usize, moves: &[(Place, Place)]) -> Result<Self, R> {
+        let mut old = std::mem::take(&mut self.held);
+        for &(from, to) in moves {
+            self.vacant(to)?;
+            self.held.insert(to, old.remove(&from).ok_or(R::Missing)?);
+        }
+        if !old.is_empty() {
+            return Err(R::Outstanding);
+        }
+        for m in self.managers.values_mut() {
+            m.key.revision = revision;
+        }
+        Ok(self)
     }
     fn vacant(&self, at: Place) -> Result<(), R> {
         if self.held.contains_key(&at) || self.managers.contains_key(&at) {
@@ -123,9 +139,16 @@ impl World {
         self.invariant(&event.before, slots)?;
         let mut end = &event.before;
         match (s.objective.action, &s.rule) {
-            (Action::Pack { allocation, into }, Rule::Seal(binding)) => {
+            (
+                a @ (Action::Pack { into, .. } | Action::PackReturned { into, .. }),
+                Rule::Seal(binding),
+            ) => {
                 self.vacant(into)?;
-                let id = Id::vir_allocation_site(allocation);
+                let id = match a {
+                    Action::Pack { allocation, .. } => Id::vir_allocation_site(allocation),
+                    Action::PackReturned { owner, .. } => owner,
+                    _ => return Err(R::Rule),
+                };
                 self.raw.remove(&id).ok_or(R::Owner)?;
                 if event.before[&id].binding != *binding {
                     return Err(R::Owner);

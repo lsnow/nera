@@ -4,6 +4,14 @@ All notable changes to the public Nera preview are documented here.
 
 ## Unreleased
 
+- Added `protocol` declarations for single-use claims. Verification checks
+  operation bodies, branches, loop back edges and cleanup on normal exits.
+- Added `pub protocol` for opaque providers. Direct clients can transfer live
+  claims using only issued public contracts. Linking rechecks the selected
+  implementation, its call sites and each resource transfer.
+- Updated HIR to v70, VIR to v75, public summaries to V4 and resource summaries
+  to v215. Providers must be reissued. The runtime ABI is unchanged.
+
 - Added optional `verifier::proof` APIs for checking typed derivations,
   physical resource transfers, single-use claims and inductive lemmas against
   verified programs. Added examples of claim transfer and repeated segment
@@ -16,9 +24,7 @@ All notable changes to the public Nera preview are documented here.
 - Added `CompilerSession::verify_provider_protocol` for selected scalar
   guarantees. Direct callers use checked resource flows, and linking rechecks
   the implementation, call cases and supported resource transfers.
-- Updated public summaries to V3 and resource summaries to v213. Previous
-  provider authorizations must be reissued. Added `check-stage9rii-matrix`
-  and a stable channel deinterleaving example.
+- Added `check-stage9rii-matrix` and a stable channel deinterleaving example.
 
 - Added optional resource conservation checks for finite package operations,
   subtree transfers and objects with multiple link groups. Added examples that

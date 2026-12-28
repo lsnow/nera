@@ -186,7 +186,7 @@ impl ModuleDiagnostic {
                 ModuleReason::CallerCheck(ds[0].reason())
             }
             E::Verification(_) | E::Unproved(_) => ModuleReason::Verification,
-            E::Unsupported(_) => self.reason,
+            E::ProtocolBudget | E::Unsupported(_) => self.reason,
         };
         self
     }

@@ -15,6 +15,7 @@ pub mod inductive;
 pub mod lemmas;
 pub mod models;
 mod propositional;
+pub mod protocol;
 pub(crate) mod query;
 pub(crate) mod scalar_template;
 pub mod sets;

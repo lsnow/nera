@@ -2582,6 +2582,52 @@ fn resource_contracts_preserve_interpreter_and_native_execution() {
 mod protocol_modules;
 
 #[test]
+fn public_products_execute_only_after_real_reissue_and_link() {
+    use nera::{
+        session::CompilerSession,
+        source::{SourceDatabase, SourceInput},
+    };
+    #[path = "support/gate.rs"]
+    mod gate;
+    let db = |files: &[(&str, &str)]| {
+        SourceDatabase::new(
+            files
+                .iter()
+                .map(|(n, s)| SourceInput::new(*n, SourceFile::from_text(format!("{n}.nera"), *s)))
+                .collect(),
+        )
+        .unwrap()
+    };
+    let issue = |s: &str| {
+        CompilerSession::new(db(&[("gate", s)]), Default::default())
+            .unwrap()
+            .verify_provider("gate")
+            .unwrap()
+    };
+    let old = issue(gate::LIB);
+    let alt = gate::alternate();
+    let new = issue(&alt);
+    for (lib, client, p, order) in [
+        (gate::LIB, gate::CLIENT.to_owned(), &old, 12),
+        (gate::LIB, gate::split(), &old, 12),
+        (&alt, gate::split(), &new, 21),
+    ] {
+        let a = CompilerSession::modules(db(&[("app", &client)]), Default::default(), "app::main")
+            .unwrap()
+            .verify_caller("app", &[old.root()])
+            .unwrap();
+        let full = CompilerSession::modules(
+            db(&[("app", &client), ("gate", lib)]),
+            Default::default(),
+            "app::main",
+        )
+        .unwrap();
+        let link = full.link_application(&a, &[], &[p]).unwrap();
+        assert_program_resource_ledger(link.validated_unit(), 2, Some(order));
+    }
+}
+
+#[test]
 fn migrated_module_abis_execute_the_real_computation_and_cleanup() {
     use nera::{
         session::CompilerSession,
@@ -3086,6 +3132,37 @@ fn partial_refill_native_releases_each_allocation_exactly_once() {
     ];
     for (source, allocations) in cases {
         assert_resource_ledger(source, allocations, None);
+    }
+}
+
+#[test]
+fn private_protocol_erasure_preserves_machine_code_and_both_real_releases() {
+    let src = include_str!("support/source-protocol.nera");
+    let a = src.find("protocol Gate").unwrap();
+    let z = src.find("fn main").unwrap();
+    let bare = format!("{}{}", &src[..a], &src[z..]);
+    let compile = |s: &str| {
+        let output = analyze(&SourceFile::from_text("local.nera", s));
+        let unit = output.vir().unwrap().resolve().unwrap();
+        let checked = verify_program(&unit, Default::default()).unwrap();
+        assert!(checked.is_memory_checked_core0());
+        assert_eq!(checked.local_protocol().is_some(), s == src);
+        let machine = X86_64_UNKNOWN_LINUX_GNU
+            .codegen_program(unit.runtime())
+            .unwrap();
+        let asm = X86_64_UNKNOWN_LINUX_GNU.emit_assembly(&machine).unwrap();
+        assert_eq!(run_resource_ledger(&asm, 2, Some(12)), 42);
+        asm
+    };
+    assert_eq!(compile(src), compile(&bare));
+}
+
+#[test]
+fn protocol_loop_preserves_the_held_fragment_until_either_cleanup_path() {
+    let s = include_str!("support/protocol-loop.nera");
+    for bound in [0, 4, 1000] {
+        let src = s.replace("i<1000", &format!("i<{bound}"));
+        assert_resource_ledger(&src, 2, Some(12));
     }
 }
 

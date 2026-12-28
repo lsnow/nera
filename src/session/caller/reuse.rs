@@ -108,6 +108,12 @@ fn compare(
     if previous.profile() != next.profile() {
         return Err(failure(None, I::Profile));
     }
+    if old.relations != new.relations
+        || (!old.relations.is_empty()
+            && (previous != next || old.effects != new.effects || old.exits != new.exits))
+    {
+        return Err(failure(None, I::Ensures));
+    }
     if old.computations != new.computations {
         let changed = old
             .computations

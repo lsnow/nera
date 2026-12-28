@@ -14,6 +14,7 @@ use crate::{
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Effect {
+    Boundary,
     Write { id: Id, index: usize, word: u64 },
     Free(Id),
     Jump(VirBlockId),
@@ -34,12 +35,12 @@ pub(super) struct Event {
     pub effect: Effect,
 }
 
-struct Layout {
+pub(super) struct Layout {
     element: VirMemoryAccess,
     cells: Vec<(ByteRange, VirMemoryAccess)>,
 }
 impl Layout {
-    fn resolve(memory: &VirMemorySchema, slots: &[Slot]) -> Result<Self, E> {
+    pub(super) fn resolve(memory: &VirMemorySchema, slots: &[Slot]) -> Result<Self, E> {
         let owner = memory
             .field(slots.first().ok_or(E::Schema)?.field)
             .ok_or(E::Schema)?
@@ -72,7 +73,7 @@ impl Layout {
         }
         Ok(Self { element, cells })
     }
-    fn rows(
+    pub(super) fn rows(
         &self,
         h: &ResourceState,
         fp: &ResourceFootprint,

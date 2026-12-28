@@ -45,12 +45,16 @@ impl Error for ProviderError {}
 /// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct AuthorizedModule {
+    pub(super) relations: BTreeMap<InterfaceDeclarationIdentity, protocol::Relation>,
     pub(super) computations: BTreeMap<InterfaceDeclarationIdentity, protocol::Computation>,
     pub(super) summary: PublicModuleSummary,
     pub(super) effects: BTreeMap<InterfaceDeclarationIdentity, ObservedEffects>,
     pub(super) exits: BTreeMap<InterfaceDeclarationIdentity, crate::interface_contract::SealedExit>,
 }
 impl AuthorizedModule {
+    pub fn relations(&self) -> &BTreeMap<InterfaceDeclarationIdentity, protocol::Relation> {
+        &self.relations
+    }
     pub fn computations(&self) -> &BTreeMap<InterfaceDeclarationIdentity, protocol::Computation> {
         &self.computations
     }
@@ -71,6 +75,7 @@ impl AuthorizedModule {
 #[derive(PartialEq, Eq)]
 pub struct VerifiedProvider {
     request: Option<(String, protocol::Demand, usize)>,
+    projection_steps: usize,
     analysis: SourceAnalysis,
     report: ProgramVerification,
     versions: CompilerVersions,
@@ -175,6 +180,8 @@ impl CompilerSession {
         }
         check_closure(&program, &report, config)?;
         let mut modules = BTreeMap::new();
+        let mut budget = crate::predicate_logic::LogicBudget::default();
+        let start = budget.remaining();
         for source in self.sources().entries() {
             let name = source.logical_name().replace('/', "::");
             let summary = analysis
@@ -182,9 +189,17 @@ impl CompilerSession {
                 .map_err(E::Interface)?;
             let (effects, exits) =
                 module_effects(&analysis, &summary, report.functions()).map_err(E::Interface)?;
+            let relations = protocol::relation::project_relations(
+                unit.as_unit(),
+                &summary,
+                report.functions(),
+                &mut budget,
+            )
+            .map_err(|_| E::Unsupported("unproved public resource product"))?;
             modules.insert(
                 name,
                 AuthorizedModule {
+                    relations,
                     computations: BTreeMap::new(),
                     summary,
                     effects,
@@ -194,6 +209,7 @@ impl CompilerSession {
         }
         Ok(VerifiedProvider {
             request: None,
+            projection_steps: start - budget.remaining(),
             analysis,
             report,
             versions: CompilerVersions::CURRENT,

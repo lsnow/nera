@@ -1,0 +1,21 @@
+module app;
+use gate::make;
+use gate::create;
+use gate::issue;
+use gate::transfer;
+use gate::redeem;
+use gate::close;
+fn main()->u64 {
+    let a=make(); let b=make();
+    let left=create(a); let right=create(b);
+    let t=issue(&mut *left,true);
+    let u=transfer(t);
+    let v=issue(&mut *right,false);
+    let r=redeem(&mut *left,u);
+    let w=issue(&mut *left,false);
+    let s=redeem(&mut *right,v);
+    let z=redeem(&mut *left,w);
+    let x=close(left); let y=close(right);
+    free(x); free(y);
+    return 42;
+}

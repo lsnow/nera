@@ -12,6 +12,7 @@ mod node_identity;
 mod place;
 mod predicate;
 mod program;
+mod protocol;
 mod transport;
 pub use predicate::{HirPredicateAction, HirPredicateActionKind, HirPredicateInterface};
 mod regions;
@@ -902,6 +903,25 @@ impl Elaborator {
             predicates: std::mem::take(&mut self.predicates),
             specs: std::mem::replace(&mut self.specs, HirSpecEnvironment::empty()),
         };
+        for (i, file) in files.iter().enumerate() {
+            if let Some(decl) = &file.protocol {
+                let module = HirModuleId::new(i as u32);
+                if tables.specs.protocol.is_some()
+                    || file.module.is_some()
+                        != decl.operations.iter().any(|op| op.requires.is_empty())
+                    || (file.module.is_some()
+                        && (!file.public.contains(&decl.ty)
+                            || file.public.contains(&decl.name)
+                            || file.functions.iter().any(|f| !f.clauses.is_empty())))
+                {
+                    return Err(FrontendFailure::unsupported(
+                        decl.span,
+                        "expected one protocol with an opaque export and no additional assumptions",
+                    ));
+                }
+                protocol::declare(&mut tables, module, decl)?;
+            }
+        }
         tables.assign_canonical_type_capabilities().map_err(|_| {
             FrontendFailure::elaboration(ast.span(), "typed HIR type capabilities are inconsistent")
         })?;

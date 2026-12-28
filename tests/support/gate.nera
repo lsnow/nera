@@ -1,0 +1,21 @@
+module gate;
+pub opaque struct Entity { busy:u64, }
+pub protocol Gate(cell:Entity) {
+    predicate Idle { cell.busy == 0; }
+    predicate Active(Claim) { cell.busy == 1; }
+    fn make     { ensures owns(result); }
+    fn create   { requires owns(x); ensures Idle(result); }
+    fn issue    { requires Idle(m); ensures Active(m) * Claim(result); }
+    fn transfer { requires Claim(t); ensures Claim(result); }
+    fn redeem   { requires Active(m) * Claim(t); ensures Idle(m); }
+    fn close    { requires Idle(x); ensures owns(result); }
+}
+pub fn make()->Own<Entity> { let x=alloc<Entity>(1); x.busy=0; return x; }
+pub fn create(x:Own<Entity>)->Own<Entity> { return x; }
+pub fn issue(m:&mut Entity,flag:bool)->u64 {
+    if flag { m.busy=1; return 7; }
+    else { m.busy=1; return 7; }
+}
+pub fn transfer(t:u64)->u64 { return t; }
+pub fn redeem(m:&mut Entity,t:u64)->u64 { m.busy=0; return 0; }
+pub fn close(x:Own<Entity>)->Own<Entity> { return x; }

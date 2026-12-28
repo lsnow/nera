@@ -423,6 +423,7 @@ fn typed_prove_validates_dumps_and_cannot_change_runtime_view() {
     add_entry_prove(&mut unit);
     unit.specs = nera::VirSpecEnvironment::from_tables(VirSpecTables {
         helpers: unit.specs.helpers.clone(),
+        protocol: unit.specs.protocol.clone(),
         helper_applications: unit.specs.helper_applications.clone(),
         predicate_actions: vec![],
         predicate_interfaces: vec![],

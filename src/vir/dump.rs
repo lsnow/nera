@@ -146,6 +146,9 @@ fn dump_specs(output: &mut String, specs: &super::VirSpecEnvironment) -> fmt::Re
             )?;
         }
     }
+    if let Some(p) = &specs.protocol {
+        writeln!(output, "protocol {p:?}")?;
+    }
     for (id, helper) in specs.helpers.iter().enumerate() {
         writeln!(output, "auxiliary {id} {helper:?}")?;
     }

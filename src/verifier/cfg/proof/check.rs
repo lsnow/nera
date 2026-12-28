@@ -139,10 +139,22 @@ pub fn check(
 ) -> Result<Judgment, E> {
     let start = b.remaining();
     let g = source::goal(v, function, b)?;
+    replay(&g, d, start, b, false)
+}
+
+/// A physical prefix hands exactly its final continuation to the first
+/// protocol call. The end is fixed by the actual instruction walk.
+pub(super) fn replay(
+    g: &Goal,
+    d: &Derivation,
+    start: usize,
+    b: &mut LogicBudget,
+    prefix: bool,
+) -> Result<Judgment, E> {
     if g.binding != d.binding {
         return Err(E::Binding);
     }
-    let mut graph = Graph::check(&g, &d.terms, b)?;
+    let mut graph = Graph::check(g, &d.terms, b)?;
     let mut live = BTreeMap::from([(g.entry, Input::Entry)]);
     for (index, objective) in g.objectives.iter().enumerate() {
         let site = objective.site;
@@ -214,6 +226,13 @@ pub fn check(
     }
     if d.steps.len() != g.objectives.len() {
         return Err(E::Unexpected(g.objectives.len()));
+    }
+    if prefix {
+        // Factory-only prefixes have no local writes. Hand off Entry itself.
+        let last = d.steps.len().checked_sub(1);
+        if live.remove(&g.entry) != Some(last.map_or(Input::Entry, Input::After)) {
+            return Err(E::Input(last.unwrap_or(0)));
+        }
     }
     if !live.is_empty() {
         return Err(E::Unsupported);

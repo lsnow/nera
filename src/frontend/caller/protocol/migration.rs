@@ -41,6 +41,8 @@ pub(crate) fn replay(
     Ok((
         proof,
         Report {
+            relations: BTreeMap::new(),
+            applications: vec![],
             operations,
             calls,
             logic_steps: start - budget.remaining(),

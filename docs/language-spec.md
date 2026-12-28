@@ -799,7 +799,7 @@ ordinary Boolean semantics, and there is no source `prove` statement.
 `CompilerSession::verify_provider` checks the provider and its full source
 dependency closure without an application entry. Only a successful check can
 issue an authorized provider view. Neither a V1 source-bound projection nor a
-detached V3 public description grants import rights. Independent providers
+detached V4 public description grants import rights. Independent providers
 require concrete declarations. Registered entry assumptions, even unused ones,
 are not accepted for provider verification or final application linking.
 
@@ -1003,7 +1003,7 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v213 and the relation
+execution alone is not a resource proof. Summary schema/profile is v215 and the relation
 kernel is v174. HIR is V68, VIR is V73, and the runtime dump is `runtime-vir-v29`.
 
 A resource transition publishes its new state only after all required checks
@@ -1284,6 +1284,50 @@ arguments do not affect runtime code. Revalidating raw VIR cannot reconstruct
 the source instance mapping. Matching a recorded memory trace alone does not
 establish a specification proof. Replay runs the Rust verifier again; it is not
 an independent certificate checker.
+
+#### Source-declared resource protocols
+
+`protocol` is contextual at the top level. Unlike the optional Rust proof
+examples, a declaration in the source must pass verification. It introduces
+no runtime type or instruction. The [local example](../tests/support/source-protocol.nera)
+uses two predicates on one direct `u64` field. Distinct constants encode
+whether a claim is outstanding. The field value does not identify its holder.
+
+```nera
+protocol Gate(cell:Entity) {
+    predicate Idle { cell.busy == 0; }
+    predicate Active(Claim) { cell.busy == 1; }
+    fn create   { requires owns(x); ensures Idle(result); }
+    fn issue    { requires Idle(m); ensures Active(m) * Claim(result); }
+    fn transfer { requires Claim(t); ensures Claim(result); }
+    fn redeem   { requires Active(m) * Claim(t); ensures Idle(m); }
+    fn close    { requires Idle(x); ensures owns(result); }
+}
+```
+
+Each `fn` clause refers to a real function. `*` requires separate resources.
+Issuing a claim creates a fresh registration. Transferring it invalidates
+its previous binding, even when the returned word is unchanged. Redeeming
+requires the current binding and its original issuer. Closing returns the
+original owner; it does not free it. All implementation exits must satisfy
+their clauses. In [local loops](../tests/support/protocol-loop.nera), each
+incoming edge must restore the live resources required at the loop head.
+
+An explicit module can instead declare `pub protocol` on a `pub opaque struct`.
+The [provider](../tests/support/gate.nera) adds `fn make { ensures owns(result); }`.
+Only a parameterless factory returning a freshly allocated, initialized owner
+in the empty state may omit `requires`. The provider must prove a usable path
+from creation through registration and discharge back to the original owner.
+The public contract exposes predicate names, typed positions, guards, fresh
+bindings and effects, not private field names, offsets or encodings.
+
+Independent verification currently supports one such provider, one type,
+one registration per instance and direct calls in a parameterless `u64`
+entry. The caller binds results directly, can split on an ordinary word
+receipt, and must discharge both terminal branches. It cannot inspect the
+representation or treat a copied word as a claim. The independent caller
+proof is not executable. A new implementation with identical public contracts
+can reuse it only after separate provider verification and a fresh link.
 
 ### 17.5 Auxiliary lemmas
 

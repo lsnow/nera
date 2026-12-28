@@ -60,7 +60,7 @@ impl InterfaceFunction {
     }
 }
 
-/// Public V3 shape for one module and the external transparent types required
+/// Public V4 shape for one module and the external transparent types required
 /// by its declarations. Equality is structural, not implementation identity,
 /// verification success, compatibility by implication, or link authorization.
 ///

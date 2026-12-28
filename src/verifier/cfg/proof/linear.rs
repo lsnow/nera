@@ -13,6 +13,7 @@ use crate::{
 use AbstractAllocationId as Id;
 
 mod context;
+pub mod declared;
 mod trace;
 use trace::{Effect, Event};
 
@@ -35,6 +36,11 @@ pub struct Place(pub u32);
 pub enum Action {
     Pack {
         allocation: VirValueId,
+        into: Place,
+    },
+    /// A real owner returned by a checked call, not a local allocation site.
+    PackReturned {
+        owner: AbstractAllocationId,
         into: Place,
     },
     Unpack {
@@ -188,9 +194,22 @@ pub enum Failure {
     Source(super::Failure),
     Physical(algebra::Failure),
     Script(usize),
+    /// A guard must distinguish these target cases; neither may be guessed.
+    AmbiguousEdge {
+        from: super::Incoming,
+        target: VirBlockId,
+        cases: [usize; 2],
+    },
+    Uncovered {
+        block: VirBlockId,
+        case: usize,
+    },
     Missing(usize),
     Unexpected(usize),
-    Step { index: usize, reason: Reason },
+    Step {
+        index: usize,
+        reason: Reason,
+    },
 }
 use Failure as E;
 use Reason as R;
@@ -268,6 +287,31 @@ pub fn check(
 ) -> Result<Judgment, E> {
     let start = b.remaining();
     let g = goal(v, f, spec, b)?;
+    replay(&g, d, start, b)
+}
+
+fn apply(
+    current: context::World,
+    index: usize,
+    step: &Step,
+    event: &Event,
+    slots: &[Slot],
+    b: &mut LogicBudget,
+) -> Result<context::World, E> {
+    let keep = match &step.rule {
+        Rule::Insert { keep, .. } | Rule::Remove { keep, .. } => keep.len(),
+        _ => 0,
+    };
+    // Charge both invariant checks and every explicitly retained registration.
+    let cells = event.before.len().saturating_mul(slots.len());
+    charge(b, cells.saturating_mul(2))?;
+    charge(b, keep.saturating_add(current.weight()).saturating_add(1))?;
+    current
+        .apply(index, step, event, slots)
+        .map_err(|reason| E::Step { index, reason })
+}
+
+fn replay(g: &Goal, d: &Derivation, start: usize, b: &mut LogicBudget) -> Result<Judgment, E> {
     if d.proof.binding != g.binding || d.spec != g.spec {
         return Err(E::Binding);
     }
@@ -290,18 +334,7 @@ pub fn check(
             return Err(fail(R::Input));
         }
         let event = events.peek().ok_or(E::Unsupported)?;
-        let keep = match &step.rule {
-            Rule::Insert { keep, .. } | Rule::Remove { keep, .. } => keep.len(),
-            _ => 0,
-        };
-        // Both invariant checks visit at most the incoming product. Count
-        // these visits even for ghost-only steps at a shared program point.
-        let cells = event.before.len().saturating_mul(g.spec.slots.len());
-        charge(b, cells.saturating_mul(2))?;
-        charge(b, keep.saturating_add(current.weight()).saturating_add(1))?;
-        let current = current
-            .apply(index, step, event, &g.spec.slots)
-            .map_err(fail)?;
+        let current = apply(current, index, step, event, &g.spec.slots, b)?;
         let mut emit = |target, input, world| {
             if live.insert(target, (input, world)).is_some() {
                 Err(fail(R::Input))

@@ -179,7 +179,7 @@ impl CompilerSession {
 }
 impl VerifiedProvider {
     pub fn protocol_steps(&self) -> usize {
-        self.request.as_ref().map_or(0, |r| r.2)
+        self.projection_steps + self.request.as_ref().map_or(0, |r| r.2)
     }
     pub(in crate::session) fn reissue(&self, session: &CompilerSession) -> Result<Self, E> {
         match &self.request {

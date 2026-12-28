@@ -15,6 +15,7 @@ pub enum CallerError {
     Session(SessionError),
     Import(String),
     ExpiredView(ByteSpan),
+    ProtocolBudget,
     OutstandingOwner(ByteSpan),
     Unsupported(&'static str),
     Frontend(ByteSpan, &'static str),
@@ -30,6 +31,7 @@ impl Error for CallerError {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportAssumption {
+    pub relations: BTreeMap<Key, protocol::Relation>,
     pub computations: BTreeMap<Key, protocol::Computation>,
     pub summary: PublicModuleSummary,
     pub effects: BTreeMap<Key, ObservedEffects>,
@@ -44,6 +46,7 @@ pub struct ImportedCall {
 
 #[derive(PartialEq, Eq)]
 enum Evidence {
+    Products,
     Delegate(Box<AuthorizedModule>),
     Application(Box<crate::ProgramVerification>),
 }
@@ -104,6 +107,30 @@ impl VerifiedCaller {
     ) -> Result<super::protocol::Report, super::protocol::Failure> {
         use super::protocol::Failure;
         use crate::frontend::caller::Proof;
+        if matches!(self.evidence, Evidence::Products) {
+            let path = self.input.logical_name().replace('/', "::");
+            let ((mut calls, _, imports), report) = crate::frontend::caller::products::verify(
+                &self.input,
+                &path,
+                &self.assumptions,
+                budget,
+            )
+            .map_err(|e| {
+                if matches!(e, CallerError::ProtocolBudget) {
+                    Failure::Budget
+                } else {
+                    Failure::Caller
+                }
+            })?;
+            calls.sort_by_key(|call| call.span.start());
+            if self.plan.as_ref() != Some(&report)
+                || calls != self.calls
+                || imports != self.declarations
+            {
+                return Err(Failure::Caller);
+            }
+            return Ok(report);
+        }
         let Evidence::Application(expected) = &self.evidence else {
             return Err(Failure::Unsupported);
         };
@@ -128,13 +155,14 @@ impl VerifiedCaller {
     pub fn relay(&self) -> Option<&AuthorizedModule> {
         match &self.evidence {
             Evidence::Delegate(module) => Some(module),
-            Evidence::Application(_) => None,
+            Evidence::Products | Evidence::Application(_) => None,
         }
     }
-    /// A delegate is checked structurally: no CFG report, not a zero-cost CFG.
+    /// Delegates and direct product proofs are structural, not zero-cost CFGs.
+    /// The latter record their work in `protocols().logic_steps`.
     pub fn verification_cost(&self) -> Option<crate::verification::costs::FinalCost> {
         match &self.evidence {
-            Evidence::Delegate(_) => None,
+            Evidence::Products | Evidence::Delegate(_) => None,
             Evidence::Application(report) => {
                 Some(crate::verification::costs::FinalCost::report(report))
             }
@@ -143,6 +171,7 @@ impl VerifiedCaller {
     pub fn verified_function_count(&self) -> usize {
         match &self.evidence {
             Evidence::Delegate(module) => module.summary().module().functions.len(),
+            Evidence::Products => 1,
             Evidence::Application(report) => report.functions().len(),
         }
     }
@@ -198,6 +227,7 @@ impl CompilerSession {
             assumptions.insert(
                 name,
                 ImportAssumption {
+                    relations: m.relations().clone(),
                     computations: m.computations().clone(),
                     summary: m.summary().clone(),
                     effects: m.effects().clone(),
@@ -221,11 +251,13 @@ impl VerifiedCaller {
         calls.sort_by_key(|call| call.span.start());
         let evidence = match proof {
             Proof::Delegate(module) => Evidence::Delegate(Box::new(AuthorizedModule {
+                relations: module.relations,
                 computations: module.computations,
                 summary: module.summary,
                 effects: module.effects,
                 exits: module.exits,
             })),
+            Proof::Products => Evidence::Products,
             Proof::Application(report) => Evidence::Application(report),
         };
         Ok(VerifiedCaller {

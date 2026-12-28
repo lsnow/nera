@@ -173,6 +173,21 @@ impl Renderer<'_> {
                 )
                 .unwrap();
                 writeln!(self.out, "summaries: Closed={} Candidate={} Unknown={} (summary state alone does not determine success)", c.summaries_closed, c.summaries_candidate, c.summaries_unknown).unwrap();
+                if let Some(p) = self
+                    .preview
+                    .verification()
+                    .and_then(ProgramVerification::local_protocol)
+                {
+                    writeln!(
+                        self.out,
+                        "local protocol: implementation exits={} linear steps={} logic units={}",
+                        p.implementation_exits().len(),
+                        p.judgment().steps().len(),
+                        p.judgment().logic_steps()
+                    )
+                    .unwrap();
+                    writeln!(self.out,"  checked derivation: prefix writes={} edges={} unreachable arms={} recursive handoffs={} search units={}",p.prefix().steps().len(),p.edges().len(),p.unreachable_arms().len(),p.tails().len(),p.search_steps().map_or_else(||"explicit".to_owned(),|n|n.to_string())).unwrap();
+                }
                 writeln!(
                     self.out,
                     "inferred borrow interfaces: functions={}; complete result worlds={}",
@@ -300,7 +315,16 @@ impl Renderer<'_> {
                 }
                 PreviewFailure::Verification(e) => {
                     writeln!(self.out, "[analysis] {}", visible(&e.to_string())).unwrap();
+                    if let VerificationError::Protocol { origin, .. } = e
+                        && let Some(at) = self
+                            .preview
+                            .validated_unit()
+                            .and_then(|u| u.as_unit().source_map.source_span_for_origin(*origin))
+                    {
+                        self.position(at);
+                    }
                     if let VerificationError::Cfg { function, .. }
+                    | VerificationError::Protocol { function, .. }
                     | VerificationError::Summary { function, .. } = e
                     {
                         self.location(VirLocation::FunctionEntry {

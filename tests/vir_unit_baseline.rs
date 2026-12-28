@@ -176,7 +176,7 @@ fn unit_owns_all_tables_and_exposes_a_read_only_runtime_view() {
     let unit = program.as_unit();
     let runtime = program.runtime();
 
-    assert_eq!(unit.version, VirUnitVersion::V73);
+    assert_eq!(unit.version, VirUnitVersion::V75);
     let mut old_schema = unit.clone();
     old_schema.version = VirUnitVersion::V42;
     assert!(matches!(
@@ -192,7 +192,7 @@ fn unit_owns_all_tables_and_exposes_a_read_only_runtime_view() {
 
     let dump = unit.stable_dump();
     let sections = [
-        "vir-unit-v73",
+        "vir-unit-v75",
         "memory {",
         "borrow-regions {",
         "runtime {",
@@ -347,6 +347,8 @@ fn historical_unit_versions_fail_closed_at_the_current_schema_boundary() {
         VirUnitVersion::V70,
         VirUnitVersion::V71,
         VirUnitVersion::V72,
+        VirUnitVersion::V73,
+        VirUnitVersion::V74,
     ] {
         legacy.version = version;
         assert_eq!(

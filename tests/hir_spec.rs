@@ -6,6 +6,29 @@ use nera::{
     HirTrustPolicyKind, HirTrustScope, HirTypeId, HirTypeKind, SourceFile, analyze,
 };
 
+#[test]
+fn raw_protocol_tables_cannot_change_roles_ownership_or_formal_positions() {
+    let src = include_str!("support/source-protocol.nera");
+    let out = analyze(&SourceFile::from_text("local.nera", src));
+    let p = out.hir().unwrap();
+    HirProgram::from_tables(tables(p)).unwrap();
+    for mutation in 0..5 {
+        let mut t = tables(p);
+        let d = t.specs.protocol.as_mut().unwrap();
+        match mutation {
+            0 => d.owner = HirTypeId::new(u32::MAX),
+            1 => d.operations[0].function = t.entry_function,
+            2 => {
+                d.operations[1].requires[0].position =
+                    nera::predicate_logic::protocol::Position::Parameter(usize::MAX)
+            }
+            3 => d.operations[2].ensures.clear(),
+            _ => d.operations[3].origin = t.functions[3].span,
+        }
+        assert!(HirProgram::from_tables(t).is_err());
+    }
+}
+
 fn base_program() -> HirProgram {
     analyze(&SourceFile::from_text(
         "hir-spec.nera",
@@ -60,6 +83,7 @@ fn typed_spec_tables() -> HirProgramTables {
 
     tables.specs = HirSpecEnvironment {
         helpers: vec![],
+        protocol: None,
         helper_applications: vec![],
         predicate_actions: vec![],
         predicate_interfaces: vec![],
