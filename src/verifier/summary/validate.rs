@@ -52,14 +52,6 @@ pub(super) fn validate(
         return Err(E::Binding);
     }
     super::inductive::validate(summary, program, function)?;
-    if summary.drain.is_some() != summary.drain_shape.is_some()
-        || (summary.drain.is_some() && !super::drain::profile(summary))
-        || summary.insertion.is_some() != summary.insertion_shape.is_some()
-        || summary.extraction.is_some() != summary.extraction_shape.is_some()
-        || (summary.extraction.is_some() && !super::extraction::profile(summary))
-    {
-        return Err(E::Evidence);
-    }
     let function = program
         .runtime()
         .functions
@@ -73,26 +65,26 @@ pub(super) fn validate(
     {
         return Err(E::Evidence);
     }
-    if !matches!(summary.state, SummaryState::Unknown(_))
-        && (summary.insertion.as_ref().map(|p| p.predicate)
-            != crate::vir::inductive_interface::insertion_predicate(program.as_unit(), function)
-            || (summary.insertion.is_some() && !summary.insertion_worlds()))
-    {
-        return Err(E::Evidence);
+    // Reconstruct the requirement from this implementation, independently
+    // of both the summary's proof fields and its shared obligation index.
+    let goal = structural::Goal::derive(program.as_unit(), function);
+    if summary.binding.unit.structural.get(&function.id).copied() != goal {
+        return Err(E::Binding);
     }
-    if summary.state == SummaryState::Closed
-        && (crate::vir::inductive_interface::position_drain(program.as_unit(), function)
-            != summary.drain.as_ref().map(|p| p.predicate)
-            || (summary.drain.is_some() && !super::drain::authorized(summary)))
-    {
-        return Err(E::Evidence);
-    }
-    if summary.graft.is_some() != summary.graft_shape.is_some()
-        || (summary.graft.is_some() && !summary.graft_worlds())
-        || (summary.state == SummaryState::Closed
-            && summary.graft.as_ref().map(|p| p.predicate)
-                != crate::vir::inductive_interface::position_transfer(program.as_unit(), function))
-    {
+    let unknown = matches!(summary.state, SummaryState::Unknown(_));
+    let structural = summary.has_delivery() || summary.drain.is_some();
+    let valid = if !structural {
+        (unknown || goal.is_none()) && summary.delivery_bound() && summary.drain_shape.is_none()
+    } else if summary.state == SummaryState::Closed {
+        summary.structural_authorized()
+    } else if summary.drain.is_some() {
+        super::drain::profile(summary)
+    } else if unknown && summary.insertion.is_some() {
+        summary.structural_bound()
+    } else {
+        summary.delivery_profile()
+    };
+    if !valid {
         return Err(E::Evidence);
     }
     let expected_factory =

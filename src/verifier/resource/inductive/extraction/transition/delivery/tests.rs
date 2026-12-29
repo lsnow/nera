@@ -1,0 +1,383 @@
+use super::*;
+use crate::{
+    SourceFile, VerifierFindingSite,
+    session::CompilerSession,
+    source::{SourceDatabase, SourceInput},
+    verifier::summary::transition::direct_world,
+};
+
+const LIB: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/spec/cases/modules/intrusive/relocate.nera"
+));
+
+#[test]
+fn frozen_direct_deliveries_reject_stale_receipts_swapped_originals_and_missing_frames() {
+    check_routes(LIB, &[4, 1, 3, 2]);
+}
+
+#[test]
+fn changed_base_and_retained_suffix_have_distinct_generation_obligations() {
+    let (left, rest) = LIB.split_once("pub fn empty()").unwrap();
+    let (_, right) = rest.split_once("pub fn take(").unwrap();
+    let create = left.split_once("pub fn create()").unwrap().1;
+    // Same factory body at a different site: after insertion the original
+    // second child keeps its own generation, but not its parent's stamp.
+    check_routes(
+        &format!("{left}pub fn empty(){create}pub fn take({right}"),
+        &[4, 1, 3, 2],
+    );
+    // No right owner: the predecessor argument of Base itself changes.
+    let one = "->Own<List> { let nil=null<List>(); let head=alloc<List>(1); let h=&raw mut *head;
+        head.key=0; head.prev=nil; head.next=nil; fold Chain(nil,nil,h); fold Chain(head,nil,nil); return head; }";
+    check_routes(
+        &format!("{left}pub fn empty(){one}pub fn take({right}"),
+        &[4, 0, 3, 1],
+    );
+}
+
+fn check_routes(source: &str, expected: &[usize]) {
+    let files = [
+        ("relocate", source),
+        (
+            "rehome",
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/spec/cases/modules/intrusive/rehome.nera"
+            )),
+        ),
+    ]
+    .map(|(n, s)| SourceInput::new(n, SourceFile::from_text(format!("{n}.nera"), s)));
+    let full = CompilerSession::modules(
+        SourceDatabase::new(files.into()).unwrap(),
+        Default::default(),
+        "rehome::main",
+    )
+    .unwrap();
+    let v = full.verify("rehome").unwrap();
+    assert!(v.is_checked());
+    let functions = v.verification().unwrap().functions();
+    let unit = v.validated_unit().unwrap().resolve().unwrap();
+    let rt = unit.runtime();
+    let main = &functions[&rt.entry];
+    let mut seen = vec![];
+    for call in &main.summary().call_uses {
+        let obs = &call.observation;
+        let [w] = obs.worlds.as_slice() else { continue };
+        let Some(VerifierFindingSite::Runtime(VirLocation::Instruction {
+            function,
+            block,
+            ordinal,
+        })) = obs.finding.map(|f| f.site())
+        else {
+            panic!()
+        };
+        let i = ordinal as usize;
+        let inst = &rt
+            .functions
+            .iter()
+            .find(|g| g.id == function)
+            .unwrap()
+            .blocks
+            .iter()
+            .find(|b| b.id == block)
+            .unwrap()
+            .instructions[i];
+        let I::Call {
+            arguments,
+            results,
+            target,
+        } = &inst.instruction
+        else {
+            panic!()
+        };
+        let body = functions[&rt.call_target_id(target).unwrap()].summary();
+        let Some(part) = direct_world(body, w) else {
+            continue;
+        };
+        let cfg = main.cfg().block(block).unwrap();
+        let states = cfg.instruction_conditional_states();
+        let before = &(if i == 0 {
+            cfg.entry_conditional_state()
+        } else {
+            &states[i - 1]
+        })
+        .cases()[obs.case_ordinal];
+        let [after] = states[i].cases() else { panic!() };
+        let check = |pre: &ResourceState,
+                     post: &ResourceState,
+                     case,
+                     world: &WorldInstantiation,
+                     b: &mut LogicBudget| {
+            check_delivery(pre, post, arguments, results, case, world, b)
+        };
+        let mut b = LogicBudget::default();
+        check(before, after, part, w, &mut b).unwrap();
+        let mut short = LogicBudget::default();
+        short.charge(b.remaining() + 1).unwrap();
+        assert_eq!(
+            check(before, after, part, w, &mut short),
+            Err(Error::Budget)
+        );
+        let mut exact = LogicBudget::default();
+        exact.charge(b.remaining()).unwrap();
+        check(before, after, part, w, &mut exact).unwrap();
+        assert_eq!(exact.remaining(), 0);
+        for n in 0..5 {
+            let mut bad = w.clone();
+            match n {
+                0 => bad.resources.swap(0, 1),
+                1 => bad.resources[1].allocation = bad.resources[0].allocation,
+                2 => {
+                    bad.resources.pop();
+                }
+                3 => bad.resources[1].base = 1,
+                _ => bad.results.swap(0, 1),
+            }
+            assert!(check(before, after, part, &bad, &mut LogicBudget::default()).is_err());
+        }
+        let wrong = match part {
+            Partition::Selection { predicate, case } => Partition::Selection {
+                predicate,
+                case: if case == Case::Here {
+                    Case::ThereHit
+                } else {
+                    Case::Here
+                },
+            },
+            Partition::Attachment {
+                predicate,
+                occupied,
+            } => Partition::Attachment {
+                predicate,
+                occupied: !occupied,
+            },
+            _ => panic!(),
+        };
+        assert!(check(before, after, wrong, w, &mut LogicBudget::default()).is_err());
+        let root = before
+            .predicates
+            .inductive
+            .iter()
+            .find(|(_, n)| step_of(n).unwrap().binding.unwrap().pointer == arguments[0])
+            .map(|(h, _)| *h)
+            .unwrap();
+        let old = word(before, root, || Ok(())).unwrap();
+        let mut extra = after.clone();
+        let mut ghost = old.last().copied().unwrap().clone();
+        ghost.id = InductiveInstanceId(u64::MAX);
+        extra.predicates.sealed_inductive.insert(ghost.id, ghost);
+        assert!(check(before, &extra, part, w, &mut LogicBudget::default()).is_err());
+        if let Some(Obligation::Detached(holder, _)) = before.predicates.extraction {
+            let new = word(after, root, || Ok(())).unwrap();
+            let maps = |post: &ResourceState| {
+                crate::verifier::summary::transition::matches_instance(
+                    body, before, post, arguments, results, w,
+                )
+            };
+            assert!(maps(after));
+            // The root and diagnostic observation are unchanged. A walkable
+            // result of the right width is not enough: check each original
+            // pointer and token in order, even below the immediate frontier.
+            for (i, node) in new.iter().enumerate().skip(1) {
+                let mut bad = after.clone();
+                let step = bad
+                    .predicates
+                    .sealed_inductive
+                    .get_mut(&node.id)
+                    .unwrap()
+                    .construction
+                    .step_mut()
+                    .unwrap();
+                let other = step_of(new[i - 1]).unwrap();
+                step.permission = other.permission;
+                assert!(!maps(&bad));
+                let mut bad = after.clone();
+                let step = bad
+                    .predicates
+                    .sealed_inductive
+                    .get_mut(&node.id)
+                    .unwrap()
+                    .construction
+                    .step_mut()
+                    .unwrap();
+                step.pointer = other.pointer;
+                assert!(!maps(&bad));
+                if i > 1 {
+                    let mut bad = after.clone();
+                    for (from, to) in [(i - 1, i), (i, i - 1)] {
+                        let step = bad
+                            .predicates
+                            .sealed_inductive
+                            .get_mut(&new[to].id)
+                            .unwrap()
+                            .construction
+                            .step_mut()
+                            .unwrap();
+                        let other = step_of(new[from]).unwrap();
+                        step.pointer = other.pointer;
+                        step.permission = other.permission;
+                        step.allocation = other.allocation;
+                    }
+                    assert!(!maps(&bad));
+                    assert!(check(before, &bad, part, w, &mut LogicBudget::default()).is_err());
+                }
+            }
+            let terminal =
+                |nodes: &[&InductiveInstance]| step_of(nodes.last().unwrap()).unwrap().tail;
+            let (base, replaced) = (terminal(&new), terminal(&old));
+            assert_eq!(base == replaced, old.len() > 1);
+            assert_eq!(after.next_predicate_scope - before.next_predicate_scope, 3);
+            if old.len() > 2 {
+                assert_eq!(old[2].id, new[3].id);
+                assert_ne!(
+                    step_of(old[2]).unwrap().attached_to,
+                    step_of(new[3]).unwrap().attached_to
+                );
+                assert_eq!(old[3..], new[4..]);
+                let mut bad = after.clone();
+                let extra = bad.fresh_inductive_id().unwrap();
+                change_child(&mut bad, root, 2, extra);
+                assert!(check(before, &bad, part, w, &mut LogicBudget::default()).is_err());
+                // Conversely the right neighbour must not keep its old stamp.
+                let mut bad = after.clone();
+                bad.next_predicate_scope -= 1;
+                change_child(&mut bad, root, 1, old[1].id);
+                assert!(check(before, &bad, part, w, &mut LogicBudget::default()).is_err());
+            }
+            let shape = traversal_shape(&new[0].definition.body).unwrap();
+            for fault in 0..7 {
+                let mut bad = after.clone();
+                let ledger = &mut bad.predicates;
+                match fault {
+                    0 => bad.next_predicate_scope += 1,
+                    1 => {
+                        ledger.sealed_inductive.get_mut(&base).unwrap().arguments
+                            [shape.before.unwrap()] = new[0].arguments[shape.root].clone();
+                    }
+                    2 => {
+                        ledger
+                            .inductive
+                            .get_mut(&root)
+                            .unwrap()
+                            .construction
+                            .step_mut()
+                            .unwrap()
+                            .residual = None;
+                    }
+                    3 => {
+                        ledger
+                            .sealed_inductive
+                            .get_mut(&new[1].id)
+                            .unwrap()
+                            .witnesses
+                            .clear();
+                    }
+                    4 => {
+                        ledger
+                            .sealed_inductive
+                            .get_mut(&new[1].id)
+                            .unwrap()
+                            .arguments[shape.before.unwrap()] =
+                            new[1].arguments[shape.root].clone();
+                    }
+                    5 => {
+                        ledger
+                            .sealed_inductive
+                            .get_mut(&base)
+                            .unwrap()
+                            .arguments
+                            .clear();
+                    }
+                    _ => {
+                        // Keep the chain walkable and update even the residual
+                        // order. Reusing a retired Base, or renewing a framed
+                        // Base without cause, must still fail.
+                        let changed = if base != replaced {
+                            bad.next_predicate_scope -= 1;
+                            replaced
+                        } else {
+                            bad.fresh_inductive_id().unwrap()
+                        };
+                        change_child(&mut bad, root, new.len() - 1, changed);
+                    }
+                }
+                assert!(
+                    check(before, &bad, part, w, &mut LogicBudget::default()).is_err(),
+                    "{fault}"
+                );
+            }
+            let mut bad = before.clone();
+            bad.predicates.inductive.get_mut(&holder).unwrap().opening = None;
+            assert!(check(&bad, after, part, w, &mut LogicBudget::default()).is_err());
+            let mut stale = before.clone();
+            stale.predicates.extraction = Some(Obligation::Detached(
+                holder,
+                InductiveInstanceId(before.next_predicate_scope),
+            ));
+            assert!(check(&stale, after, part, w, &mut LogicBudget::default()).is_err());
+            let mut missing = after.clone();
+            let frame = before
+                .predicates
+                .sealed_inductive
+                .keys()
+                .find(|id| after.predicates.sealed_inductive.contains_key(id))
+                .unwrap();
+            missing.predicates.sealed_inductive.remove(frame);
+            assert!(check(before, &missing, part, w, &mut LogicBudget::default()).is_err());
+        }
+        seen.push(w.return_evidence);
+    }
+    assert_eq!(seen, expected);
+}
+
+// Change one generation consistently on both adjacent edges and in the
+// residual proof. Neither reachability nor the provenance list can catch it.
+fn change_child(
+    s: &mut ResourceState,
+    root: PredicateHolder,
+    parent: usize,
+    replacement: InductiveInstanceId,
+) {
+    let ledger = &mut s.predicates;
+    let head = ledger
+        .inductive
+        .get_mut(&root)
+        .unwrap()
+        .construction
+        .step_mut()
+        .unwrap();
+    let mut order = head.residual.as_ref().unwrap().0.clone();
+    let (id, _, tail) = order[parent];
+    order[parent].2 = replacement;
+    let hidden = &mut ledger.sealed_inductive;
+    hidden
+        .get_mut(&id)
+        .unwrap()
+        .construction
+        .step_mut()
+        .unwrap()
+        .tail = replacement;
+    let mut child = hidden.remove(&tail).unwrap();
+    child.id = replacement;
+    if let Some(next) = child.construction.step() {
+        order[parent + 1].0 = replacement;
+        hidden
+            .get_mut(&next.tail)
+            .unwrap()
+            .construction
+            .step_mut()
+            .unwrap()
+            .attached_to = Some(replacement);
+    }
+    assert!(hidden.insert(replacement, child).is_none());
+    head.residual = Some(std::sync::Arc::new(Residual(order)));
+    let nodes = word(s, root, || Ok(())).unwrap();
+    let residual = step_of(nodes[0]).unwrap().residual.as_ref().unwrap();
+    assert!(nodes.iter().enumerate().all(|(i, n)| residual.matches(
+        i,
+        nodes.len(),
+        n.id,
+        step_of(n).unwrap()
+    )));
+}

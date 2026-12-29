@@ -11,12 +11,16 @@ use crate::{
 
 mod caller;
 mod induction;
+mod plan;
+mod selector;
+mod walk;
 pub use caller::{ExtractionBoundary, OutputSites, replay_extraction_boundary};
 pub(in crate::verifier) use induction::{
-    Path,
+    Path, Trace,
     insert::{Insertion, insertion_paths},
     paths,
 };
+pub(in crate::verifier) use plan::{Plan, Store};
 pub mod sequence;
 mod step;
 use crate::verifier::summary::{
@@ -29,6 +33,7 @@ pub(in crate::verifier::resource) use boundary::Obligation;
 pub(in crate::verifier) use boundary::{Call, begin};
 mod transition;
 pub(super) use transition::Residual;
+pub(crate) use transition::check_delivery;
 pub(in crate::verifier) use transition::insert;
 pub use transition::{ExtractionTransfer, transfer_segment_extraction};
 
@@ -63,7 +68,8 @@ struct Layout {
     forward: VirFieldId,
     backward: VirFieldId,
     raw: VirMemoryAccess,
-    key: Option<(VirFieldId, VirMemoryAccess, ByteRange)>,
+    // A word type, not a preferred offset or a selected field.
+    key: Option<VirMemoryAccess>,
 }
 
 fn charge(budget: &mut LogicBudget, n: usize) -> Result<(), Error> {
@@ -168,42 +174,12 @@ fn layout(
         {
             return Err(Error::Profile);
         }
-        // Identify the actual typed selector slot from the callee, not a
-        // preferred field, offset, or value seen at a particular call site.
-        let mut key = None;
-        for op in f.blocks.iter().flat_map(|b| &b.instructions) {
-            charge(budget, 1)?;
-            if let I::FieldAddress {
-                owner,
-                field,
-                field_access,
-                ..
-            } = op.instruction
-                && owner == node
-                && field_access == *access
-                && key.replace(field).is_some_and(|old| old != field)
-            {
-                return Err(Error::Profile);
-            }
+        // Preserve the previous instruction budget. The actual comparison
+        // operand is resolved in the checked walk, not by scanning fields.
+        for block in &f.blocks {
+            charge(budget, block.instructions.len())?;
         }
-        let field = key.ok_or(Error::Profile)?;
-        let offset = memory
-            .layout(node.layout)
-            .ok_or(Error::Profile)?
-            .fields
-            .iter()
-            .find(|s| s.field == field)
-            .ok_or(Error::Profile)?
-            .offset_bytes;
-        let bytes = ByteRange::from_start_and_length(
-            offset,
-            memory
-                .layout(access.layout)
-                .ok_or(Error::Profile)?
-                .size_bytes,
-        )
-        .map_err(|_| Error::Profile)?;
-        Some((field, *access, bytes))
+        Some(*access)
     } else {
         if segment.last.is_none()
             || !matches!(target.value(),VirAbiValue::Scalar{access,..} if *access==raw)
@@ -256,26 +232,38 @@ pub fn replay_segment_extraction(
     definition: &InductiveDefinition<VirMemoryAccess>,
     budget: &mut LogicBudget,
 ) -> Result<ExtractionReplay, Error> {
-    replay(
-        unit,
-        function,
-        definition,
-        budget,
-        |_, _, _| Ok(()),
-        |_, _, _, _| Ok(()),
-    )
+    replay(unit, function, definition, budget, |_, _, _, _| Ok(())).map(|(report, _)| report)
 }
 
-// A transfer may instantiate the exact local write sites while replaying the
-// body. The public, mutable site report is never an input to that operation.
+// The caller receives a private route plan, never a mutable public report.
 fn replay(
     unit: &ResolvedVirUnit<'_>,
     function: VirFunctionId,
     definition: &InductiveDefinition<VirMemoryAccess>,
     budget: &mut LogicBudget,
-    mut write: impl FnMut(&Frame, &crate::VirBasicBlock, usize) -> Result<(), Error>,
-    mut visit: impl FnMut(Case, &Frame, &crate::VirBasicBlock, &Layout) -> Result<(), Error>,
-) -> Result<ExtractionReplay, Error> {
+    visit: impl FnMut(Case, &Frame, &crate::VirBasicBlock, &Layout) -> Result<(), Error>,
+) -> Result<(ExtractionReplay, Plan<Case>), Error> {
+    check_cases(
+        unit,
+        function,
+        definition,
+        Case::propose().ok_or(Error::Profile)?,
+        budget,
+        visit,
+    )
+}
+
+// Explicit internal guidance supplies labels only. It cannot supply entry
+// states, routes, outcomes or a descent hypothesis. Never search on failure.
+fn check_cases(
+    unit: &ResolvedVirUnit<'_>,
+    function: VirFunctionId,
+    definition: &InductiveDefinition<VirMemoryAccess>,
+    cases: Vec<Case>,
+    budget: &mut LogicBudget,
+    visit: impl FnMut(Case, &Frame, &crate::VirBasicBlock, &Layout) -> Result<(), Error>,
+) -> Result<(ExtractionReplay, Plan<Case>), Error> {
+    let initial = budget.remaining();
     charge(budget, unit.runtime().functions.len())?;
     let f = unit
         .runtime()
@@ -284,100 +272,42 @@ fn replay(
         .find(|f| f.id == function)
         .ok_or(Error::Profile)?;
     let layout = layout(unit, f, definition, budget)?;
-    charge(budget, f.blocks.len())?;
-    let blocks: BTreeMap<_, _> = f.blocks.iter().map(|b| (b.id, b)).collect();
-    let mut covered = BTreeSet::new();
-    let mut cut = None;
-    let mut reads = BTreeSet::new();
-    let mut writes = BTreeSet::new();
-    // Exhaust the constructor split, not a sample of concrete lengths. The
-    // last three worlds retain an arbitrary nonempty opaque remainder.
-    let mut path = |case| {
-        let mut frame = Frame::new(case);
-        let mut block = *blocks.get(&f.entry).ok_or(Error::Profile)?;
-        let mut incoming = Frame::entry();
-        let mut seen = BTreeSet::new();
-        loop {
-            charge(budget, 1 + block.parameters.len())?;
-            if !seen.insert(block.id) || incoming.len() != block.parameters.len() {
-                return Err(Error::Profile);
-            }
-            covered.insert(block.id);
-            frame.bind(&block.parameters, incoming);
-            for (i, op) in block.instructions.iter().enumerate() {
-                charge(budget, 1)?;
-                let site = VirLocation::Instruction {
-                    function,
-                    block: block.id,
-                    ordinal: i as u64,
-                };
-                if let I::Call { target, .. } = &op.instruction {
-                    if unit.runtime().call_target_id(target) != Some(function)
-                        || cut.is_some_and(|other| other != site)
-                    {
-                        return Err(Error::Instruction(site));
-                    }
-                    cut = Some(site);
-                }
-                frame
-                    .apply(&layout, &op.instruction)
-                    .ok_or(Error::Instruction(site))?;
-                let (pointer, events) = match op.instruction {
-                    I::Write { pointer, .. } => {
-                        write(&frame, block, i)?;
-                        (pointer, &mut writes)
-                    }
-                    I::Load { pointer, .. } => (pointer, &mut reads),
-                    _ => continue,
-                };
-                let Some(Term::Field(node, field)) = frame.get(pointer) else {
-                    return Err(Error::Instruction(site));
-                };
-                if node == step::Node::Root {
-                    events.insert((true, field));
-                }
-                // At the strict-child cut, even a callee root is a descendant
-                // of this input. Repeating the substitution reaches a fixed
-                // point immediately; do not drop this on a concrete miss.
-                events.insert((false, field));
-            }
-            visit(case, &frame, block, &layout)?;
-            let site = VirLocation::Terminator {
-                function,
-                block: block.id,
-            };
-            let edge = Error::Edge(site);
-            let target = match &block.terminator.terminator {
-                T::Jump { target } => target,
-                T::Branch {
-                    condition,
-                    then_target,
-                    else_target,
-                } => match frame.get(*condition) {
-                    Some(Term::Guard(true)) => then_target,
-                    Some(Term::Guard(false)) => else_target,
-                    _ => return Err(edge),
-                },
-                T::Return { values } => {
-                    if !frame.finish(values) {
-                        return Err(edge);
-                    }
-                    return Ok(block.id);
-                }
-            };
-            charge(budget, target.arguments.len())?;
-            incoming = frame.forward(&target.arguments).ok_or(edge)?;
-            block = *blocks.get(&target.block).ok_or(edge)?;
-        }
-    };
-    let singleton = path(Case::Singleton)?;
-    let last_child = path(Case::LastChild)?;
-    let local_hit = path(Case::Here)?;
-    let deeper_miss = path(Case::ThereMiss)?;
-    let deeper_hit = path(Case::ThereHit)?;
-    if covered.len() != blocks.len() {
+    if !Case::covers(cases.iter().copied()) {
         return Err(Error::Profile);
     }
+    let walk::Traversal {
+        routes,
+        descent: cut,
+    } = walk::prove(
+        unit,
+        f,
+        &layout,
+        cases
+            .into_iter()
+            .map(|c| (c, Frame::new(c), Frame::entry())),
+        budget,
+        |_| true,
+        visit,
+    )?;
+    let mut reads = BTreeSet::new();
+    let mut writes = BTreeSet::new();
+    for &(write, node, field) in routes.iter().flat_map(|r| &r.accesses) {
+        let events = if write { &mut writes } else { &mut reads };
+        if node == step::Node::Root {
+            events.insert((true, field));
+        }
+        // The strict child's root and descendants both belong to this
+        // input's descendant domain. One substitution is a fixed point.
+        events.insert((false, field));
+    }
+    // Historical named diagnostics are a projection, not the premises
+    // or the source of the private partition.
+    let exit = |case| {
+        routes
+            .iter()
+            .find_map(|r| (r.guard == case).then_some(r.exit))
+            .ok_or(Error::Profile)
+    };
     let memory = unit.runtime().memory;
     let node = memory.layout(layout.node.layout).ok_or(Error::Profile)?;
     let size = memory
@@ -394,10 +324,16 @@ fn replay(
                 .find(|f| f.field == field)
                 .ok_or(Error::Profile)?
                 .offset_bytes;
-            let range = match layout.key {
-                Some((key, _, bytes)) if field == key => bytes,
-                _ => ByteRange::from_start_and_length(offset, size).map_err(|_| Error::Profile)?,
+            let width = if field == layout.forward || field == layout.backward {
+                size
+            } else {
+                memory
+                    .layout(layout.key.ok_or(Error::Profile)?.layout)
+                    .ok_or(Error::Profile)?
+                    .size_bytes
             };
+            let range =
+                ByteRange::from_start_and_length(offset, width).map_err(|_| Error::Profile)?;
             result.push(SummaryFootprint {
                 resource: if root {
                     ResourceName::Input {
@@ -412,17 +348,20 @@ fn replay(
         }
         Ok(Knowledge::Known(result))
     };
-    Ok(ExtractionReplay {
+    let report = ExtractionReplay {
         effects: SummaryEffects {
             may_read: project(reads)?,
             may_write: project(writes)?,
             may_free: Knowledge::Known(vec![]),
         },
         descent: cut.ok_or(Error::Profile)?,
-        singleton,
-        last_child,
-        local_hit,
-        deeper_miss,
-        deeper_hit,
-    })
+        singleton: exit(Case::Singleton)?,
+        last_child: exit(Case::LastChild)?,
+        local_hit: exit(Case::Here)?,
+        deeper_miss: exit(Case::ThereMiss)?,
+        deeper_hit: exit(Case::ThereHit)?,
+    };
+    let plan = Plan::new(f, routes, &report.effects, initial - budget.remaining());
+    plan.probe().ok_or(Error::Profile)?;
+    Ok((report, plan))
 }

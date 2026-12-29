@@ -3,26 +3,35 @@
 use super::*;
 use crate::predicate_logic::{LogicBudget, delivery::Equation};
 
-/// Translate the existing *signature* to logical coordinates without seeing
-/// any observations. The two orientations of a cut are inverse permutations.
-fn interface_order(before: &[&HirLayout], parts: &[&HirLayout]) -> Option<Equation> {
+impl SealedExit {
+    /// V4 encoding of the arity of a *proved* package flow. This mapping
+    /// has no access to an implementation, heap, field or permission.
+    pub(crate) fn package(inputs: usize, outputs: usize) -> Option<Self> {
+        match (inputs, outputs) {
+            (0, 1) => Some(Self::PackageCreated),
+            (1, 0) => Some(Self::PackageReleased),
+            (1, 1) => Some(Self::PackageReturned),
+            (1, 2) => Some(Self::PackageSplit),
+            (2, 1) => Some(Self::PackageMerged),
+            _ => None,
+        }
+    }
+}
+
+// V4 fixes a one-leaf anchor. Only check representability; never synthesize
+// a missing library equation or use this order to identify actual owners.
+fn compatible(before: &[&HirLayout], parts: &[&HirLayout], declared: &Equation) -> Option<()> {
     let (left, right, inverse) = match (before, parts) {
         ([_], [a, b]) => (a, b, true),
         ([a, b], []) => (a, b, false),
         _ => return None,
     };
-    let leaves = |i, n| (0..n).map(move |j| (i, j));
-    let mut order = leaves(0, left.fields.len()).collect::<Vec<_>>();
-    if order.is_empty() || right.fields.is_empty() {
-        return None;
-    }
-    order.splice(1..1, leaves(1, right.fields.len()));
-    if inverse {
-        let mut indexed = order.into_iter().enumerate().collect::<Vec<_>>();
-        indexed.sort_unstable_by_key(|&(_, key)| key);
-        order = indexed.into_iter().map(|(j, _)| (0, j)).collect();
-    }
-    Some(Equation { sources: order })
+    let cut = crate::predicate_logic::delivery::word::Cut {
+        left: 1,
+        middle: right.fields.len(),
+        right: left.fields.len().checked_sub(1)?,
+    };
+    (cut.middle > 0 && *declared == if inverse { cut.split() } else { cut.join() }).then_some(())
 }
 
 pub(in crate::module_interface::contract::effects) fn prove(
@@ -34,16 +43,13 @@ pub(in crate::module_interface::contract::effects) fn prove(
     declaration: Option<&Equation>,
     budget: &mut LogicBudget,
 ) -> Option<(SealedExit, ObservedEffects)> {
-    if before.len() > 1 || !parts.is_empty() {
-        let declared = declaration?;
-        budget.charge(1 + declared.sources.len()).ok()?;
-        if *declared != interface_order(before, parts)? {
-            return None;
-        }
+    let joint = before.len() > 1 || !parts.is_empty();
+    if joint {
+        budget.charge(1 + declaration?.sources.len()).ok()?;
     } else if declaration.is_some() && (before.is_empty() || after.is_none()) {
         return None;
     }
-    inspect(body, abi, before, after, parts, |groups, output| {
+    let checked = inspect(body, abi, before, after, parts, |groups, output| {
         if let Some(eq) = declaration {
             let inputs = groups
                 .iter()
@@ -52,5 +58,9 @@ pub(in crate::module_interface::contract::effects) fn prove(
             eq.check(&inputs, output, budget)?;
         }
         Some(())
-    })
+    })?;
+    if joint {
+        compatible(before, parts, declaration?)?;
+    }
+    Some(checked)
 }

@@ -329,6 +329,8 @@ fn repartition_rolls_back_the_first_fold_if_the_second_owner_has_no_permission()
     );
 }
 
+mod components;
+
 #[test]
 fn located_recursive_actions_follow_real_instruction_order_and_replay_exactly() {
     let unit = fixture();

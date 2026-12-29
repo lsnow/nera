@@ -2,13 +2,6 @@
 //! indirect result permission is a third, non-freeable storage capability.
 use super::*;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Shape {
-    pub proof: GraftSummary,
-    pub inputs: Vec<ValueMapping>,
-    pub resources: Vec<ResourcePostState>,
-}
-
 impl FunctionSummary {
     pub(super) fn graft_worlds(&self) -> bool {
         let (Some(proof), Some(shape)) = (&self.graft, &self.graft_shape) else {

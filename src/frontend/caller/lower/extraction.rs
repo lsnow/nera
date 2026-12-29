@@ -287,7 +287,7 @@ impl Context<'_> {
                 (rest, site)
             }
         };
-        // As for PackageSplit, this second token models an existing resource,
+        // As for a joint delivery, this second token models an existing resource,
         // not another runtime allocation. Neither token can pay for the other.
         let mut prefix = vec![];
         self.action(
@@ -332,14 +332,10 @@ impl Context<'_> {
                     target: target.clone(),
                     span: expr.span,
                 });
-                self.action(
-                    protocol,
-                    Action::PackageMerge {
-                        second: protocol,
-                        dest: protocol,
-                    },
+                self.product(
+                    &[protocol, protocol],
                     arguments,
-                    Some(dest.into()),
+                    &[(protocol, dest.into())],
                     s.span,
                     &mut prefix,
                 )?;

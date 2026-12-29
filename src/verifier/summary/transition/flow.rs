@@ -5,7 +5,7 @@ use crate::{InitializationClass, VirAbiBinding, VirAbiValue, VirInterfaceTransfe
 use Destination as D;
 
 type Resources<'a> = BTreeMap<&'a ResourceName, &'a ResourcePostState>;
-type Destinations<'a> = BTreeMap<&'a ResourceName, Destination<'a>>;
+pub(super) type Destinations<'a> = BTreeMap<&'a ResourceName, Destination<'a>>;
 
 fn resources(states: &[ResourcePostState]) -> Option<Resources<'_>> {
     let map: Resources = states.iter().map(|s| (&s.name, s)).collect();
@@ -101,7 +101,21 @@ pub(super) fn inputs<'a>(body: &'a FunctionSummary, abi: &VirAbiSignature) -> Op
     let mut inputs = Inputs::new();
     for (output, bindings) in [(false, abi.parameters()), (true, abi.results())] {
         for (i, b) in bindings.iter().enumerate() {
-            if scalar(b) || output && !b.value().is_indirect_aggregate() {
+            // The local address-selector ABI copies a word with pointer
+            // type. It has no paired authority and cannot become an input.
+            let selector = !output
+                && body.extraction.is_some()
+                && i == 1
+                && b.parameter_slots() == [2]
+                && b.interface().transfer == Transfer::Copy
+                && matches!(
+                    b.value(),
+                    VirAbiValue::Scalar {
+                        ty: VirType::Pointer { .. },
+                        ..
+                    }
+                );
+            if scalar(b) || selector || output && !b.value().is_indirect_aggregate() {
                 continue;
             }
             let &[p, q] = b.parameter_slots() else {
@@ -268,7 +282,7 @@ pub(super) fn destinations<'a>(
     abi: &VirAbiSignature,
     inputs: &Inputs<'_>,
     w: &'a ReturnWorld,
-    partition: Partition,
+    carriage: Option<&delivery::Carriage>,
 ) -> Option<Destinations<'a>> {
     coordinates(&w.values, ValueEpoch::Post, abi.physical().results.len())?;
     if !known(&w.effects)
@@ -355,35 +369,29 @@ pub(super) fn destinations<'a>(
             return None;
         }
     }
-    // The checked selection proof, not an absent result or a raw link, is
-    // the evidence that the residual root travels in the selected member.
-    let hit = matches!(
-        partition,
-        Partition::Selection {
-            case: Case::Here | Case::ThereHit,
-            ..
+    // Only an independently required envelope can consume a non-returned
+    // original. Missing ABI slots and raw observations are not evidence.
+    if let Some(edge) = carriage {
+        let by = &states.get(&edge.carrier)?.name;
+        let held = &states.get(&edge.held)?.name;
+        if !matches!(out.get(by), Some(D::Returned { .. }))
+            || out.insert(held, D::Carried { by }).is_some()
+        {
+            return None;
         }
-    );
-    let mut selected = false;
+    }
     for r in &w.resources {
         match r.name {
             ResourceName::Input { .. } if inputs.contains_key(&r.name) => {}
             ResourceName::Fresh(_) if r.storage == ResourceStorage::Heap => {}
             ResourceName::InductiveChild { parameter }
-                if hit && r.storage == ResourceStorage::Input =>
-            {
-                let parent = &states.get(&root(parameter))?.name;
-                if selected
-                    || !matches!(inputs.get(parent), Some(Role::Owner(_)))
-                    || !matches!(out.get(&r.name), Some(D::Returned { .. }))
-                    || out.insert(parent, D::Carried { by: &r.name }).is_some()
-                {
-                    return None;
-                }
-                selected = true;
-            }
+                if r.storage == ResourceStorage::Input
+                    && matches!(inputs.get(&root(parameter)), Some(Role::Owner(_)))
+                    && carriage.is_some_and(|edge| {
+                        edge.carrier == r.name && edge.held == root(parameter)
+                    }) => {}
             _ => return None,
         }
     }
-    (selected == hit && out.len() == states.len()).then_some(out)
+    (out.len() == states.len()).then_some(out)
 }

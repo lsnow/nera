@@ -68,8 +68,8 @@ fn all_public_exits_rebuild_the_original_independent_proofs() {
                 assert_eq!(counts, [(1, 309), (2, 514)]);
                 assert_eq!(prod.logic_steps, 871);
             } else {
-                assert_eq!(counts, [(1, 154)]);
-                assert_eq!(prod.logic_steps, 195);
+                assert_eq!(counts, [(1, 172)]);
+                assert_eq!(prod.logic_steps, 213);
             }
             assert!(checked.conservation.is_empty());
         }

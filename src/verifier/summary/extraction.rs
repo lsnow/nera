@@ -8,6 +8,7 @@ use crate::{VirBlockId, VirLocation, VirPredicateId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtractionSummary {
+    pub(in crate::verifier) plan: crate::verifier::inductive::extraction::Plan<Case>,
     pub predicate: VirPredicateId,
     pub descent: VirLocation,
     /// In return-evidence order; two exits use the strict-child IH.
@@ -15,14 +16,45 @@ pub struct ExtractionSummary {
     pub effects: SummaryEffects,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Shape {
-    pub interface: ExtractionSummary,
-    pub calls: Vec<CallSummaryUse>,
-    pub inputs: Vec<ValueMapping>,
-    pub resources: Vec<ResourcePostState>,
+impl ExtractionSummary {
+    pub(crate) fn equality_selector(&self) -> bool {
+        self.plan.equality_selector()
+    }
 }
 
+mod descent;
+
+pub(super) fn descent(s: &FunctionSummary, e: &ExtractionSummary) -> bool {
+    descent::check(s, e).is_some()
+}
+
+#[cfg(test)]
+pub(super) fn legacy_descent(s: &FunctionSummary, e: &ExtractionSummary) -> bool {
+    let ([call], [dep]) = (s.call_uses.as_slice(), s.dependencies.as_slice()) else {
+        return false;
+    };
+    let o = &call.observation;
+    Case::covers(e.exits.iter().map(|p| p.0))
+        && dep.binding == s.binding
+        && call.outcome == CallSummaryOutcome::Inductive
+        && o.dependency.as_ref() == Some(&s.binding)
+        && o.mapping_loss.is_none()
+        && o.finding.map(|f| f.site()) == Some(crate::VerifierFindingSite::Runtime(e.descent))
+        && o.worlds.iter().map(|w| w.return_evidence).eq(e
+            .exits
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (c, _))| c.has_child().then_some(i)))
+        && o.worlds.iter().all(|w| {
+            w.effects == e.effects
+                && w.alternative == 0
+                && w.guard.is_empty()
+                && w.results.len() == s.results.len()
+                && w.resources.len() == 2
+        })
+}
+
+#[cfg(test)]
 pub(super) fn profile(s: &FunctionSummary) -> bool {
     let Some(e) = &s.extraction else { return false };
     let Knowledge::Known(alts) = &s.normal_returns else {
@@ -45,7 +77,7 @@ pub(super) fn profile(s: &FunctionSummary) -> bool {
     let Some(shape) = s.extraction_shape.as_ref() else {
         return false;
     };
-    if e != &shape.interface
+    if e != &shape.proof
         || s.call_uses != shape.calls
         || s.inputs != shape.inputs
         || s.input_resources != shape.resources
@@ -153,7 +185,8 @@ pub(crate) fn authorized(s: &FunctionSummary) -> bool {
         && s.dependencies
             .iter()
             .all(|d| d.state == SummaryState::Closed)
-        && profile(s)
+        && s.extraction.is_some()
+        && s.delivery_profile()
 }
 
 #[cfg(test)]

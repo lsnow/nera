@@ -83,6 +83,55 @@ fn a_buffer_never_substitutes_for_a_receiver_a_record_argument_or_a_returned_own
 }
 
 #[test]
+fn package_arity_only_encodes_a_flow_and_cannot_supply_an_input_or_an_effect() {
+    let p = provider(
+        "splice",
+        include_str!("../../../../spec/cases/modules/intrusive/splice.nera"),
+    );
+    let s = p.root().summary();
+    for (name, inputs, outputs) in [
+        ("create", 0, 1),
+        ("remove", 1, 2),
+        ("insert", 2, 1),
+        ("release", 1, 0),
+    ] {
+        let (f, e, exit) = fixture(&p, name);
+        let run = |sig, tag, e| project(s, sig, tag, e, &mut LogicBudget::default());
+        let op = run(f, Some(exit), e).unwrap();
+        assert_eq!(Exit::package(inputs, outputs), Some(exit));
+        assert_eq!(op.inputs.len(), inputs);
+        for wrong in [
+            None,
+            Some(Exit::PackageCreated),
+            Some(Exit::PackageReturned),
+            Some(Exit::PackageReleased),
+            Some(Exit::PackageSplit),
+            Some(Exit::PackageMerged),
+            Some(Exit::TreeTransferred),
+        ] {
+            if wrong != Some(exit) {
+                assert!(run(f, wrong, e).is_err());
+            }
+        }
+        let mut foreign = f.clone();
+        foreign
+            .parameters
+            .push(Ty::Integer(crate::HirIntegerType::U64));
+        assert!(run(&foreign, Some(exit), e).is_err());
+        let mut bad = e.clone();
+        if outputs == 0 {
+            bad.may_free.clear();
+        } else {
+            assert!(bad.may_write.remove(&EffectTarget::ResultBuffer(0)));
+        }
+        assert!(run(f, Some(exit), &bad).is_err());
+    }
+    for (a, b) in [(0, 0), (0, 2), (1, 3), (2, 0), (2, 2), (3, 1)] {
+        assert_eq!(Exit::package(a, b), None);
+    }
+}
+
+#[test]
 fn each_original_input_and_destination_must_occur_once_even_for_identical_tree_roles() {
     let p = provider(
         "nursery",

@@ -452,7 +452,7 @@ pub(crate) fn extraction_candidate(unit: &crate::VirUnit, f: &crate::VirFunction
             .iter()
             .any(|i| i.function == f.id)
         || !unit.specs.predicates().iter().any(matching_segment)
-        || !extraction_abi(unit, f, *access)
+        || !direct_owners(unit, f, *access)
     {
         return false;
     }
@@ -536,7 +536,7 @@ pub(crate) fn insertion_predicate(
     unit: &crate::VirUnit,
     f: &crate::VirFunction,
 ) -> Option<crate::VirPredicateId> {
-    use crate::{VirAbiValue, VirInstruction as I, VirInterfaceTransfer, VirType as V};
+    use crate::{VirInstruction as I, VirType as V};
     let [p @ V::Pointer { access }, V::Permission, q, V::Permission] =
         f.signature.parameters.as_slice()
     else {
@@ -559,25 +559,7 @@ pub(crate) fn insertion_predicate(
             .loop_invariants()
             .iter()
             .any(|i| i.function == f.id)
-        || !extraction_abi(unit, f, *access)
-    {
-        return None;
-    }
-    let abi = &unit.runtime.abis.function(f.id)?.signature;
-    let ([a, b], [out]) = (abi.parameters(), abi.results()) else {
-        return None;
-    };
-    if a.value() != b.value()
-        || a.value() != out.value()
-        || a.parameter_slots() != [0, 1]
-        || b.parameter_slots() != [2, 3]
-        || out.result_slots() != [0, 1]
-        || [
-            a.interface().transfer,
-            b.interface().transfer,
-            out.interface().transfer,
-        ] != [VirInterfaceTransfer::Move; 3]
-        || !matches!(a.value(),VirAbiValue::Pointer{access:ty,pointee} if pointee==access && matches!(unit.memory.kind(ty.ty),Some(crate::VirMemoryTypeKind::Pointer{kind:crate::VirPointerKind::Own,..})))
+        || !direct_owners(unit, f, *access)
     {
         return None;
     }
@@ -780,7 +762,7 @@ pub(crate) fn position_drain(
     if f.id == unit.runtime.entry
         || f.signature.results != [VirType::U64]
         || body.step.children.len() < 2
-        || !extraction_abi(unit, f, *access)
+        || !direct_owners(unit, f, *access)
         || unit
             .specs
             .predicate_interfaces()
@@ -799,15 +781,7 @@ pub(crate) fn position_drain(
     {
         return None;
     }
-    let abi = &unit.runtime.abis.function(f.id)?.signature;
-    let [owner] = abi.parameters() else {
-        return None;
-    };
-    if owner.interface().transfer != VirInterfaceTransfer::Move
-        || owner.parameter_slots() != [0, 1]
-        || !matches!(owner.value(),VirAbiValue::Pointer{access:ty,pointee} if pointee==access && matches!(unit.memory.kind(ty.ty),Some(crate::VirMemoryTypeKind::Pointer{kind:crate::VirPointerKind::Own,..})))
-        || body.parameters.first()?.ty != LogicType::Address(*access)
-    {
+    if body.parameters.first()?.ty != LogicType::Address(*access) {
         return None;
     }
     let positions = body
@@ -844,7 +818,7 @@ pub(crate) fn position_drain(
 
 // Only inferred whole-owner clauses, one per owner slot. They do not
 // describe the attachment graph or the disposition of any input.
-fn extraction_abi(unit: &crate::VirUnit, f: &crate::VirFunction, node: VirMemoryAccess) -> bool {
+fn direct_owners(unit: &crate::VirUnit, f: &crate::VirFunction, node: VirMemoryAccess) -> bool {
     use crate::{
         VirContractPosition as Position, VirSpecClauseKind, VirSpecClauseOrigin, VirSpecClauseOwner,
     };
@@ -876,20 +850,93 @@ fn extraction_abi(unit: &crate::VirUnit, f: &crate::VirFunction, node: VirMemory
             && matches!(r.pointers.as_slice(),[p] if p.binder.get()==pointer && p.offset_lower==0 && p.offset_upper==0 && p.alignment==layout.alignment)
             && matches!(r.permissions.as_slice(),[p] if p.binder.get()==permission && p.start_byte==0 && p.end_byte==layout.size_bytes && p.access==crate::VirContractAccess::Write && p.free==crate::VirContractFree::Yes)
     };
-    match (f.signature.parameters.len(), contract.clauses.as_slice()) {
-        (2, [input]) if f.signature.results == [crate::VirType::U64] => {
-            check(*input, Position::Requires, 0, 1)
-        }
-        (3, [input, output]) => {
-            check(*input, Position::Requires, 0, 1) && check(*output, Position::Ensures, 3, 4)
-        }
-        (4, [root, member, output]) => {
-            check(*root, Position::Requires, 0, 1)
-                && check(*member, Position::Requires, 2, 3)
-                && check(*output, Position::Ensures, 4, 5)
-        }
-        _ => false,
+    let Some(entry) = unit.runtime.abis.function(f.id) else {
+        return false;
+    };
+    let abi = &entry.signature;
+    let Some(first) = abi.parameters().first() else {
+        return false;
+    };
+    if abi.physical() != &f.signature
+        || first.interface().transfer != VirInterfaceTransfer::Move
+        || !matches!(first.value(),VirAbiValue::Pointer{access,pointee} if *pointee==node && matches!(unit.memory.kind(access.ty),Some(VirMemoryTypeKind::Pointer{kind:VirPointerKind::Own,..})))
+    {
+        return false;
     }
+    // Contract binders number physical parameters followed by results. A
+    // Copy occupies a slot but supplies no owner and consumes no clause.
+    let mut clauses = contract.clauses.iter();
+    let mut next = 0;
+    for (bindings, position) in [
+        (abi.parameters(), Position::Requires),
+        (abi.results(), Position::Ensures),
+    ] {
+        let input = position == Position::Requires;
+        let base = next;
+        for binding in bindings {
+            let slots = if input {
+                binding.parameter_slots()
+            } else {
+                binding.result_slots()
+            };
+            if binding.interface().storage != crate::VirInterfaceStorage::Direct
+                || (!input && !binding.parameter_slots().is_empty())
+                || (input && !binding.result_slots().is_empty())
+            {
+                return false;
+            }
+            match (binding.interface().transfer, slots) {
+                (VirInterfaceTransfer::Copy, [i])
+                    if *i == next - base
+                        && match binding.value() {
+                            VirAbiValue::Scalar {
+                                ty: crate::VirType::U64,
+                                ..
+                            } => true,
+                            // A raw selector is a Copy scalar, not another
+                            // ABI owner even when its pointee type matches.
+                            VirAbiValue::Scalar {
+                                access,
+                                ty: crate::VirType::Pointer { access: target },
+                            } => {
+                                input
+                                    && *target == node
+                                    && matches!(
+                                        unit.memory.kind(access.ty),
+                                        Some(VirMemoryTypeKind::Pointer {
+                                            kind: VirPointerKind::Raw,
+                                            ..
+                                        })
+                                    )
+                            }
+                            _ => false,
+                        } =>
+                {
+                    next += 1
+                }
+                (VirInterfaceTransfer::Move, [i, j])
+                    if binding.value() == first.value()
+                        && *i == next - base
+                        && *j == next - base + 1
+                        && clauses
+                            .next()
+                            .is_some_and(|id| check(*id, position, base + *i, base + *j)) =>
+                {
+                    next += 2
+                }
+                _ => return false,
+            }
+        }
+        let physical = if input {
+            &f.signature.parameters
+        } else {
+            &f.signature.results
+        };
+        if (next - base) as usize != physical.len() {
+            return false;
+        }
+    }
+    clauses.next().is_none()
 }
 
 /// A lone precondition is not a general disposal contract. A destructive

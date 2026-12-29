@@ -177,7 +177,7 @@ enum Link {
 struct Frontier {
     branch: Branch,
     next: BTreeMap<Node, Link>,
-    compared: bool,
+    compared: Option<Selector>,
     descended: bool,
 }
 
@@ -196,7 +196,7 @@ impl Frontier {
         Self {
             branch,
             next,
-            compared: false,
+            compared: None,
             descended: false,
         }
     }
@@ -231,13 +231,14 @@ impl Frontier {
                 predicate,
                 result,
             } => {
-                let pair = (frame.get(left)?, frame.get(right)?);
-                let candidate = if layout.key.is_some() {
-                    ChildKey
-                } else {
-                    Address(Child)
-                };
-                if pair == (candidate, Target) || pair == (Target, candidate) {
+                if let (Target, candidate) | (candidate, Target) =
+                    (frame.get(left)?, frame.get(right)?)
+                {
+                    let by = match candidate {
+                        ChildKey(field) => Selector::Field(field),
+                        Address(Child) => Selector::Address,
+                        _ => return None,
+                    };
                     // Only the local-hit partition may satisfy the selector.
                     // Check the actual SSA guard, including an inverted test.
                     let equal = match self.branch {
@@ -253,7 +254,9 @@ impl Frontier {
                     if self.descended || frame.get(result.id)? != Guard(truth) {
                         return None;
                     }
-                    self.compared = true;
+                    if self.compared.replace(by).is_some_and(|old| old != by) {
+                        return None;
+                    }
                 }
             }
             I::Call { ref arguments, .. } => {
@@ -264,7 +267,7 @@ impl Frontier {
                     return None;
                 };
                 if self.descended
-                    || !self.compared
+                    || self.compared.is_none()
                     || frame.get(*child)? != Address(Child)
                     || frame.get(*selector)? != Target
                 {
@@ -291,7 +294,9 @@ impl Frontier {
             self.branch,
             Branch::Extract(Case::ThereHit | Case::ThereMiss)
         );
-        if self.descended != recursive || self.compared != (recursive || self.branch.hit()) {
+        if self.descended != recursive
+            || self.compared.is_some() != (recursive || self.branch.hit())
+        {
             return None;
         }
         let atom = |node| match node {
@@ -422,10 +427,9 @@ pub(crate) fn check(
             let compared = path.compared;
             path.apply(&op.instruction, frame, layout)
                 .ok_or(Error::Instruction(site))?;
-            if !compared && path.compared {
-                let by = layout
-                    .key
-                    .map_or(Selector::Address, |(field, _, _)| Selector::Field(field));
+            if compared.is_none()
+                && let Some(by) = path.compared
+            {
                 selector.get_or_insert((by, site));
             }
         }
@@ -446,20 +450,18 @@ pub(crate) fn check(
     let canonical = match spec {
         SequenceSpec::Extract { by, .. } if authorized_extraction(summary) => {
             let proof = summary.extraction.as_ref().ok_or(Unchecked)?;
+            if !proof.equality_selector() {
+                return Err(Unsupported);
+            }
             let [decl] = unit.as_unit().specs.predicates() else {
                 return Err(Unsupported);
             };
             let Some(crate::PredicateBody::Inductive(d)) = &decl.representation else {
                 return Err(Unsupported);
             };
-            let actual = replay(
-                unit,
-                function,
-                d,
-                budget,
-                |_, _, _| Ok(()),
-                |case, frame, block, layout| visit(Branch::Extract(case), frame, block, layout),
-            )?;
+            let (actual, _) = replay(unit, function, d, budget, |case, frame, block, layout| {
+                visit(Branch::Extract(case), frame, block, layout)
+            })?;
             if proof.predicate != decl.id
                 || actual.descent != proof.descent
                 || actual.effects != proof.effects
@@ -482,6 +484,9 @@ pub(crate) fn check(
             SequenceSpec::first_internal(*by)
         }
         SequenceSpec::Insert { .. } if summary.segment_exit() == Some(SegmentExit::Inserted) => {
+            if !summary.inserts_after_root() {
+                return Err(Unsupported);
+            }
             let proof = summary.insertion.as_ref().ok_or(Unchecked)?;
             let actual = induction::insert::observe_insertion(
                 unit,
@@ -492,13 +497,12 @@ pub(crate) fn check(
                 },
             )?;
             if actual != *proof
-                || equations.iter().map(|e| (e.branch, e.site)).ne(proof
-                    .exits
+                || equations
                     .iter()
-                    .enumerate()
-                    .map(|(i, &block)| {
+                    .map(|e| (e.branch, e.site))
+                    .ne(proof.exits.iter().map(|&(suffix, block)| {
                         (
-                            Branch::Insert { suffix: i != 0 },
+                            Branch::Insert { suffix },
                             VirLocation::Terminator { function, block },
                         )
                     }))

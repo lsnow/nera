@@ -3,6 +3,12 @@
 //! remains universally quantified: no instruction can observe those cells.
 use super::*;
 mod caller;
+mod frontier;
+mod observe;
+mod replace;
+pub(in crate::verifier) use frontier::Frontier;
+use frontier::{At, Event};
+pub(in crate::verifier) use observe::Trace;
 #[cfg(test)]
 mod tests;
 use crate::verifier::summary::GraftSummary;
@@ -26,16 +32,34 @@ enum Term {
     Other,
 }
 
-// Check the exact path of the guarded reads, detach, disconnection, parent
-// change and reattachment. The regular CFG separately proves every memory
-// operation, SSA permission move and aggregate transfer on this path.
+// Resolve logical owners and result storage independently of the physical
+// slot numbers. The existing position_transfer gate still restricts the ABI.
+fn bindings(abi: &crate::VirAbiSignature, args: &[VirValueId]) -> Option<[PredicateBinding; 3]> {
+    let [a, b] = abi.parameters() else {
+        return None;
+    };
+    let [out] = abi.results() else { return None };
+    let pair = |v: &crate::VirAbiBinding| {
+        let &[p, q] = v.parameter_slots() else {
+            return None;
+        };
+        Some(PredicateBinding {
+            pointer: *args.get(p as usize)?,
+            permission: *args.get(q as usize)?,
+        })
+    };
+    (args.len() == abi.physical().parameters.len()).then_some([pair(a)?, pair(b)?, pair(out)?])
+}
+
+// Follow actual guarded reads and permission SSA before deciding which
+// positions changed. Transport instructions cannot supply the read fields.
 fn route(
     f: &VirFunction,
-    proof: &GraftSummary,
-    mask: usize,
+    inputs: &[PredicateBinding; 3],
+    occupied: [bool; 2],
     fields: &[crate::VirFieldId],
     budget: &mut LogicBudget,
-) -> Option<Vec<VirBlockId>> {
+) -> Option<(Vec<VirBlockId>, Vec<At>)> {
     use Term::*;
     let blocks = f
         .blocks
@@ -43,30 +67,19 @@ fn route(
         .map(|b| (b.id, b))
         .collect::<BTreeMap<_, _>>();
     let mut b = *blocks.get(&f.entry)?;
-    let start = [Root(0), Owner(0), Root(1), Owner(1), Other, Other];
-    let mut terms = b
-        .parameters
-        .iter()
-        .zip(start)
-        .map(|(v, t)| (v.id, t))
-        .collect::<BTreeMap<_, _>>();
-    let mut path = vec![];
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Stage {
-        Closed,
-        Taken,
-        Disconnected,
-        Independent,
-        Reparented,
-        Linked,
-        Packed,
+    let mut terms = BTreeMap::new();
+    for (i, v) in inputs.iter().enumerate() {
+        terms.insert(v.pointer, if i < occupied.len() { Root(i) } else { Other });
+        terms.insert(
+            v.permission,
+            if i < occupied.len() { Owner(i) } else { Other },
+        );
     }
-    use Stage::*;
-    let mut stage = Closed;
+    let mut path = vec![];
+    let mut events = vec![];
+    let mut opened = None;
     let mut loaded = [false; 2];
     let mut tested = [false; 2];
-    let [from, to] = proof.positions;
-    let back = proof.parent;
     loop {
         budget
             .charge(b.instructions.len() + b.parameters.len() + 1)
@@ -75,7 +88,14 @@ fn route(
             return None;
         }
         path.push(b.id);
-        for op in &b.instructions {
+        for (index, op) in b.instructions.iter().enumerate() {
+            let mut record = |event| {
+                events.push(At {
+                    block: b.id,
+                    index,
+                    event,
+                })
+            };
             let get = |v: &VirValueId| terms.get(v).copied();
             let (out, t) = match &op.instruction {
                 I::Constant {
@@ -91,8 +111,12 @@ fn route(
                     base,
                     source_permission,
                     ..
-                } if get(base) == Some(Root(1)) && get(source_permission) == Some(Owner(1)) => {
-                    (*result, Root(1))
+                } => {
+                    let Root(i) = get(base)? else { return None };
+                    if get(source_permission) != Some(Owner(i)) {
+                        return None;
+                    }
+                    (*result, Root(i))
                 }
                 I::FieldAddress {
                     result,
@@ -102,7 +126,7 @@ fn route(
                 } => {
                     let i = match get(base)? {
                         Root(i) => i,
-                        Link(0) => 2,
+                        Link(i) if opened == Some(i) => occupied.len(),
                         Other => {
                             terms.insert(result.id, Other);
                             continue;
@@ -123,14 +147,11 @@ fn route(
                     let Cell(i, field) = get(pointer)? else {
                         return None;
                     };
-                    if stage != Closed
-                        || proof.positions.get(i) != Some(&field)
-                        || loaded[i]
-                        || get(permission) != Some(Owner(i))
-                    {
+                    if opened.is_some() || *loaded.get(i)? || get(permission) != Some(Owner(i)) {
                         return None;
                     }
                     loaded[i] = true;
+                    record(Event::Read(i, field));
                     (*result, Link(i))
                 }
                 I::PointerCompare {
@@ -155,15 +176,14 @@ fn route(
                     field,
                     pointer,
                     result,
-                } if stage == Closed
-                    && mask == 1
-                    && tested == [true, true]
-                    && *field == from
-                    && get(parent) == Some(Owner(0))
-                    && get(pointer) == Some(Link(0)) =>
-                {
-                    stage = Taken;
-                    (*result, Owner(2))
+                } if opened.is_none() && tested == [true, true] => {
+                    let Owner(i) = get(parent)? else { return None };
+                    if get(pointer) != Some(Link(i)) || !*occupied.get(i)? {
+                        return None;
+                    }
+                    record(Event::Take(i, *field));
+                    opened = Some(i);
+                    (*result, Owner(occupied.len()))
                 }
                 I::Write {
                     pointer,
@@ -171,25 +191,28 @@ fn route(
                     value,
                     ..
                 } => {
-                    stage = match (stage, get(pointer)?, get(permission)?, get(value)?) {
-                        (Taken, Cell(0, f), Owner(0), Null) if f == from => Disconnected,
-                        (Disconnected, Cell(2, f), Owner(2), Null) if f == back => Independent,
-                        (Independent, Cell(2, f), Owner(2), Root(1)) if f == back => Reparented,
-                        (Reparented, Cell(1, f), Owner(1), Link(0)) if f == to => Linked,
+                    let Cell(i, field) = get(pointer)? else {
+                        return None;
+                    };
+                    let address = match get(value)? {
+                        Null => None,
+                        Root(j) => Some(j),
+                        Link(i) if opened == Some(i) => Some(occupied.len()),
                         _ => return None,
                     };
+                    if get(permission) != Some(Owner(i)) {
+                        return None;
+                    }
+                    record(Event::Store(i, field, address));
                     continue;
                 }
                 I::PermissionAttachAt {
                     parent,
                     field,
                     child,
-                } if stage == Linked
-                    && *field == to
-                    && get(parent) == Some(Owner(1))
-                    && get(child) == Some(Owner(2)) =>
-                {
-                    stage = Packed;
+                } if get(child) == Some(Owner(occupied.len())) => {
+                    let Owner(i) = get(parent)? else { return None };
+                    record(Event::Put(i, *field));
                     continue;
                 }
                 I::PermissionMove { result, source }
@@ -244,7 +267,7 @@ fn route(
                 condition,
                 then_target,
                 else_target,
-            } if stage == Closed && then_target.block != else_target.block => {
+            } if opened.is_none() && then_target.block != else_target.block => {
                 let Test(i, nonempty) = *terms.get(condition)? else {
                     return None;
                 };
@@ -252,15 +275,13 @@ fn route(
                     return None;
                 }
                 tested[i] = true;
-                if ((mask & (1 << i)) != 0) == nonempty {
+                if occupied[i] == nonempty {
                     then_target
                 } else {
                     else_target
                 }
             }
-            T::Return { .. } if stage == if mask == 1 { Packed } else { Closed } => {
-                return Some(path);
-            }
+            T::Return { .. } => return Some((path, events)),
             _ => return None,
         };
         b = *blocks.get(&edge.block)?;
@@ -280,8 +301,64 @@ pub(in crate::verifier) struct Path {
     children: [Option<(AbstractPointer, AbstractPermission)>; 2],
     cells: [Cell; 3],
     keys: [ResourcePayloadKey; 2],
-    pending: bool,
-    moved: bool,
+    frontier: Frontier,
+    transport_index: usize,
+}
+
+fn coordinates(
+    memory: &VirMemorySchema,
+    access: VirMemoryAccess,
+    [a, b]: [u32; 2],
+    parent: u32,
+) -> Option<[Cell; 3]> {
+    let VirMemoryTypeKind::Struct { fields } = memory.kind(access.ty)? else {
+        return None;
+    };
+    let cell = |index: u32| {
+        let id = *fields.get(index as usize)?;
+        let offset = memory
+            .layout(access.layout)?
+            .fields
+            .iter()
+            .find(|f| f.field == id)?
+            .offset_bytes;
+        let ty = memory.ty(memory.field(id)?.ty)?;
+        Some((
+            ByteRange::from_start_and_length(offset, memory.layout(ty.layout)?.size_bytes).ok()?,
+            VirMemoryAccess::new(ty.id, ty.layout),
+        ))
+    };
+    Some([cell(a)?, cell(b)?, cell(parent)?])
+}
+
+impl GraftSummary {
+    pub(in crate::verifier) fn bound_to(
+        &self,
+        body: &VirFunction,
+        abi: &crate::VirAbiSignature,
+        memory: &VirMemorySchema,
+    ) -> bool {
+        let [a, b] = abi.parameters() else {
+            return false;
+        };
+        let [out] = abi.results() else { return false };
+        let crate::VirAbiValue::Pointer { pointee, .. } = a.value() else {
+            return false;
+        };
+        let crate::VirAbiValue::IndirectAggregate { access } = out.value() else {
+            return false;
+        };
+        self.body.as_ref() == body
+            && a.value() == b.value()
+            && coordinates(memory, *pointee, self.positions, self.parent) == Some(self.cells)
+            && memory.object_shape(*access).is_ok_and(|shape| {
+                shape
+                    .resource_leaves()
+                    .iter()
+                    .map(|v| ResourcePayloadKey::new(v.bytes().start_bytes(), v.access()))
+                    .eq(self.keys)
+            })
+    }
 }
 
 pub(in crate::verifier) fn paths(
@@ -290,6 +367,24 @@ pub(in crate::verifier) fn paths(
     entry: &ResourceState,
     limit: usize,
 ) -> Option<(GraftSummary, Vec<Path>)> {
+    let cases = crate::predicate_logic::delivery::cover::propose(limit)?;
+    check_cases(unit, f, entry, limit, &cases)
+}
+
+/// Explicit premises have no paths, child identities or authority. Check the
+/// entire product before constructing any path, independent of enumeration.
+pub(in crate::verifier) fn check_cases(
+    unit: &ResolvedVirUnit<'_>,
+    f: &VirFunction,
+    entry: &ResourceState,
+    limit: usize,
+    cases: &[[bool; 2]],
+) -> Option<(GraftSummary, Vec<Path>)> {
+    if cases.len() > limit
+        || !crate::predicate_logic::delivery::cover::product([0, 1], cases.iter().copied())
+    {
+        return None;
+    }
     let vir = unit.as_unit();
     let memory = &vir.memory;
     let predicate = crate::vir::inductive_interface::position_transfer(vir, f)?;
@@ -320,8 +415,7 @@ pub(in crate::verifier) fn paths(
         _ => return None,
     };
     let access = positions.first()?.pointee;
-    if limit < 4
-        || positions[0].root != 0
+    if positions[0].root != 0
         || positions[0].endpoint != Parameter(1)
         || body.parameters.len() != 3
         || body
@@ -350,52 +444,46 @@ pub(in crate::verifier) fn paths(
     {
         return None;
     }
-    let mut from = None;
-    let mut to = None;
-    for op in f.blocks.iter().flat_map(|b| &b.instructions) {
-        match op.instruction {
-            I::PermissionDetachAt { field, .. } if from.is_none() => from = Some(field),
-            I::PermissionAttachAt { field, .. } if to.is_none() => to = Some(field),
-            I::PermissionDetachAt { .. } | I::PermissionAttachAt { .. } => return None,
-            _ => {}
+    let VirMemoryTypeKind::Struct { fields } = memory.kind(access.ty)? else {
+        return None;
+    };
+    let parameters = &f.blocks.iter().find(|b| b.id == f.entry)?.parameters;
+    let inputs = bindings(
+        &vir.runtime.abis.function(f.id)?.signature,
+        &parameters.iter().map(|v| v.id).collect::<Vec<_>>(),
+    )?;
+    let mut reads = [None; 2];
+    let mut traces = vec![];
+    for &occupied in cases {
+        let (blocks, events) = route(f, &inputs, occupied, fields, &mut budget)?;
+        for at in &events {
+            if let Event::Read(i, field) = at.event
+                && reads.get_mut(i)?.replace(field).is_some_and(|v| v != field)
+            {
+                return None;
+            }
         }
+        traces.push((occupied, blocks, events));
     }
-    let pair = [from?, to?];
+    let pair = [reads[0]?, reads[1]?];
     if !pair
         .iter()
         .all(|field| positions.iter().any(|p| p.child_field == *field))
     {
         return None;
     }
-    let VirMemoryTypeKind::Struct { fields } = memory.kind(access.ty)? else {
-        return None;
-    };
-    let cell = |index: u32| {
-        let id = *fields.get(index as usize)?;
-        let offset = memory
-            .layout(access.layout)?
-            .fields
-            .iter()
-            .find(|f| f.field == id)?
-            .offset_bytes;
-        let ty = memory.ty(memory.field(id)?.ty)?;
-        Some((
-            ByteRange::from_start_and_length(offset, memory.layout(ty.layout)?.size_bytes).ok()?,
-            VirMemoryAccess::new(ty.id, ty.layout),
-        ))
-    };
-    let cells = [cell(pair[0])?, cell(pair[1])?, cell(parent)?];
-    let parameters = &f.blocks.iter().find(|b| b.id == f.entry)?.parameters;
-    let arg = |i: usize| {
-        let AbstractValue::Pointer(p) = *entry.value(parameters[i].id)? else {
+    let cells = coordinates(memory, access, pair, parent)?;
+    let arg = |v: PredicateBinding| {
+        let AbstractValue::Pointer(p) = *entry.value(v.pointer)? else {
             return None;
         };
-        let AbstractValue::Permission(q) = *entry.value(parameters[i + 1].id)? else {
+        let AbstractValue::Permission(q) = *entry.value(v.permission)? else {
             return None;
         };
         Some((p, q))
     };
-    let roots = [arg(0)?, arg(2)?, arg(4)?];
+    let [a, b, out] = inputs.map(arg);
+    let roots = [a?, b?, out?];
     let shape = memory.object_shape(roots[2].0.memory_access()?).ok()?;
     let keys: [_; 2] = shape
         .resource_leaves()
@@ -405,17 +493,20 @@ pub(in crate::verifier) fn paths(
         .try_into()
         .ok()?;
     let mut proof = GraftSummary {
+        body: std::sync::Arc::new(f.clone()),
         predicate,
         positions: pair,
         parent,
         cells,
         keys,
         exits: vec![],
+        frontiers: vec![],
     };
     let mut paths = vec![];
-    for mask in 0..4 {
-        let blocks = route(f, &proof, mask, fields, &mut budget)?;
-        proof.exits.push(*blocks.last()?);
+    for (occupied, blocks, events) in traces {
+        let frontier = Frontier::check(&proof, occupied, &blocks, events)?;
+        proof.exits.push((occupied, *blocks.last()?));
+        proof.frontiers.push(frontier.clone());
         let mut state = entry.clone();
         let mut children = [None; 2];
         for i in 0..2 {
@@ -433,7 +524,7 @@ pub(in crate::verifier) fn paths(
             if !prototype.object_state().resource_payloads().is_empty() {
                 return None;
             }
-            let child = if mask & (1 << i) != 0 {
+            let child = if occupied[i] {
                 let child_id = Id::External(u32::MAX - i as u32);
                 let prov = AbstractProvenance::Known(child_id);
                 let p = AbstractPointer::new(prov, U64Interval::exact(0), prototype.alignment())
@@ -475,49 +566,59 @@ pub(in crate::verifier) fn paths(
             children,
             cells,
             keys,
-            pending: false,
-            moved: false,
+            frontier,
+            transport_index: 0,
         });
     }
-    Some((proof, paths))
+    proof.covers_positions().then_some((proof, paths))
 }
 
 impl Path {
     pub fn transport(&mut self, op: &I) -> Option<()> {
-        let (p, q) = self.children[0]?;
-        if self.children[1].is_some() || self.moved {
-            return None;
-        }
-        match *op {
-            I::PermissionDetachAt {
-                result,
-                parent,
-                pointer,
-                ..
-            } if !self.pending
+        let (p, q) = self.children[self.frontier.relocation()?.from]?;
+        let event = self
+            .frontier
+            .events
+            .iter()
+            .filter(|e| matches!(e.event, Event::Take(..) | Event::Put(..)))
+            .nth(self.transport_index)?;
+        match (event.event, op) {
+            (
+                Event::Take(i, expected),
+                &I::PermissionDetachAt {
+                    result,
+                    parent,
+                    pointer,
+                    field,
+                },
+            ) if field == expected
                 && self.state.value(parent)
-                    == Some(&AbstractValue::Permission(self.roots[0].1))
+                    == Some(&AbstractValue::Permission(self.roots[i].1))
                 && self.state.value(pointer) == Some(&AbstractValue::Pointer(p)) =>
             {
                 self.state
                     .define_value(result.id, AbstractValue::Permission(q))
                     .ok()?;
-                self.pending = true;
             }
-            I::PermissionAttachAt { parent, child, .. }
-                if self.pending
-                    && self.state.value(parent)
-                        == Some(&AbstractValue::Permission(self.roots[1].1))
-                    && self.state.value(child) == Some(&AbstractValue::Permission(q)) =>
+            (
+                Event::Put(i, expected),
+                &I::PermissionAttachAt {
+                    parent,
+                    child,
+                    field,
+                },
+            ) if field == expected
+                && self.state.value(parent)
+                    == Some(&AbstractValue::Permission(self.roots[i].1))
+                && self.state.value(child) == Some(&AbstractValue::Permission(q)) =>
             {
                 *self.state.value_mut(child)? = AbstractValue::Permission(
                     q.with_availability(PermissionAvailability::Consumed),
                 );
-                self.pending = false;
-                self.moved = true;
             }
             _ => return None,
         }
+        self.transport_index += 1;
         Some(())
     }
     pub fn export(&self, values: &[VirValueId]) -> Option<BTreeSet<Id>> {
@@ -527,8 +628,13 @@ impl Path {
             AbstractProvenance::Known(id) => Some(id),
             _ => None,
         };
-        if self.pending
-            || self.moved != (self.children[0].is_some() && self.children[1].is_none())
+        if self.transport_index
+            != self
+                .frontier
+                .events
+                .iter()
+                .filter(|e| matches!(e.event, Event::Take(..) | Event::Put(..)))
+                .count()
             || self.state.value(*v) != Some(&AbstractValue::Permission(token))
         {
             return None;
@@ -543,11 +649,7 @@ impl Path {
                 return None;
             }
             let cell = self.cells[i];
-            let child = if self.moved {
-                self.children[1 - i]
-            } else {
-                self.children[i]
-            };
+            let child = self.frontier.destination[i].and_then(|source| self.children[source]);
             let expected = child.map_or(AbstractPointer::null(), |c| c.0);
             if self
                 .state

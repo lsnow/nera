@@ -9,6 +9,7 @@
 pub mod audit;
 mod borrow;
 pub(super) mod drain;
+#[cfg(test)]
 mod graft;
 pub use drain::DrainSummary;
 mod effects;
@@ -27,6 +28,7 @@ mod projection;
 pub(crate) use projection::aliases as scalar_aliases;
 pub(crate) mod recursive;
 mod registry;
+pub(super) mod structural;
 pub mod transition;
 mod validate;
 pub use effects::{CallSummaryOutcome, CallSummaryUse};
@@ -50,19 +52,51 @@ use std::{fmt, sync::Arc};
 pub(crate) use projection::project;
 pub use validate::SummaryValidationError;
 
-pub const SUMMARY_SCHEMA_VERSION: u32 = 216;
-pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v216";
+pub const SUMMARY_SCHEMA_VERSION: u32 = 232;
+pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v232";
 
 /// Private only. Four probes cover all occupancies of the two observed
 /// positions. Untouched subpackages never enter the physical result ABI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct GraftSummary {
+    pub body: std::sync::Arc<crate::VirFunction>,
     pub predicate: crate::VirPredicateId,
     pub positions: [u32; 2],
     pub parent: u32,
     pub cells: [(ByteRange, VirMemoryAccess); 3],
     pub keys: [super::ResourcePayloadKey; 2],
-    pub exits: Vec<crate::VirBlockId>,
+    pub exits: Vec<([bool; 2], crate::VirBlockId)>,
+    pub frontiers: Vec<super::inductive::composition::graft::Frontier>,
+}
+
+impl GraftSummary {
+    pub(super) fn observed(&self, traces: &[super::inductive::composition::graft::Trace]) -> bool {
+        let mut visits = std::collections::BTreeMap::new();
+        traces.len() == self.frontiers.len()
+            && self
+                .frontiers
+                .iter()
+                .zip(traces)
+                .all(|(frontier, trace)| trace.matches(self, frontier, &mut visits))
+    }
+
+    pub(super) fn covers_positions(&self) -> bool {
+        let coordinates = std::array::from_fn(|i| (i, self.positions[i]));
+        // Private branches may choose different sources. Each move must
+        // separately admit its own separating substitution and write trace.
+        self.frontiers.iter().any(|f| f.relocation().is_some())
+            && self.frontiers.len() == self.exits.len()
+            && self
+                .frontiers
+                .iter()
+                .zip(&self.exits)
+                .enumerate()
+                .all(|(i, (f, e))| f.matches(self, i, e.0))
+            && crate::predicate_logic::delivery::cover::product(
+                coordinates,
+                self.exits.iter().map(|e| e.0),
+            )
+    }
 }
 
 /// One typed implementation snapshot per report. Formatting is lazy and
@@ -70,6 +104,7 @@ pub(super) struct GraftSummary {
 pub(crate) struct BoundUnit {
     application_entry: Option<VirFunctionId>,
     implementation: crate::ValidatedVirUnit,
+    structural: std::collections::BTreeMap<VirFunctionId, structural::Goal>,
     checksum: std::sync::OnceLock<u64>,
 }
 impl PartialEq for BoundUnit {
@@ -77,6 +112,7 @@ impl PartialEq for BoundUnit {
         #[cfg(test)]
         let _cost = crate::verification::scale_tests::resource::Span::compare();
         self.application_entry == other.application_entry
+            && self.structural == other.structural
             && self.implementation == other.implementation
     }
 }
@@ -96,6 +132,7 @@ impl SummaryBinding {
         Arc::new(BoundUnit {
             application_entry: program.application_entry(),
             implementation: program.validated().clone(),
+            structural: structural::Goal::index(program.as_unit()),
             checksum: std::sync::OnceLock::new(),
         })
     }
@@ -453,10 +490,16 @@ pub struct SummaryFaults {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct InsertionShape {
+struct DeliveryShape<P> {
+    proof: P,
+    calls: Vec<CallSummaryUse>,
     inputs: Vec<ValueMapping>,
     resources: Vec<ResourcePostState>,
-    exits: [crate::VirBlockId; 2],
+    // Frozen instruction observations, not copied from the route plan.
+    segment_traces: Vec<super::inductive::extraction::Trace>,
+    position_traces: Vec<super::inductive::composition::graft::Trace>,
+    // Independent of the constructor proof's proposed list of exits.
+    exits: Vec<(crate::VirBlockId, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -464,13 +507,13 @@ pub struct FunctionSummary {
     pool: Option<Box<super::owner_sets::symbolic::PoolProof>>,
     pub(super) factory: Option<super::inductive::boundary::caller::factory::Factory>,
     pub(super) insertion: Option<super::inductive::extraction::Insertion>,
-    insertion_shape: Option<Box<InsertionShape>>,
+    insertion_shape: Option<Box<DeliveryShape<super::inductive::extraction::Insertion>>>,
     pub drain: Option<DrainSummary>,
     pub(super) graft: Option<GraftSummary>,
-    graft_shape: Option<Box<graft::Shape>>,
+    graft_shape: Option<Box<DeliveryShape<GraftSummary>>>,
     drain_shape: Option<Box<drain::Shape>>,
     pub extraction: Option<ExtractionSummary>,
-    extraction_shape: Option<Box<extraction::Shape>>,
+    extraction_shape: Option<Box<DeliveryShape<ExtractionSummary>>>,
     pub inductive: Option<InductiveSummary>,
     inductive_shape: Option<InductiveSummary>,
     pub audit_complete: bool,

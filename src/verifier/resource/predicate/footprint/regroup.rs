@@ -24,7 +24,15 @@ impl ResourceState {
         {
             return Err(E::Unsupported);
         }
-        let sources = ledger.finite.keys().copied().collect();
+        // A single proof point cannot combine independent transactions at
+        // one instruction, even if their final product would be identical.
+        let sources = self.fold_domain(folds, b).map_err(|e| match e {
+            PredicateError::Budget => E::Budget,
+            _ => E::Storage,
+        })?;
+        if sources.len() != ledger.finite.len() {
+            return Err(E::Unsupported);
+        }
         let (rebuilt, mut premise) = self.rebuild_product(memory, &sources, folds, ordinal, b)?;
         self.check_complete(&mut premise.input, b)?;
         rebuilt.check_complete(&mut premise.output, b)?;
@@ -147,6 +155,7 @@ impl ResourceState {
                     PermissionAvailability::Available
                 };
                 if r.storage.is_some()
+                    || p.definition.linked_types.get(index) != Some(&element)
                     || !used.insert(ssa)
                     || self.value(arg.pointer) != Some(&AbstractValue::Pointer(r.pointer))
                     || self.value(ssa)

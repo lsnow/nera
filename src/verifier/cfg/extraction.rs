@@ -6,7 +6,7 @@ use super::*;
 use crate::VirInstruction as I;
 use crate::verifier::{
     contract,
-    inductive::extraction::{self, Case},
+    inductive::extraction,
     summary::{
         self, CallSummaryOutcome, SummaryRegistry, SummaryTransferContext, audit::CallObservation,
     },
@@ -82,71 +82,74 @@ pub(super) fn analyze(
     entry: &ResourceState,
 ) -> Option<FunctionCfgAnalysis> {
     crate::verifier::work::count(|w| w.cfg_attempts = w.cfg_attempts.saturating_add(1));
+    use summary::structural::{CONSUMER, PAIR, PRODUCT, STEP};
+    let goal = registry.structural_goal(f.id)?;
+    let predicate = goal.predicate?;
     let mut graft = None;
-    let (removal, insertion, drain, paths, predicate) = if let Some(predicate) =
-        crate::vir::inductive_interface::position_transfer(program.as_unit(), f)
-    {
-        let (proof, paths) = graft::paths(program, f, entry, config.max_guarded_cases_per_block)?;
-        graft = Some(proof);
-        (
-            None,
-            None,
-            None,
-            paths.into_iter().map(Box::new).map(Route::Graft).collect(),
-            predicate,
-        )
-    } else if let Some(predicate) =
-        crate::vir::inductive_interface::position_drain(program.as_unit(), f)
-    {
-        let (proof, paths) = drain::paths(program, f, entry, config.max_guarded_cases_per_block)?;
-        (
-            None,
-            None,
-            Some(proof),
-            paths
-                .into_iter()
-                .map(Box::new)
-                .map(Route::Positions)
-                .collect::<Vec<_>>(),
-            predicate,
-        )
-    } else if crate::vir::inductive_interface::insertion_predicate(program.as_unit(), f).is_some() {
-        let (proof, paths) = extraction::insertion_paths(program, f, entry)?;
-        let predicate = proof.predicate;
-        (
-            None,
-            Some(proof),
-            None,
-            paths
-                .into_iter()
-                .map(Box::new)
-                .map(Route::Segment)
-                .collect(),
-            predicate,
-        )
-    } else {
-        let (proof, paths) = extraction::paths(program, f, entry)?;
-        let predicate = proof.predicate;
-        (
-            Some(proof),
-            None,
-            None,
-            paths
-                .into_iter()
-                .map(Box::new)
-                .map(Route::Segment)
-                .collect(),
-            predicate,
-        )
+    let (removal, insertion, drain, paths) = match goal.interface {
+        PRODUCT => {
+            let (proof, paths) =
+                graft::paths(program, f, entry, config.max_guarded_cases_per_block)?;
+            graft = Some(proof);
+            (
+                None,
+                None,
+                None,
+                paths.into_iter().map(Box::new).map(Route::Graft).collect(),
+            )
+        }
+        CONSUMER => {
+            let (proof, paths) =
+                drain::paths(program, f, entry, config.max_guarded_cases_per_block)?;
+            (
+                None,
+                None,
+                Some(proof),
+                paths
+                    .into_iter()
+                    .map(Box::new)
+                    .map(Route::Positions)
+                    .collect::<Vec<_>>(),
+            )
+        }
+        PAIR => {
+            let (proof, paths) = extraction::insertion_paths(program, f, entry)?;
+            (
+                None,
+                Some(proof),
+                None,
+                paths
+                    .into_iter()
+                    .map(Box::new)
+                    .map(Route::Segment)
+                    .collect(),
+            )
+        }
+        STEP => {
+            let (proof, paths) = extraction::paths(program, f, entry)?;
+            (
+                Some(proof),
+                None,
+                None,
+                paths
+                    .into_iter()
+                    .map(Box::new)
+                    .map(Route::Segment)
+                    .collect(),
+            )
+        }
+        _ => return None,
     };
-    let count = if graft.is_some() {
-        4
-    } else if let Some(p) = &drain {
-        p.exits.len()
-    } else if removal.is_some() {
-        5
-    } else {
-        2
+    // Completeness is proved over the enabled guard coordinates, not by
+    // the number of paths. Now require one physical replay per witness.
+    let count = match (&graft, &drain, &removal, &insertion) {
+        (Some(p), None, None, None) if p.covers_positions() => p.exits.len(),
+        (None, Some(p), None, None) => p.exits.len(),
+        (None, None, Some(p), None) if extraction::Case::covers(p.exits.iter().map(|e| e.0)) => {
+            p.exits.len()
+        }
+        (None, None, None, Some(p)) if p.covers_suffix() => p.exits.len(),
+        _ => return None,
     };
     if paths.len() != count || config.max_guarded_cases_per_block < paths.len() {
         return None;
@@ -177,8 +180,17 @@ pub(super) fn analyze(
         return None;
     };
     if graft.is_some() {
-        for slot in [0, 2, 4] {
-            let AbstractValue::Pointer(p) = *entry.value(blocks[&f.entry].parameters[slot].id)?
+        for (storage, binding) in abi
+            .parameters()
+            .iter()
+            .map(|b| (false, b))
+            .chain(abi.results().iter().map(|b| (true, b)))
+        {
+            let &[slot, _] = binding.parameter_slots() else {
+                return None;
+            };
+            let AbstractValue::Pointer(p) =
+                *entry.value(blocks[&f.entry].parameters.get(slot as usize)?.id)?
             else {
                 return None;
             };
@@ -187,7 +199,7 @@ pub(super) fn analyze(
             };
             let size = entry.allocation(id)?.size_bytes();
             for kind in [summary::EffectKind::Read, summary::EffectKind::Write] {
-                if slot == 4 && kind == summary::EffectKind::Read {
+                if storage && kind == summary::EffectKind::Read {
                     continue;
                 }
                 journal.record(summary::EffectEvent {
@@ -224,7 +236,15 @@ pub(super) fn analyze(
         journal.forward_owner_effects(root, 0, &removal.as_ref()?.effects);
     }
     let mut descent = None;
+    let mut segment_traces = vec![];
+    let mut position_traces = vec![];
     for mut path in paths {
+        if let Route::Graft(p) = &path {
+            position_traces.push(p.trace(memory)?);
+        }
+        if let Route::Segment(p) = &path {
+            segment_traces.push(p.trace(abi)?);
+        }
         let route = path.blocks();
         for (at, &id) in route.iter().enumerate() {
             crate::verifier::work::count(|w| w.block_visits = w.block_visits.saturating_add(1));
@@ -237,6 +257,12 @@ pub(super) fn analyze(
                 .entry(id)
                 .or_insert_with(|| vec![Vec::new(); b.instructions.len() + 1]);
             let case_ordinal = block[0].len();
+            if matches!(path, Route::Segment(_)) {
+                segment_traces.last_mut()?.visits.push((id, case_ordinal));
+            }
+            if matches!(path, Route::Graft(_)) {
+                position_traces.last_mut()?.visits.push((id, case_ordinal));
+            }
             block[0].push(path.state().clone());
             for (index, op) in b.instructions.iter().enumerate() {
                 let location = VirLocation::Instruction {
@@ -244,6 +270,26 @@ pub(super) fn analyze(
                     block: id,
                     ordinal: index as u64,
                 };
+                if let Route::Graft(p) = &path {
+                    p.observe(
+                        f,
+                        id,
+                        index,
+                        &op.instruction,
+                        memory,
+                        position_traces.last_mut()?,
+                    )?;
+                }
+                if let Route::Segment(p) = &path {
+                    p.observe_access(
+                        segment_traces.last_mut()?,
+                        abi,
+                        memory,
+                        id,
+                        index,
+                        &op.instruction,
+                    )?;
+                }
                 let prior_queries = queries.len();
                 let prior_checks = obligations.len();
                 let mut add = |o: ResourceObligation| {
@@ -355,6 +401,14 @@ pub(super) fn analyze(
                             Route::Segment(p) => {
                                 let suffix = substitution(&p.state, p.remainder()?, true)?;
                                 p.descend(arguments, results)?;
+                                p.observe_cut(
+                                    segment_traces.last_mut()?,
+                                    location,
+                                    abi,
+                                    block[index].last()?,
+                                    arguments,
+                                    results,
+                                )?;
                                 suffix
                             }
                             Route::Positions(p) => {
@@ -420,19 +474,14 @@ pub(super) fn analyze(
                                 }
                                 // A direct child with a nonempty Rest cannot be a singleton.
                                 // Cover each remaining candidate exit in its own namespace.
-                                for (i, (case, _)) in interface.exits.iter().enumerate() {
-                                    if *case == Case::Singleton
-                                        || matches!(case, Case::Here | Case::ThereHit)
-                                            != (path.case == Some(Case::ThereHit))
-                                    {
-                                        continue;
-                                    }
+                                let detached = segment_traces.last()?.cut.as_ref()?.detached;
+                                for i in interface.plan.child_evidence(detached)? {
                                     let mut resources = vec![substitution(
                                         &path.state,
                                         observation.arguments[0].1?,
                                         false,
                                     )?];
-                                    if path.case == Some(Case::ThereHit) {
+                                    if detached {
                                         resources.push(substitution(&path.state, result[0], true)?);
                                     } else {
                                         resources.push(suffix.clone());
@@ -546,6 +595,14 @@ pub(super) fn analyze(
                     else_target,
                 } => {
                     let yes = Some(then_target.block) == next;
+                    if matches!(path, Route::Graft(_)) {
+                        use crate::verifier::AbstractBool::{False, True};
+                        if path.state().value(*condition)
+                            != Some(&AbstractValue::Bool(if yes { True } else { False }))
+                        {
+                            return None;
+                        }
+                    }
                     let target = if yes { then_target } else { else_target };
                     if then_target.block == else_target.block
                         || Some(target.block) != next
@@ -556,6 +613,9 @@ pub(super) fn analyze(
                     path.edge(target, blocks[&target.block])?;
                 }
                 VirTerminator::Return { values } if next.is_none() => {
+                    if let Route::Segment(p) = &path {
+                        p.observe_return(segment_traces.last_mut()?, values)?;
+                    }
                     let exports = ReturnPredicateExports {
                         attached: path.export(values)?,
                         ..Default::default()
@@ -603,6 +663,18 @@ pub(super) fn analyze(
             }
         }
     }
+    if graft
+        .as_ref()
+        .is_some_and(|p| !p.observed(&position_traces))
+        || removal
+            .as_ref()
+            .is_some_and(|p| !p.plan.observed_selection(&segment_traces, abi, memory))
+        || insertion
+            .as_ref()
+            .is_some_and(|p| !p.plan.observed(&segment_traces))
+    {
+        return None;
+    }
     if removal.is_some() {
         let (mut observation, mut worlds) = descent?;
         worlds.sort_by_key(|w| w.return_evidence);
@@ -615,6 +687,11 @@ pub(super) fn analyze(
     let mut analyzed = BTreeMap::new();
     for (id, steps) in states {
         let mut snapshots = steps.into_iter().map(|cases| {
+            // A constructor path has already fixed the ordinal of each return.
+            // In particular, distinct occupancies can share a block and guard.
+            if drain.is_none() {
+                return ConditionalResourceState::routes(cases, config.guarded_limits());
+            }
             ConditionalResourceState::from_cases(
                 cases,
                 BTreeSet::new(),
@@ -647,6 +724,8 @@ pub(super) fn analyze(
         pool: None,
         graft,
         insertion,
+        segment_traces,
+        position_traces,
         drain,
         extraction: removal,
         closure_audited: false,

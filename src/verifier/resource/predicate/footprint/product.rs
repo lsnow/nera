@@ -1,12 +1,121 @@
-//! Admission for the existing finite syntax. Detect a changed arity, then
-//! discharge a single physical product, never two sequential permissions.
+//! A run of folds can discharge one connected product of named opens.
+//! The proposed boundary is not evidence for any of its inputs or outputs.
 use super::*;
 
 type Fold = (PredicateHolder, PredicateDefinition, Vec<PredicateBinding>);
 impl ResourceState {
-    pub(in crate::verifier) fn open_arity(&self, holder: PredicateHolder) -> Option<usize> {
-        let p = self.predicates.finite.get(&holder)?;
-        (!p.folded && p.definition.plain_link_group()).then_some(p.resources.len())
+    /// Propose the shortest prefix covering all touched groups. An ordinary
+    /// fresh fold or a complete single refold stays on its own transfer path.
+    /// An incomplete prefix still goes to the checker; never try smaller cuts
+    /// after rejection. Look only at the contiguous folds at this site.
+    pub(in crate::verifier) fn fold_prefix<'a>(
+        &self,
+        run: impl Iterator<Item = &'a [crate::VirPredicateBinding]>,
+    ) -> Option<usize> {
+        let mut touched = BTreeSet::new();
+        let mut pending = BTreeSet::new();
+        let mut width = 0;
+        let mut leaves = 0;
+        for bindings in run {
+            width += 1;
+            leaves += bindings.len();
+            if leaves > MAX_PREDICATE_RESOURCES || bindings.is_empty() {
+                break;
+            }
+            for arg in bindings {
+                let key = arg.permission;
+                if let Some((holder, p)) = self.predicates.finite.iter().find(|(_, p)| {
+                    !p.folded
+                        && p.definition.plain_link_group()
+                        && p.resources.iter().any(|r| r.carrier == Some(key))
+                }) && touched.insert(*holder)
+                {
+                    pending.extend(p.resources.iter().filter_map(|r| r.carrier));
+                }
+                pending.remove(&key);
+            }
+            if pending.is_empty() {
+                return (width > 1 || touched.len() > 1).then_some(width);
+            }
+        }
+        (width != 0).then_some(width)
+    }
+
+    /// Check one component independently of prefix discovery. The actual
+    /// permission/owner bijection is established by rebuild_product below.
+    pub(super) fn fold_domain(
+        &self,
+        folds: &[Fold],
+        b: &mut LogicBudget,
+    ) -> Result<BTreeSet<PredicateHolder>, PredicateError> {
+        use PredicateError::*;
+        let (_, def, _) = folds.first().ok_or(InvalidBinding)?;
+        let ty = def.linked_types.first().ok_or(InvalidDefinition)?;
+        let shape = def.resources.first().ok_or(InvalidDefinition)?;
+        let compatible = |p: &PredicateDefinition| {
+            p.module == def.module
+                && p.plain_link_group()
+                && p.linked_types.len() == p.resources.len()
+                && p.linked_types.iter().all(|t| t == ty)
+                && p.resources.iter().all(|s| s == shape)
+        };
+        let mut selected = BTreeSet::new();
+        let mut spend = |n| b.charge(n).map_err(|_| Budget);
+        let mut carriers = BTreeMap::new();
+        let mut anchored = false;
+        for (index, (h, p, bindings)) in folds.iter().enumerate() {
+            spend(1 + bindings.len())?;
+            if !compatible(p) || bindings.is_empty() {
+                return Err(InvalidBinding);
+            }
+            // A reused local name still denotes its own first owner. It
+            // need not occur first in the run. No unrelated holder is freed.
+            if self.predicates.contains(h) {
+                let old = self.predicates.finite.get(h).ok_or(HolderOccupied)?;
+                if old.resources.first().and_then(|r| r.carrier) != Some(bindings[0].permission) {
+                    return Err(InvalidBinding);
+                }
+                anchored = true;
+            }
+            for arg in bindings {
+                if carriers.insert(arg.permission, index).is_some() {
+                    return Err(AliasedAuthority);
+                }
+                if carriers.len() > MAX_PREDICATE_RESOURCES {
+                    return Err(Budget);
+                }
+            }
+        }
+        // Connect outputs sharing a source. An unrelated frame must not be
+        // smuggled into a larger transaction, even with perfect coverage.
+        let mut edges = vec![vec![]; folds.len()];
+        for (&h, p) in &self.predicates.finite {
+            spend(1 + p.resources.len())?;
+            let mut uses = p.resources.iter().filter_map(|r| carriers.get(&r.carrier?));
+            let Some(&first) = uses.next() else { continue };
+            if !compatible(&p.definition) {
+                return Err(WrongDeclaration);
+            }
+            selected.insert(h);
+            for &other in uses {
+                if first != other {
+                    edges[first].push(other);
+                    edges[other].push(first);
+                }
+            }
+        }
+        let mut stack = vec![0];
+        let mut reached = BTreeSet::new();
+        while let Some(i) = stack.pop() {
+            if reached.insert(i) {
+                spend(1 + edges[i].len())?;
+                stack.extend(&edges[i]);
+            }
+        }
+        if !anchored || reached.len() != folds.len() {
+            return Err(InvalidBinding);
+        }
+        Ok(selected)
     }
 
     pub(in crate::verifier) fn fold_product(
@@ -16,48 +125,7 @@ impl ResourceState {
         b: &mut LogicBudget,
     ) -> Result<Self, PredicateError> {
         use PredicateError::*;
-        let (holder, _, args) = folds.first().ok_or(InvalidBinding)?;
-        let old = self.predicates.finite.get(holder).ok_or(MissingHolder)?;
-        let def = &old.definition;
-        let ty = def.linked_types.first().ok_or(InvalidDefinition)?;
-        let shape = def.resources.first().ok_or(InvalidDefinition)?;
-        let compatible = |p: &PredicateDefinition| {
-            p.module == def.module
-                && p.linked_types.iter().all(|t| t == ty)
-                && p.resources.iter().all(|s| s == shape)
-        };
-        let mut selected = BTreeSet::new();
-        let mut spend = |n| b.charge(n).map_err(|_| Budget);
-        let mut carriers = BTreeSet::new();
-        for (_, _, bindings) in folds {
-            spend(1 + bindings.len())?;
-            carriers.extend(bindings.iter().map(|x| x.permission));
-        }
-        for (&h, p) in &self.predicates.finite {
-            spend(1 + p.resources.len())?;
-            if p.resources
-                .iter()
-                .any(|r| r.carrier.is_some_and(|v| carriers.contains(&v)))
-            {
-                if !compatible(&p.definition) {
-                    return Err(WrongDeclaration);
-                }
-                selected.insert(h);
-            }
-        }
-        if !matches!((selected.len(), folds.len()), (1, 2) | (2, 1))
-            || !selected.contains(holder)
-            || old.resources.first().and_then(|r| r.carrier)
-                != Some(args.first().ok_or(InvalidBinding)?.permission)
-            || !folds
-                .iter()
-                .all(|(h, p, _)| compatible(p) && (h == holder || !self.predicates.contains(h)))
-        {
-            return Err(InvalidBinding);
-        }
-        if folds.iter().map(|(_, _, args)| args.len()).sum::<usize>() > MAX_PREDICATE_RESOURCES {
-            return Err(Budget);
-        }
+        let selected = self.fold_domain(folds, b)?;
         let reject = |e| {
             if e == Failure::Budget {
                 Budget
@@ -78,8 +146,8 @@ impl ResourceState {
             let record = next.predicates.finite.get(h).ok_or(MissingHolder)?;
             expected.predicates.finite.insert(*h, record.clone());
         }
-        for v in carriers {
-            let Some(AbstractValue::Permission(p)) = expected.value_mut(v) else {
+        for arg in folds.iter().flat_map(|(_, _, args)| args) {
+            let Some(AbstractValue::Permission(p)) = expected.value_mut(arg.permission) else {
                 return Err(MissingAuthority);
             };
             p.mark_consumed();

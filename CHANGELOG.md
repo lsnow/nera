@@ -12,8 +12,18 @@ All notable changes to the public Nera preview are documented here.
 - Added private `delivery` equations for finite owner packages. Issuing a
   split or merge now requires a mapping from result fields to original owners.
   Linking checks that mapping again against the selected implementation.
+- Extended delivery checks to recursive list removal, reinsertion and subtree
+  transfers. Paths that share a return block still need separate proofs.
+  Linking checks the original owners, their permissions and the unchanged
+  parts of each structure against the selected implementation.
+- Allowed consecutive `fold` operations to regroup connected sets of owners
+  in any output order. This does not change the public package field order.
+- Closed programs can select interior nodes by unsigned order or move tree
+  branches in either direction. V4 imports still require equality selection
+  and first-to-second tree transfers. A forwarding call alone cannot reissue
+  a structured delivery contract.
 - Updated HIR to v71, VIR to v75, public summaries to V4 and resource summaries
-  to v216. Providers must be reissued. The runtime ABI is unchanged.
+  to v232. Providers must be reissued. The runtime ABI is unchanged.
 
 - Added optional `verifier::proof` APIs for checking typed derivations,
   physical resource transfers, single-use claims and inductive lemmas against

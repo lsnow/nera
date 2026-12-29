@@ -6,7 +6,13 @@ use crate::VirBasicBlock;
 use crate::verifier::inductive::boundary::caller::factory;
 use decomposition::{DecompositionRequest, check_path};
 use step::Node;
+mod delivery;
+pub(crate) use delivery::check_delivery;
+mod elimination;
+pub(super) use elimination::Elimination;
 mod insert;
+mod product;
+mod replace;
 mod unpack;
 pub(in crate::verifier) use insert::insert;
 
@@ -46,7 +52,9 @@ pub struct ExtractionTransfer {
     pub(super) suspended: ResourceState,
     pub(super) projected_frame: PredicateLedger,
     pub(super) comparison: (VirLocation, bool),
+    pub(super) elimination: Elimination,
     pub(super) case: Case,
+    #[cfg(test)]
     pub(super) members: Vec<AbstractPointer>,
 }
 
@@ -205,6 +213,41 @@ pub fn transfer_segment_extraction(
     removed: PredicateHolder,
     budget: &mut LogicBudget,
 ) -> Result<ExtractionTransfer, Error> {
+    // The public low-level API has no registry. Require a fresh body proof;
+    // a failed published application never falls back to this path.
+    transfer_with(
+        input,
+        unit,
+        call,
+        holder,
+        instance,
+        removed,
+        budget,
+        |f, d, b| {
+            // No published binding carries the admission check on this route.
+            if !crate::vir::inductive_interface::extraction_candidate(unit.as_unit(), f) {
+                return Err(Error::Profile);
+            }
+            replay(unit, f.id, d, b, |_, _, _, _| Ok(())).map(|(_, plan)| plan)
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn transfer_with(
+    input: &ResourceState,
+    unit: &ResolvedVirUnit<'_>,
+    call: VirLocation,
+    holder: PredicateHolder,
+    instance: InductiveInstanceId,
+    removed: PredicateHolder,
+    budget: &mut LogicBudget,
+    obtain: impl FnOnce(
+        &VirFunction,
+        &InductiveDefinition<VirMemoryAccess>,
+        &mut LogicBudget,
+    ) -> Result<Plan<Case>, Error>,
+) -> Result<ExtractionTransfer, Error> {
     let VirLocation::Instruction {
         function,
         block,
@@ -282,20 +325,15 @@ pub fn transfer_segment_extraction(
         module
     };
     let body = check_body(unit, root, callee, module, budget)?;
-    let key = if imported {
-        if crate::vir::inductive_interface::keyed_predicate(unit.as_unit(), body)
-            != Some(root.declaration())
-        {
-            return Err(Error::Profile);
-        }
-        Some(
-            layout(unit, body, &root.definition.body, budget)?
-                .key
-                .ok_or(Error::Profile)?,
-        )
-    } else {
-        None
-    };
+    // Keep the physical layout checks and historical cost. Only the
+    // validated plan may identify the field controlling this call.
+    if imported
+        && layout(unit, body, &root.definition.body, budget)?
+            .key
+            .is_none()
+    {
+        return Err(Error::Profile);
+    }
     let request = DecompositionRequest {
         holder,
         instance,
@@ -304,31 +342,7 @@ pub fn transfer_segment_extraction(
     };
     let path = audited_spine(input, request, None, budget)?;
     let head = step_of(root)?;
-    let selector = input.value(*selector).ok_or(Error::Instruction(call))?;
-    let matches = |item: &InductiveInstance| -> Result<bool, Error> {
-        let step = step_of(item)?;
-        match (key, selector) {
-            (None, AbstractValue::Pointer(p)) => {
-                current_address_equality(input, step.pointer, *p).ok_or(Error::Instruction(call))
-            }
-            (Some((_, access, range)), AbstractValue::U64(word)) => {
-                let Some(AbstractValue::U64(value)) = input
-                    .allocation(step.allocation)
-                    .and_then(|a| a.scalar_content(range, access))
-                else {
-                    return Err(Error::Instruction(call));
-                };
-                if value.upper() < word.lower() || word.upper() < value.lower() {
-                    Ok(false)
-                } else if value.exact_value().is_some() && value == *word {
-                    Ok(true)
-                } else {
-                    Err(Error::Instruction(call))
-                }
-            }
-            _ => Err(Error::Instruction(call)),
-        }
-    };
+    let selector = *input.value(*selector).ok_or(Error::Instruction(call))?;
     if head.binding
         != Some(PredicateBinding {
             pointer: *address,
@@ -349,57 +363,40 @@ pub fn transfer_segment_extraction(
     let hit_arm = caller::first_use(function, &blocks, hit, answer, old, true, budget)?;
     check_suspension(unit, call, [&miss_arm, &hit_arm])?;
     let (miss_sites, hit_sites) = (miss_arm.0, hit_arm.0);
-    let mut selected = None;
-    for (left, window) in path.windows(3).enumerate() {
-        charge(budget, 1)?;
-        if matches(window[1])? {
-            selected = Some(left + 1);
-            break;
-        }
+    let plan = obtain(body, &root.definition.body, budget)?;
+    let by = plan.probe().ok_or(Error::Profile)?;
+    if imported != matches!(by.operand, selector::Operand::Word(..)) {
+        return Err(Error::Profile);
     }
-    let mut out = input.transition_candidate();
-    // The local hit occurs at exactly one strict-child depth. Instantiate
-    // only its writes, but check every body path even for a concrete miss.
-    let proof = replay(
-        unit,
-        callee,
-        &root.definition.body,
-        budget,
-        |frame, block, index| {
-            if let Some(x) = selected {
-                apply_write(
-                    &mut out,
-                    runtime.memory,
-                    &path[x - 1..=x + 1],
-                    frame,
-                    block,
-                    index,
-                )?;
-            }
-            Ok(())
+    let plan::Selection {
+        case,
+        selected,
+        stores,
+    } = plan.select(
+        path.len(),
+        |i| {
+            by.accepts(input, step_of(path[i])?.pointer, selector)
+                .ok_or(Error::Instruction(call))
         },
-        |_, _, _, _| Ok(()),
+        budget,
     )?;
+    let mut out = input.transition_candidate();
+    if let Some(x) = selected {
+        apply_stores(&mut out, runtime.memory, &path[x - 1..=x + 1], body, stores)?;
+    }
     let (sites, branch, result) = match selected {
         Some(i) => (hit_sites, hit, step_of(path[i])?),
         None => (miss_sites, miss, head),
     };
     // Withdraw the complete package before crossing SSA edges. All returned
     // bindings are derived from these original reservations, not the raw test.
-    out.predicates.inductive.remove(&holder);
-    for record in path.iter().skip(1) {
-        out.predicates
-            .sealed_inductive
-            .remove(&record.id)
-            .ok_or(Error::Profile)?;
-    }
-    let base = step_of(path.last().ok_or(Error::Profile)?)?.tail;
-    let empty = out
-        .predicates
-        .sealed_inductive
-        .remove(&base)
-        .ok_or(Error::Profile)?;
-    let (suspended, mut out) = unpack::transfer(
+    let originals = product::Product {
+        state: input,
+        spine: &path,
+        separate: None,
+    };
+    originals.withdraw(&mut out, holder)?;
+    let (suspended, mut out, elimination) = unpack::transfer(
         out,
         runtime.memory,
         b,
@@ -415,16 +412,37 @@ pub fn transfer_segment_extraction(
     // Only the selected chain was withdrawn. Capture the actual projected
     // reservations of every other package before reinstalling this one.
     let projected_frame = out.predicates.clone();
-    if out
-        .predicates
-        .sealed_inductive
-        .insert(base, empty)
-        .is_some()
+    #[cfg(test)]
+    let mut reference = out.clone();
+    let instance = originals.install(
+        &mut out,
+        selected,
+        (holder, sites.root),
+        sites.removed.map(|b| (removed, b)),
+        budget,
+    )?;
+    #[cfg(test)]
     {
-        return Err(Error::Profile);
+        let base = originals.base().unwrap();
+        assert!(
+            reference
+                .predicates
+                .sealed_inductive
+                .insert(base.id, base.clone())
+                .is_none()
+        );
+        legacy_rebuild(
+            &mut reference,
+            &path,
+            selected,
+            &sites,
+            holder,
+            removed,
+            &mut LogicBudget::default(),
+        )
+        .unwrap();
+        assert_eq!(reference, out);
     }
-    rebuild(&mut out, &path, selected, &sites, holder, removed, budget)?;
-    let instance = out.predicates.inductive[&holder].id;
     let current = audited_spine(
         &out,
         DecompositionRequest {
@@ -434,41 +452,34 @@ pub fn transfer_segment_extraction(
         selected.map(|_| removed),
         budget,
     )?;
-    let mut expected = path
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| Some(*i) != selected);
-    for record in current {
-        let (_, old) = expected.next().ok_or(Error::Profile)?;
-        let (before, after) = (step_of(old)?, step_of(record)?);
-        if before.allocation != after.allocation
-            || before.permission != after.permission
-            || before.pointer != after.pointer
-        {
-            return Err(Error::Profile);
-        }
-    }
-    if expected.next().is_some() || root.arguments != out.predicates.inductive[&holder].arguments {
-        return Err(Error::Profile);
-    }
-    if selected.is_some() {
+    let separate = if selected.is_some() {
         relink::check_detached_frame(&out, removed, budget).map_err(resource)?;
-    }
+        Some(
+            out.inductive_predicate_instance(removed)
+                .ok_or(Error::Profile)?,
+        )
+    } else {
+        None
+    };
+    originals.verify(
+        product::Product {
+            spine: &current,
+            separate,
+            state: &out,
+        },
+        selected,
+        budget,
+    )?;
     let T::Branch { then_target, .. } = &b.terminator.terminator else {
         return Err(Error::Profile);
-    };
-    let case = match selected {
-        Some(1) => Case::Here,
-        Some(_) => Case::ThereHit,
-        None if path.len() == 1 => Case::Singleton,
-        None if path.len() == 2 => Case::LastChild,
-        None => Case::ThereMiss,
     };
     Ok(ExtractionTransfer {
         suspended,
         projected_frame,
         comparison: (compare, then_target == branch),
+        elimination,
         case,
+        #[cfg(test)]
         members: path
             .iter()
             .map(|r| Ok(step_of(r)?.pointer))
@@ -477,7 +488,7 @@ pub fn transfer_segment_extraction(
         sites,
         instance,
         detached: selected.map(|_| removed),
-        effects: proof.effects,
+        effects: plan.effects().clone(),
     })
 }
 
@@ -556,8 +567,9 @@ fn check_body<'u>(
         return Err(Error::Profile);
     };
     charge(budget, vir.specs.predicate_actions().len())?;
-    if !crate::vir::inductive_interface::extraction_candidate(vir, body)
-        || declaration.id != root.declaration()
+    // The bound registry (or the low-level obtain callback) reserves the
+    // interface. Still verify this actual argument, module and every site.
+    if declaration.id != root.declaration()
         || **definition != root.definition.body
         || vir
             .source_map
@@ -593,68 +605,36 @@ fn check_body<'u>(
 // The body checker established the linear token and field roles. Run each
 // real FieldAddress/Write pair through ordinary memory transfer in its own
 // callee coordinates, moving back only that original allocation's new facts.
-fn apply_write(
+fn apply_stores(
     state: &mut ResourceState,
     memory: &VirMemorySchema,
     window: &[&InductiveInstance],
-    frame: &Frame,
-    block: &VirBasicBlock,
-    index: usize,
+    body: &VirFunction,
+    stores: &[plan::Store],
 ) -> Result<(), Error> {
-    let pair = &block.instructions[index.checked_sub(1).ok_or(Error::Profile)?..=index];
-    let I::FieldAddress { base, result, .. } = pair[0].instruction else {
-        return Err(Error::Profile);
-    };
-    let I::Write {
-        pointer,
-        value,
-        permission,
-        ..
-    } = pair[1].instruction
-    else {
-        return Err(Error::Profile);
-    };
-    let Some(Term::Address(node)) = frame.get(base) else {
-        return Err(Error::Profile);
-    };
-    if result.id != pointer || frame.get(permission) != Some(Term::Owner(node)) {
-        return Err(Error::Profile);
+    for store in stores {
+        let pair = store::pair(body, store.block, store.index).ok_or(Error::Profile)?;
+        let owner = |n| match n {
+            Node::Root => step_of(window[0]),
+            Node::Child => step_of(window[1]),
+            Node::Rest => step_of(window.get(2).ok_or(Error::Profile)?),
+            Node::Selected => Err(Error::Profile),
+        };
+        let h = owner(store.owner)?;
+        let address = match store.address {
+            Some(n) => owner(n)?.pointer,
+            None => AbstractPointer::null(),
+        };
+        store::apply(state, memory, pair, h.pointer, h.permission, address)
+            .ok_or(Error::Profile)?;
     }
-    let owner = |n| match n {
-        Node::Root => step_of(window[0]),
-        Node::Child => step_of(window[1]),
-        Node::Rest => step_of(window.get(2).ok_or(Error::Profile)?),
-        Node::Selected => Err(Error::Profile),
-    };
-    let h = owner(node)?;
-    let address = match frame.get(value) {
-        Some(Term::Address(n)) => owner(n)?.pointer,
-        Some(Term::Null) => AbstractPointer::null(),
-        _ => return Err(Error::Profile),
-    };
-    let mut local = ResourceState::new();
-    let object = state.allocation_mut(h.allocation).ok_or(Error::Profile)?;
-    local
-        .define_allocation(h.allocation, object.clone())
-        .map_err(|_| Error::Profile)?;
-    for (id, v) in [
-        (base, AbstractValue::Pointer(h.pointer)),
-        (permission, AbstractValue::Permission(h.permission)),
-        (value, AbstractValue::Pointer(address)),
-    ] {
-        local.define_value(id, v).map_err(|_| Error::Profile)?;
-    }
-    let written = unpack::execute(&local, memory, pair)?;
-    *object = written
-        .allocation(h.allocation)
-        .ok_or(Error::Profile)?
-        .clone();
     Ok(())
 }
 
 // Reissue the prefix through the right neighbour. Below it keep the old
 // suffix identities and Base. Its first edge now belongs to a fresh parent.
-fn rebuild(
+#[cfg(test)]
+fn legacy_rebuild(
     out: &mut ResourceState,
     path: &[&InductiveInstance],
     selected: Option<usize>,

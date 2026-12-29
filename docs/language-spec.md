@@ -1003,7 +1003,7 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v216 and the relation
+execution alone is not a resource proof. Summary schema/profile is v232 and the relation
 kernel is v174. HIR is V68, VIR is V73, and the runtime dump is `runtime-vir-v29`.
 
 A resource transition publishes its new state only after all required checks
@@ -1128,6 +1128,19 @@ Both unguarded arms are required: `take::Miss(intact)` binds the original list;
 `take::Hit(rest,item)` binds the shortened list and the detached member. Bindings
 must be fresh and distinct. This is not a general enum or a way to create owners.
 
+The verifier distinguishes five implementation paths: no successor, a final
+successor, a local hit, a recursive miss and a recursive hit. Recursion must
+pass the original selector to the direct child segment and retain the parent.
+When a node has several initialized words, the controlling comparison, not
+load order, identifies the selected field. Each comparison reached by a
+concrete call must be decidable. An unknown comparison is not a miss.
+
+A closed implementation can also select the first interior node satisfying
+`<`, `<=`, `>` or `>=` on unsigned words. That does not prove sorting or
+uniqueness. Neither V4 `SegmentExtracted` issuance nor the optional first-equal
+sequence check accepts this policy, even if a particular call picks the same
+node. Address selection is limited to equality.
+
 Lowering evaluates the call once, compares its result with the saved root and
 recovers the remaining list on a hit. The explicit form uses `detach_owner`
 for that recovery. Independent verification checks both arms without consulting
@@ -1142,6 +1155,15 @@ after it, preserving the original suffix. If the destination had only one node,
 the inserted node becomes the tail. No node is allocated or freed. Linking
 checks the actual permissions and the new membership, not just the node address
 or the public type. The provider's private predicate and layout stay hidden.
+
+The two insertion paths may share the final attach and return. Each path must
+prove its own permission chain and link writes. The verifier recovers the
+insertion position from the returned owner and attached permissions, then
+checks that removing the inserted member from the result would restore the
+original sequence of owners and permissions. The current proof exposes only
+the root and the start of its suffix. It cannot insert deeper into that suffix.
+A changed predecessor or child construction requires a new construction
+identity; unaffected descendants retain theirs. This does not allocate nodes.
 
 `CompilerSession::verify_provider_sequence` optionally checks a verified
 implementation in its original provider session. `SequenceSpec::first_internal`
@@ -1190,6 +1212,13 @@ indirect result buffer supplies storage, not a third tree.
   the old edge and parent link, installs the new parent and edge, then attaches
   the same subtree. The other three cases preserve both trees. No node is
   allocated or freed. The result fields do not indicate which case occurred.
+
+The four occupancy cases remain distinct even if they end at the same return.
+The actual loads identify the positions; detaching and reattaching the same
+child permission establishes the direction. Closed implementations may move
+a branch in reverse or choose opposite directions on mutually exclusive paths.
+V4 `TreeTransferred` permits only a move from the first root to the second.
+Returning both roots in order is not enough to establish that guarantee.
 
 For the supported pair of nested guards and four ordered link writes, the
 compiler infers a detach before clearing the source edge and an attach after
@@ -1271,8 +1300,13 @@ for sequences, maps, arithmetic and trees do not create permissions.
 
 Direct applications use import actions reconstructed from public resource
 flows. These must agree with the original type, effect and exit checks.
-Linking rechecks physical conservation for supported package splits, merges
-and subtree transfers. For an issued computation it checks the actual
+A direct call requires a closed structural proof bound to the actual function
+and ABI. An ordinary owner summary cannot replace it. A relay cannot reissue
+these structured deliveries just by forwarding a call. Linking rechecks
+physical conservation for supported package splits and merges, recursive
+removal and reinsertion, and subtree transfers. It checks actual arguments,
+results, effects and untouched owners rather than trusting a recorded list of
+members. For an issued computation it checks the actual
 arguments and every reachable private result against the public guarantee.
 `VerifiedCaller::replay_protocols` and `LinkedApplication::replay_protocols`
 provide an additional comparison. Reports do not authorize calls or replace
@@ -1310,6 +1344,15 @@ return of permissions for argument storage and the result buffer. The client
 sees only the issued public contract. Linking repeats the proof on the selected
 program. The equations add no runtime instructions or trusted assumptions;
 checking a closed program alone does not issue an import authorization.
+
+Consecutive local `fold` operations at one program point can regroup up to
+32 original owners of compatible, directly linked packages. Outputs sharing
+an input group, directly or transitively, form a connected component. Each
+component must be contiguous, cover its inputs exactly once and reestablish
+all representations. At least one original holder must remain. Each reused
+holder keeps its own first owner, and new holders must be free. The verifier
+commits each component separately after checking the untouched resources.
+Output order within a component is independent of the V4 split or merge order.
 
 #### Source-declared resource protocols
 

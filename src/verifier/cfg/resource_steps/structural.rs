@@ -1,5 +1,6 @@
-//! Private constructor routes. Guarded CFG cases can merge, so never zip
-//! retained adjacent cases by ordinal or assume one occurrence per site.
+//! Private constructor routes. Delivery cases retain their original order
+//! within each block. Reconstruct the local ordinal from actual predecessor
+//! visits; the world index is not the block-local index.
 use super::super::extraction::Route;
 use super::*;
 use crate::verifier::{
@@ -22,7 +23,14 @@ fn routes(
     let body = proof.summary();
     body.validate_structure(program, f.id, config).ok()?;
     if let Some(expected) = &cfg.graft {
-        let (actual, paths) = graft::paths(program, f, entry, config.max_guarded_cases_per_block)?;
+        let cases = expected.exits.iter().map(|e| e.0).collect::<Vec<_>>();
+        let (actual, paths) = graft::check_cases(
+            program,
+            f,
+            entry,
+            config.max_guarded_cases_per_block,
+            &cases,
+        )?;
         if &actual != expected || body.graft.as_ref() != Some(expected) {
             return None;
         }
@@ -104,6 +112,7 @@ pub(super) fn walk(
         .iter()
         .map(|b| (b.id, b))
         .collect::<BTreeMap<_, _>>();
+    let mut visits = BTreeMap::<VirBlockId, usize>::new();
     for (world, mut path) in paths.into_iter().enumerate() {
         let route = path.blocks();
         if route.first() != Some(&f.entry) {
@@ -111,6 +120,20 @@ pub(super) fn walk(
         }
         for (at, id) in route.iter().copied().enumerate() {
             let b = *blocks.get(&id).ok_or(E::Unsupported)?;
+            // Destruction still uses normalized guards. Its collapsed views
+            // cannot serve as evidence for a delivery route.
+            let ordinal = *visits.entry(id).and_modify(|n| *n += 1).or_default();
+            let frozen = if cfg.drain.is_none() {
+                let block = cfg.block(id).ok_or(E::Unsupported)?;
+                if block.entry_conditional_state().cases().get(ordinal) != Some(path.state())
+                    || block.instruction_conditional_states().len() != b.instructions.len()
+                {
+                    return Err(E::Unsupported);
+                }
+                Some(block)
+            } else {
+                None
+            };
             for (i, op) in b.instructions.iter().enumerate() {
                 cursor.charge()?;
                 let site = Site {
@@ -122,6 +145,17 @@ pub(super) fn walk(
                     },
                 };
                 let before = path.state().clone();
+                let check = |state: &ResourceState| {
+                    if frozen.is_some_and(|block| {
+                        block.instruction_conditional_states()[i]
+                            .cases()
+                            .get(ordinal)
+                            != Some(state)
+                    }) {
+                        return Err(E::State(site));
+                    }
+                    Ok(())
+                };
                 match &op.instruction {
                     I::PermissionAttach { .. }
                     | I::PermissionDetach { .. }
@@ -142,6 +176,7 @@ pub(super) fn walk(
                             &op.instruction,
                             &mut path,
                         )?;
+                        check(path.state())?;
                         cursor.report.instructions += 1;
                         cursor.emit(site, rule)?;
                         continue;
@@ -167,6 +202,7 @@ pub(super) fn walk(
                         *path.state_mut() = t.states.into_iter().next().ok_or(E::Transfer(site))?;
                     }
                 }
+                check(path.state())?;
                 cursor.instruction(
                     site,
                     &op.instruction,
@@ -183,6 +219,11 @@ pub(super) fn walk(
                     block: id,
                 },
             };
+            if frozen.is_some_and(|block| {
+                block.exit_conditional_state().cases().get(ordinal) != Some(path.state())
+            }) {
+                return Err(E::State(site));
+            }
             let next = route.get(at + 1).copied();
             let target = match &b.terminator.terminator {
                 VirTerminator::Jump { target } => target,
@@ -201,7 +242,10 @@ pub(super) fn walk(
                 }
                 VirTerminator::Return { values } if next.is_none() => {
                     let exit = &cfg.returns()[world];
-                    if exit.block() != id || exit.observation_state() != path.state() {
+                    if exit.block() != id
+                        || exit.observation_state() != path.state()
+                        || (frozen.is_some() && exit.case_ordinal() != ordinal)
+                    {
                         return Err(E::State(site));
                     }
                     let exports = ReturnPredicateExports {
@@ -243,6 +287,21 @@ pub(super) fn walk(
                     target: target.block,
                 },
             )?;
+        }
+    }
+    if cfg.drain.is_none() {
+        for id in blocks.keys() {
+            let block = cfg.block(*id).ok_or(E::Unsupported)?;
+            let count = visits.get(id).ok_or(E::Unsupported)? + 1;
+            if block.entry_conditional_state().cases().len() != count
+                || block.exit_conditional_state().cases().len() != count
+                || block
+                    .instruction_conditional_states()
+                    .iter()
+                    .any(|s| s.cases().len() != count)
+            {
+                return Err(E::Unsupported);
+            }
         }
     }
     Ok(())

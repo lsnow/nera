@@ -66,6 +66,21 @@ pub struct FunctionContract {
     pub entry_trust: Vec<(HirTrustPolicyKind, Clause)>,
 }
 
+/// Structured imports expose no additional predicates, assumptions,
+/// explicit frames or borrowed result. An empty explicit frame still counts.
+pub(crate) fn plain_signature(f: &InterfaceFunction, c: &FunctionContract) -> bool {
+    c.predicates.is_empty()
+        && c.requires.is_empty()
+        && c.ensures.is_empty()
+        && c.reads.is_none()
+        && c.writes.is_none()
+        && c.entry_trust.is_empty()
+        && c.sealed_slice.is_none()
+        && f.calling_convention == crate::HirCallingConvention::Nera
+        && f.borrow_result.is_none()
+        && f.borrow_result_alternatives.is_empty()
+}
+
 impl Projector<'_> {
     pub(super) fn contracts(
         &mut self,

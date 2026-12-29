@@ -364,6 +364,8 @@ impl FunctionReturnState {
 pub struct FunctionCfgAnalysis {
     pub(super) pool: Option<Box<super::owner_sets::symbolic::PoolProof>>,
     pub(super) insertion: Option<super::inductive::extraction::Insertion>,
+    pub(super) segment_traces: Vec<super::inductive::extraction::Trace>,
+    pub(super) position_traces: Vec<super::inductive::composition::graft::Trace>,
     pub(crate) extraction: Option<super::summary::ExtractionSummary>,
     pub(crate) drain: Option<super::summary::DrainSummary>,
     pub(super) graft: Option<super::summary::GraftSummary>,
@@ -993,23 +995,35 @@ pub(super) fn analyze_function_cfg_with_summaries(
         );
     }
     if let Some(registry) = registry
-        && (crate::vir::inductive_interface::insertion_predicate(program.as_unit(), function)
-            .is_some()
-            || crate::vir::inductive_interface::position_transfer(program.as_unit(), function)
-                .is_some())
-        && let Some(proof) =
+        && let Some(goal) = registry.structural_goal(function.id)
+        && (!goal.interface.recursive
+            || registry.proposing.is_some()
+            || registry.is_inductive(&function.name))
+    {
+        if let Some(proof) =
             extraction::analyze(program, function, contracts, config, registry, &supplied)
-    {
-        return Ok(proof);
-    }
-    if let Some(registry) = registry
-        && (registry.proposing.is_some() || registry.is_inductive(&function.name))
-        && (crate::vir::inductive_interface::extraction_candidate(program.as_unit(), function)
-            || crate::vir::inductive_interface::position_drain(program.as_unit(), function)
-                .is_some())
-    {
-        return extraction::analyze(program, function, contracts, config, registry, &supplied)
-            .ok_or(CfgAnalysisError::ContractInstantiation);
+        {
+            return Ok(proof);
+        }
+        if goal.interface.recursive {
+            return Err(CfgAnalysisError::ContractInstantiation);
+        }
+        // Retain ordinary diagnostics on a failed non-recursive proof. The
+        // projection records the missing structural evidence as a loss.
+        // A successful ordinary analysis cannot stand in for that proof.
+        let diagnostics = analyze_function_cfg_internal(
+            program,
+            function_id,
+            &supplied,
+            config,
+            Some(contracts),
+            Some(registry),
+        )?;
+        return if diagnostics.all_obligations_proven() {
+            Err(CfgAnalysisError::ContractInstantiation)
+        } else {
+            Ok(diagnostics)
+        };
     }
     analyze_function_cfg_internal(
         program,
@@ -1347,6 +1361,8 @@ fn analyze_function_cfg_attempt(
     Ok(FunctionCfgAnalysis {
         pool: None,
         insertion: None,
+        segment_traces: vec![],
+        position_traces: vec![],
         extraction: None,
         drain: None,
         graft: None,

@@ -98,9 +98,9 @@ impl VerifiedCaller {
     pub fn protocols(&self) -> Option<&protocol::Report> {
         self.plan.as_ref()
     }
-    /// Retain the original admitted recipes instead, then recheck the real
-    /// caller with the original scalar contracts and configuration. No source
-    /// of the provider, replacement body or caller-supplied relation is used.
+    /// Rebuild the plan from the original caller and authorized imports,
+    /// then compare its calls and proof. No source of the provider, legacy
+    /// structured classifier or caller-supplied relation is used.
     pub fn replay_protocols(
         &self,
         budget: &mut crate::predicate_logic::LogicBudget,

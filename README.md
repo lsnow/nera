@@ -175,6 +175,8 @@ interior node by key and insert that same node into the other list. The
 session API can verify the client without the provider's source. Linking
 then checks the actual implementation and the identity of each moved node.
 Clients match `Miss(intact)` or `Hit(rest,item)` without comparing raw addresses.
+The verifier checks all five removal paths and both insertion paths, even
+when the library uses a single `return` for both insertion cases.
 An [optional Rust API check](tests/intrusive/sequence.rs) verifies which node
 was removed and how reinsertion affects the order of the remaining nodes.
 It does not add guarantees to the imported interface.
@@ -215,6 +217,10 @@ be returned to each other's issuer.
 The [package delivery example](examples/README.md#finite-package-delivery)
 shows how a library proves which original node it hands to a client. Provider
 issuance and linking check the mapping even when two nodes store equal values.
+The [local regrouping example](tests/support/fold-components.nera) shows how
+consecutive `fold` operations can exchange owners between packages while
+leaving an unrelated owner untouched. The order of these proof steps does
+not determine which owners the library must return.
 
 The [dynamic region examples](examples/README.md#dynamic-regions) borrow
 multiple parts of the same allocation for writing. They cover adjacent or

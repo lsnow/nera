@@ -16,9 +16,13 @@ pub(super) enum Action {
     /// A private by-value group is one linear caller token, not a public owner.
     PackageCreate,
     PackageMove(usize),
+    #[cfg(test)]
     PackageSplit(usize),
+    #[cfg(test)]
     TreePair(usize),
+    #[cfg(test)]
     TreeTransfer(usize),
+    #[cfg(test)]
     PackageMerge {
         second: usize,
         dest: usize,
@@ -38,9 +42,9 @@ pub(super) struct Protocol {
 }
 type Product = (Key, [(String, usize); 2]);
 pub(super) struct Imports {
-    /// Issued functions awaiting direct product projection. No legacy
-    /// action is constructed for these in the production application.
-    pending: BTreeMap<Key, String>,
+    /// Structured imports have no executable recipe until projection.
+    pub(super) pending: BTreeMap<Key, String>,
+    pub(super) bindings: BTreeMap<String, (Key, migration::BindingPlan)>,
     pub protocols: Vec<Protocol>,
     pub products: Vec<Product>,
     pub words: BTreeMap<String, (Key, Option<crate::session::protocol::Computation>)>,
@@ -53,7 +57,6 @@ impl Imports {
         ast: &AstFile,
         authorized: &BTreeMap<String, ImportAssumption>,
         d: &mut ModuleDiagnostic,
-        direct: bool,
     ) -> Result<Self> {
         let mut symbols = BTreeSet::new();
         let mut modules = BTreeSet::new();
@@ -177,18 +180,64 @@ impl Imports {
                 );
                 continue;
             }
-            if direct && f.parameters.iter().chain([&f.result]).any(|t| {
-                matches!(t, Ty::Nominal(k) if module.summary.contracts().packages.contains(k))
-            }) {
-                let imported = |k: &Key| module.summary.contracts().packages.contains(k)
-                    && protocols.iter().any(|p| p.predicate.is_none() && &p.nominal == k);
-                if !module.summary.contracts().functions.get(&f.identity).is_some_and(|c| plain_signature(f, c))
-                    || !f.parameters.iter().all(|ty| matches!(ty, Ty::Nominal(k) if imported(k)))
+            let mut owners = f
+                .parameters
+                .iter()
+                .chain([&f.result])
+                .filter_map(|t| match t {
+                    Ty::Own(inner) => Some(inner.as_ref()),
+                    _ => None,
+                });
+            let declarations = module.summary.contracts();
+            let recursive = |t: &Ty| matches!(t, Ty::Nominal(k) if declarations.segments.contains(k) || declarations.trees.contains(k));
+            let product = matches!(&f.result, Ty::Nominal(k) if declarations.products.get(k).is_some_and(|parts| parts.iter().any(|(_,ty)| declarations.trees.contains(ty))));
+            if owners.clone().any(recursive) || product {
+                let imported = |ty: &Ty| {
+                    protocols.iter().any(|p| {
+                        p.predicate.is_none() && matches!(ty, Ty::Nominal(k) if k == &p.nominal)
+                    })
+                };
+                if !declarations
+                    .functions
+                    .get(&f.identity)
+                    .is_some_and(|c| plain_signature(f, c))
+                    || !owners.all(imported)
+                    || (product
+                        && !products
+                            .iter()
+                            .any(|(k, _)| matches!(&f.result, Ty::Nominal(key) if k == key)))
+                {
+                    d.target(&f.identity);
+                    return Err(Error::Import(local.into()));
+                }
+                pending.insert(f.identity.clone(), local.into());
+                continue;
+            }
+            if f.parameters.iter().chain([&f.result]).any(
+                |t| matches!(t, Ty::Nominal(k) if module.summary.contracts().packages.contains(k)),
+            ) {
+                let imported = |k: &Key| {
+                    module.summary.contracts().packages.contains(k)
+                        && protocols
+                            .iter()
+                            .any(|p| p.predicate.is_none() && &p.nominal == k)
+                };
+                if !module
+                    .summary
+                    .contracts()
+                    .functions
+                    .get(&f.identity)
+                    .is_some_and(|c| plain_signature(f, c))
+                    || !f
+                        .parameters
+                        .iter()
+                        .all(|ty| matches!(ty, Ty::Nominal(k) if imported(k)))
                     || !match &f.result {
                         Ty::Integer(I::U64) => true,
-                        Ty::Nominal(k) => imported(k) || products.iter().any(|(p,_)| p == k),
+                        Ty::Nominal(k) => imported(k) || products.iter().any(|(p, _)| p == k),
                         _ => false,
-                    } {
+                    }
+                {
                     d.target(&f.identity);
                     return Err(Error::Import(local.into()));
                 }
@@ -202,7 +251,7 @@ impl Imports {
                 data.operations.insert(local.into(), op);
                 continue;
             }
-            let (index, action) = classify(f, module, &protocols, &products).ok_or_else(|| {
+            let (index, action) = classify(f, module, &protocols).ok_or_else(|| {
                 d.target(&f.identity);
                 Error::Import(local.into())
             })?;
@@ -220,6 +269,7 @@ impl Imports {
         }
         Ok(Self {
             pending,
+            bindings: BTreeMap::new(),
             protocols,
             products,
             words,
@@ -296,18 +346,8 @@ pub(super) fn upper_bound(clause: &Clause) -> bool {
         Term::Observe(Observation::Entry(1) | Observation::Value(Parameter(1)))
     )
 }
-fn plain_signature(f: &InterfaceFunction, c: &FunctionContract) -> bool {
-    c.predicates.is_empty()
-        && c.requires.is_empty()
-        && c.ensures.is_empty()
-        && c.reads.is_none()
-        && c.writes.is_none()
-        && c.entry_trust.is_empty()
-        && c.sealed_slice.is_none()
-        && f.calling_convention == crate::HirCallingConvention::Nera
-        && f.borrow_result.is_none()
-        && f.borrow_result_alternatives.is_empty()
-}
+// Historical comparison only. Neither replay nor delegation may select it.
+#[cfg(test)]
 fn package_action(
     f: &InterfaceFunction,
     m: &ImportAssumption,
@@ -537,7 +577,6 @@ fn classify(
     f: &InterfaceFunction,
     m: &ImportAssumption,
     protocols: &[Protocol],
-    products: &[Product],
 ) -> Option<(usize, Action)> {
     let c = m.summary.contracts().functions.get(&f.identity)?;
     let resolve = |key: &Key| {
@@ -550,9 +589,6 @@ fn classify(
             && m.summary.contracts().predicates.get(key)?.as_slice() == std::slice::from_ref(&ty))
         .then_some((index, ty))
     };
-    if c.predicates.is_empty() {
-        return package_action(f, m, protocols, products, c);
-    }
     let predicate = &c.predicates.first()?.predicate;
     let (index, ty) = resolve(predicate)?;
     let effects = m.effects.get(&f.identity)?;

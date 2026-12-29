@@ -316,6 +316,14 @@ matching interior node, the order of the remaining list and insertion after
 the destination root. These are optional checks of the implementation, not
 assumptions used to verify the client.
 
+The [list variants](../tests/support/intrusive.rs) illustrate two distinctions:
+
+- `two_words` reads both `key` and `rank`. Changing only the comparison can
+  select a different original node even when the program still returns `42`.
+- `shared_insert` puts the final attach and return after the conditional.
+  With a successor, the inserted member must first take ownership of the old
+  suffix. Without one, it becomes the tail. Both paths need separate proofs.
+
 Other provider/client pairs in the same directory illustrate the protocol:
 
 - `chain` / `client`: move a fixed group of owners as one opaque package.
@@ -343,6 +351,15 @@ returning a different node with the same value fails the proof.
 
 ```sh
 cargo test -p nera --test stage9_modules -- delivery::
+```
+
+For a local example, [fold-components](../tests/support/fold-components.nera)
+regroups `(a,b)` and `(c,d)` as `(a,d)` and `(c,b)`. All four cells hold `7`.
+Their permissions distinguish them. The two output folds can trade places,
+but an unrelated fold cannot interrupt the exchange.
+
+```sh
+cargo run --bin nera -- verify tests/support/fold-components.nera
 ```
 
 See [finite package delivery](../docs/language-spec.md#finite-package-delivery)
@@ -384,7 +401,11 @@ Two other pairs in that directory show different interfaces:
   then move the returned roots out of the product in reverse field order.
 
 The [independent caller tests](../tests/intrusive/tree_graft.rs) cover all four
-source and destination occupancy combinations. The following closed programs
+source and destination occupancy combinations. The [tree variants](../tests/support/parent_tree.rs)
+also show a reverse transfer and a round trip. These verify with the full
+source, but neither implements the one-way public `TreeTransferred` contract.
+
+The following closed programs
 show the underlying ownership operations, including a separate empty-tree
 obligation that requires no allocation:
 

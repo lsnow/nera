@@ -98,8 +98,11 @@ fn relocate_uses_both_exact_tokens_retires_the_old_edges_and_preserves_the_frame
     let result = &valid.state;
     assert_eq!(result, &states[index]);
     assert_eq!(*input, original);
-    assert_eq!(valid.item, Some(item.pointer));
-    assert_eq!(valid.members.len(), 2);
+    assert_eq!(
+        input.delivery_originals(item.binding.unwrap()).unwrap(),
+        [(item.pointer, item.permission)]
+    );
+    assert_eq!(input.delivery_originals(binding).unwrap().len(), 2);
     assert!(result.predicates.extraction.is_none());
     assert!(!result.predicates.inductive.contains_key(&receipt));
     assert_eq!(&result.predicates.inductive[&other], frame);

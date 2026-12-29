@@ -44,7 +44,10 @@ impl LinkedApplication<'_> {
         let start = b.remaining();
         let mut analysis = None;
         for (path, view) in self.providers.iter().flat_map(|p| p.modules()) {
-            if view.summary().contracts().packages.is_empty() {
+            if view.summary().contracts().packages.is_empty()
+                && view.summary().contracts().segments.is_empty()
+                && view.summary().contracts().trees.is_empty()
+            {
                 continue;
             }
             if analysis.is_none() {
@@ -82,7 +85,7 @@ impl LinkedApplication<'_> {
             && !caller
                 .operations
                 .values()
-                .any(|op| op.computation.is_some() || transport(op))
+                .any(|op| op.computation.is_some() || transport(op) || direct_product(op))
         {
             return Ok(None);
         }
@@ -165,6 +168,7 @@ impl LinkedApplication<'_> {
                 .is_some_and(|(path, _)| path == module)
         };
         let mut physical = BTreeSet::new();
+        let mut conservation = BTreeMap::new();
         let mut observations = 0;
         let mut actual = Vec::new();
         let mut unreachable = 0;
@@ -250,11 +254,16 @@ impl LinkedApplication<'_> {
                 if production && transport(op) {
                     physical.insert((*key, *id));
                 }
+                if production && direct_product(op) {
+                    let cost = route.direct(body, call, summary, budget)?;
+                    let counts = conservation.entry((*key).clone()).or_insert((0, 0));
+                    counts.0 += 1;
+                    counts.1 += cost;
+                }
                 observations += 1;
             }
             pending.finish()?;
         }
-        let mut conservation = BTreeMap::new();
         for (key, id) in physical {
             let checked = crate::verifier::algebra::linked_calls(self, id, budget)
                 .map_err(|e| F::Transport(Box::new(key.clone()), e))?;
@@ -280,6 +289,14 @@ impl LinkedApplication<'_> {
             logic_steps: start - budget.remaining(),
         })
     }
+}
+
+// The direct result carries two responsibilities on a successful split;
+// the inverse consumes the separate receipt. No result storage is involved.
+fn direct_product(op: &Operation) -> bool {
+    let joint = |flow: &protocol::Flow| matches!(flow, protocol::Flow::Deliver { inputs, outputs } if inputs.len() > 1 || outputs.len() > 1);
+    matches!(op.inputs.get(&0), Some(Resource::Segment(_)))
+        && op.branches.iter().flat_map(|arm| &arm.flows).any(joint)
 }
 
 fn transport(op: &Operation) -> bool {

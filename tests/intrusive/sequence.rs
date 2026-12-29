@@ -101,6 +101,22 @@ fn real_ssa_exits_prove_the_first_internal_match_and_insert_after_root() {
 }
 
 #[test]
+fn converged_insert_retains_two_sequence_equations_at_one_site() {
+    let v = rehome(&shared_insert(RELOCATE), REHOME_MATCH)
+        .verify("rehome")
+        .unwrap();
+    let report = prove(&v, "insert", &SequenceSpec::after_root());
+    let [empty, full] = report.equations.as_slice() else {
+        panic!()
+    };
+    assert_eq!(empty.site, full.site);
+    assert_eq!(empty.branch, Branch::Insert { suffix: false });
+    assert_eq!(full.branch, Branch::Insert { suffix: true });
+    assert_eq!(empty.remaining, [Head, Item]);
+    assert_eq!(full.remaining, [Head, Item, Suffix]);
+}
+
+#[test]
 fn the_address_selector_and_an_opaque_word_selector_are_distinct() {
     let v = enclosed(ENCLOSED, PROBE).verify("probe").unwrap();
     extraction(&v, "take", Selector::Address);
@@ -194,6 +210,45 @@ fn standalone_provider_checks_source_field_names_without_strengthening_the_inter
             .len(),
         5
     );
+}
+
+#[test]
+fn ordered_word_selection_does_not_prove_first_equal_even_on_a_coincident_hit() {
+    for test in ["item.key<key", "item.key>=key"] {
+        let lib = RELOCATE.replace("item.key==key", test);
+        let v = rehome(&lib, REHOME_MATCH).verify("rehome").unwrap();
+        assert_eq!(
+            verify(
+                &v,
+                id(&v, "take"),
+                &SequenceSpec::first_internal(key(&v)),
+                &mut LogicBudget::default()
+            ),
+            Err(SequenceError::Unsupported)
+        );
+    }
+}
+
+#[test]
+fn a_second_read_is_not_a_second_selector_or_a_sequence_guarantee() {
+    for (chosen, ignored) in [("key", "rank"), ("rank", "key")] {
+        let lib = two_words(chosen);
+        let s = CompilerSession::new(db(&[("relocate", &lib)]), Default::default()).unwrap();
+        let signed = s.verify_provider("relocate").unwrap();
+        let prove = |field| {
+            s.verify_provider_sequence(
+                &signed,
+                "take",
+                SequenceSpec::first_internal(Selector::Field(field)),
+                &mut LogicBudget::default(),
+            )
+        };
+        assert_eq!(prove(chosen).unwrap().equations.len(), 5);
+        assert!(matches!(
+            prove(ignored),
+            Err(SequenceError::Selector { .. })
+        ));
+    }
 }
 
 #[test]

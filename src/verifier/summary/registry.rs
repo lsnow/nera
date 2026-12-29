@@ -67,6 +67,29 @@ impl SummaryRegistry {
             })
             .map(|s| s.as_ref())
     }
+    pub(in crate::verifier) fn structural_goal(
+        &self,
+        id: VirFunctionId,
+    ) -> Option<structural::Goal> {
+        self.binding.unit.structural.get(&id).copied()
+    }
+    pub(in crate::verifier) fn structural_body(
+        &self,
+        program: &ResolvedVirUnit<'_>,
+        config: CfgAnalysisConfig,
+        target: &crate::VirCallTarget,
+        id: VirFunctionId,
+    ) -> Option<&FunctionSummary> {
+        let s = self.get(target)?;
+        (!self.is_inductive(&target.symbol)
+            && program.runtime().call_target_id(target) == Some(id)
+            && s.binding.function == id
+            && s.binding.config == config
+            && s.binding.unit.application_entry == program.application_entry()
+            && &s.binding.unit.implementation == program.validated()
+            && s.structural_authorized())
+        .then_some(s)
+    }
     pub fn is_inductive(&self, name: &str) -> bool {
         self.assumptions.contains(name)
     }
@@ -113,7 +136,7 @@ impl SummaryRegistry {
             || summaries.is_empty()
             || summaries.keys().ne(candidates.keys())
             || summaries.iter().any(|(name, s)| {
-                !self.ready(s)
+                !self.ready(name, s)
                     || !s.recursion.as_ref().is_some_and(|r| {
                         r.outcome == SccOutcome::Closed
                             && r.final_recheck
@@ -190,7 +213,7 @@ impl SummaryRegistry {
             .iter()
             .map(|d| d.state.clone())
             .collect();
-        if !self.ready(summary) {
+        if !self.ready(name, summary) {
             return;
         }
         // Publication requires all body-call dependencies to have been applied.
@@ -229,7 +252,7 @@ impl SummaryRegistry {
         }
     }
 
-    fn ready(&self, summary: &FunctionSummary) -> bool {
+    fn ready(&self, name: &str, summary: &FunctionSummary) -> bool {
         self.links
             .get(&summary.binding.function)
             .map_or(&[][..], Vec::as_slice)
@@ -241,12 +264,21 @@ impl SummaryRegistry {
                 .factory
                 .as_ref()
                 .is_none_or(|proof| summary.factory_world(proof.allocations().count()))
-            && (summary.insertion.is_none() || summary.insertion_worlds())
-            && (summary.graft.is_none() || summary.graft_worlds())
+            && summary.version == SUMMARY_SCHEMA_VERSION
+            && summary.verifier_profile == SUMMARY_VERIFIER_PROFILE
+            && summary.structural_bound()
+            && self
+                .binding
+                .unit
+                .implementation
+                .runtime()
+                .functions
+                .iter()
+                .any(|f| f.id == summary.binding.function && f.name == name)
+            && (!summary.has_delivery() || summary.delivery_profile())
             && (summary.drain.is_none()
                 || (super::drain::profile(summary) && summary.recursion.is_some()))
-            && (summary.extraction.is_none()
-                || (super::extraction::profile(summary) && summary.recursion.is_some()))
+            && (summary.extraction.is_none() || summary.recursion.is_some())
             && (summary.inductive.is_none()
                 || (super::inductive::callable_profile(summary)
                     && self.inductive_dependency_ready(summary)))

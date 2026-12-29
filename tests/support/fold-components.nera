@@ -1,0 +1,40 @@
+struct Cell { value:u64, next:ptr<Cell>, }
+predicate One(x:ptr<Cell>) {
+    owns(x); initialized(x,0usize..1usize); x.next==null<Cell>();
+}
+predicate Pair(x:ptr<Cell>,y:ptr<Cell>) {
+    owns(x); owns(y);
+    initialized(x,0usize..1usize); initialized(y,0usize..1usize);
+    x.next==null<Cell>(); y.next==null<Cell>();
+}
+predicate Four(x:ptr<Cell>,y:ptr<Cell>,u:ptr<Cell>,v:ptr<Cell>) {
+    owns(x); owns(y); owns(u); owns(v);
+    initialized(x,0usize..1usize); initialized(y,0usize..1usize);
+    initialized(u,0usize..1usize); initialized(v,0usize..1usize);
+    x.next==null<Cell>(); y.next==null<Cell>(); u.next==null<Cell>(); v.next==null<Cell>();
+}
+fn main()->u64 {
+    let a=alloc<Cell>(1); let b=alloc<Cell>(1); let c=alloc<Cell>(1);
+    let d=alloc<Cell>(1); let z=alloc<Cell>(1);
+    a.value=7; b.value=7; c.value=7; d.value=7; z.value=14;
+    a.next=null<Cell>(); b.next=null<Cell>(); c.next=null<Cell>();
+    d.next=null<Cell>(); z.next=null<Cell>();
+    fold Pair(a,b); fold Pair(c,d); fold One(z);
+    unfold Pair(a,b); unfold Pair(c,d); unfold One(z);
+    assert true;
+    fold Pair(a,d); fold Pair(c,b);
+    unfold Pair(a,d); unfold Pair(c,b);
+    assert true;
+    fold One(b); fold One(d); fold Pair(a,c);
+    unfold One(b); unfold One(d); unfold Pair(a,c);
+    assert true;
+    fold Four(a,d,b,c);
+    unfold Four(a,d,b,c);
+    assert true;
+    fold One(d); fold One(c); fold One(b); fold One(a); fold One(z);
+    unfold One(d); unfold One(c); unfold One(b); unfold One(a); unfold One(z);
+    let total=a.value+b.value+c.value+d.value+z.value;
+    free(d); finish One(d); free(c); finish One(c); free(b); finish One(b);
+    free(a); finish One(a); free(z); finish One(z);
+    return total;
+}

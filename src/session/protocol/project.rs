@@ -25,6 +25,9 @@ pub(crate) fn project(
     spend(b, 1)?;
     spend(b, f.parameters.len())?;
     let op = describe(summary, f, exit).ok_or_else(fail)?;
+    if !direct_signature(&op, f, effects) {
+        return Err(fail());
+    }
     for branch in &op.branches {
         spend(b, 1 + branch.flows.len())?;
         if !conserved(&op, branch, effects) {
@@ -51,6 +54,94 @@ pub(crate) fn project(
         return Err(fail());
     }
     Ok(op)
+}
+
+// Complement the nominal flow check with the scalar coordinates and exact
+// effects of the direct segment ABI. Do not classify an import by effects.
+fn direct_signature(op: &Operation, f: &InterfaceFunction, e: &ObservedEffects) -> bool {
+    use EffectTarget::{Fresh, Parameter as Input, ResultBuffer};
+    let trees = op.branches.iter().flat_map(|arm| &arm.flows).any(|flow| {
+        matches!(flow,
+            Deliver { outputs, .. } if outputs.iter().any(|o| matches!(o.resource, Tree(_)))
+        )
+    });
+    if trees || matches!(op.inputs.get(&0), Some(Tree(_))) {
+        use crate::HirIntegerType::U64;
+        let touches = |target| e.may_read.union(&e.may_write).all(|x| *x == target);
+        return match (f.parameters.as_slice(), &f.result) {
+            ([], Ty::Own(_)) => e.may_free.is_empty() && touches(Fresh),
+            ([], Ty::Nominal(_)) => {
+                e.may_free.is_empty()
+                    && e.may_write == [Fresh, ResultBuffer(0)].into()
+                    && e.may_read.iter().all(|x| *x == Fresh)
+            }
+            ([Ty::Own(_)], Ty::Integer(U64)) => {
+                e.may_free == [Input(0)].into() && touches(Input(0))
+            }
+            (
+                [
+                    Ty::Own(t),
+                    Ty::RawPointer { pointee: end, .. },
+                    Ty::RawPointer { pointee: prior, .. },
+                    Ty::Integer(U64),
+                    Ty::Integer(U64),
+                ],
+                Ty::Own(dest),
+            ) => {
+                t == dest
+                    && t == end
+                    && t == prior
+                    && e.may_free.is_empty()
+                    && e.may_write.is_empty()
+                    && touches(Input(0))
+            }
+            ([Ty::Own(a), Ty::Own(b)], Ty::Nominal(_)) => {
+                a == b
+                    && e.may_free.is_empty()
+                    && e.may_read == [Input(0), Input(1)].into()
+                    && e.may_write == [Input(0), Input(1), ResultBuffer(0)].into()
+            }
+            _ => false,
+        };
+    }
+    let Some(Segment(_)) = op.inputs.get(&0) else {
+        // A newly constructed segment has no scalar inputs either.
+        return !op.branches.iter().flat_map(|arm| &arm.flows).any(|flow| matches!(flow,
+            Deliver { inputs, outputs } if inputs.is_empty() && !f.parameters.is_empty() && outputs.iter().any(|o| matches!(o.resource, Segment(_)))
+        ));
+    };
+    let [Ty::Own(root), rest @ ..] = f.parameters.as_slice() else {
+        return false;
+    };
+    let coordinate = |ty: &Ty| matches!(ty,Ty::RawPointer {pointee,..} if pointee == root);
+    match (&f.result, rest) {
+        (Ty::Integer(crate::HirIntegerType::U64), coords) => {
+            matches!(coords.len(), 1 | 2)
+                && coords.iter().all(coordinate)
+                && e.may_free == [Input(0)].into()
+        }
+        (Ty::Own(dest), [Ty::Integer(crate::HirIntegerType::U64)]) => {
+            dest == root
+                && op.branches.len() == 2
+                && e.may_read == [Input(0)].into()
+                && e.may_write == [Input(0)].into()
+        }
+        (Ty::Own(dest), [Ty::Own(item)]) => {
+            dest == root
+                && item == root
+                && op.inputs.len() == 2
+                && e.may_read == [Input(0)].into()
+                && e.may_write == [Input(0), Input(1)].into()
+        }
+        (Ty::Own(dest), [end, prior, Ty::Integer(crate::HirIntegerType::U64)]) => {
+            dest == root
+                && coordinate(end)
+                && coordinate(prior)
+                && op.branches.len() == 1
+                && e.may_write.is_empty()
+        }
+        _ => false,
+    }
 }
 
 fn describe(
@@ -217,8 +308,29 @@ fn describe(
     };
     let branches = match (exit, args.as_slice(), output.as_slice()) {
         (None, [], []) if buffers.is_empty() => one(vec![]),
+        // Derive the joint flow from nominal resources and compare the
+        // issued V4 encoding. Neither a tag nor may_free supplies a role.
+        (_, src, dst) if src.iter().chain(dst).any(|r| matches!(r, Package(_))) => {
+            if !src.iter().chain(dst).all(|r| matches!(r, Package(_)))
+                || src.len() != f.parameters.len()
+                || exit != Some(Exit::package(src.len(), dst.len())?)
+                || !crate::interface_contract::plain_signature(f, c)
+            {
+                return None;
+            }
+            if dst.is_empty() {
+                if f.result != Ty::Integer(crate::HirIntegerType::U64) {
+                    return None;
+                }
+                one((0..src.len()).map(Release).collect())
+            } else {
+                if !matches!(f.result, Ty::Nominal(_)) {
+                    return None;
+                }
+                one(vec![deliver((0..src.len()).collect(), results)])
+            }
+        }
         (Some(Exit::FreshOwner), [], [Owner { .. }])
-        | (Some(Exit::PackageCreated), [], [Package(_)])
         | (Some(Exit::TreeCreated), [], [Tree(_)])
         | (Some(Exit::SegmentCreated), [], [Segment(_)]) => one(vec![deliver(vec![], results)]),
         (Some(Exit::TreePairCreated), [], [Tree(a), Tree(b)]) if a == b => {
@@ -228,7 +340,6 @@ fn describe(
             one(vec![Release(0), deliver(vec![], results)])
         }
         (Some(Exit::ReleasedInput), [Owner { .. }], [])
-        | (Some(Exit::PackageReleased), [Package(_)], [])
         | (Some(Exit::SegmentReleased), [Segment(_)], [])
         | (Some(Exit::TreeReleased), [Tree(_)], []) => one(vec![Release(0)]),
         (Some(Exit::InitializedInput), [MutableRecord(_)], [])
@@ -241,11 +352,6 @@ fn describe(
                 return None;
             }
             one(vec![Restore { parameter: 0, view }])
-        }
-        (Some(Exit::PackageReturned), [Package(_)], [Package(_)])
-        | (Some(Exit::PackageSplit), [Package(_)], [Package(_), Package(_)])
-        | (Some(Exit::PackageMerged), [Package(_), Package(_)], [Package(_)]) => {
-            one(vec![deliver((0..args.len()).collect(), results)])
         }
         (Some(Exit::SegmentReturned), [Segment(a)], [Segment(b)])
         | (Some(Exit::TreeReturned), [Tree(a)], [Tree(b)])

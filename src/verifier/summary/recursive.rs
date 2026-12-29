@@ -92,8 +92,13 @@ pub(crate) fn candidate_bytes(summary: &FunctionSummary) -> usize {
 }
 
 pub(crate) fn seed(summary: &FunctionSummary) -> Option<FunctionSummary> {
+    if !summary.structural_bound() || summary.insertion.is_some() || summary.graft.is_some() {
+        return None;
+    }
     if summary.extraction.is_some() || summary.drain.is_some() {
-        if !(super::extraction::profile(summary) || super::drain::profile(summary)) {
+        if !((summary.extraction.is_some() && summary.delivery_profile())
+            || super::drain::profile(summary))
+        {
             return None;
         }
         let mut candidate = summary.clone();
@@ -250,6 +255,15 @@ fn world_covers(a: &ReturnWorld, b: &ReturnWorld) -> bool {
             .all(|(a, b)| a.coordinate == b.coordinate && value_covers(&a.value, &b.value))
 }
 pub(crate) fn covers(candidate: &FunctionSummary, observed: &FunctionSummary) -> bool {
+    if !candidate.structural_bound()
+        || !observed.structural_bound()
+        || candidate.insertion.is_some()
+        || candidate.graft.is_some()
+        || observed.insertion.is_some()
+        || observed.graft.is_some()
+    {
+        return false;
+    }
     if candidate.extraction.is_some()
         || observed.extraction.is_some()
         || candidate.drain.is_some()
@@ -263,7 +277,9 @@ pub(crate) fn covers(candidate: &FunctionSummary, observed: &FunctionSummary) ->
             && candidate.inputs == observed.inputs
             && candidate.input_resources == observed.input_resources
             && candidate.drain == observed.drain
-            && ((super::extraction::profile(candidate) && super::extraction::profile(observed))
+            && ((candidate.extraction.is_some()
+                && candidate.delivery_profile()
+                && observed.delivery_profile())
                 || (super::drain::profile(candidate) && super::drain::profile(observed)));
     }
     if candidate.inductive.is_some()

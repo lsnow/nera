@@ -1,6 +1,6 @@
 //! Eliminate exactly one independent receipt into the chosen attached spine.
 //! The former child of the removed owner is not a premise of the new edge.
-use super::super::{boundary::Call, induction::insert::replay_insertion};
+use super::super::boundary::Call;
 use super::*;
 
 pub(in crate::verifier) fn insert(
@@ -128,15 +128,16 @@ pub(in crate::verifier) fn insert(
     let mut window = vec![root, item];
     window.extend(path.get(1).copied());
     let suffix = path.len() > 1;
-    let actual = replay_insertion(unit, f, budget, |with_suffix, frame, block, index| {
-        if suffix == with_suffix {
-            apply_write(&mut out, runtime.memory, &window, frame, block, index)?;
-        }
-        Ok(())
-    })?;
-    if actual != *proof {
+    proof.plan.bind(f, &proof.exits, &proof.effects, budget)?;
+    if !proof.covers_suffix() {
         return Err(Error::Profile);
     }
+    let (evidence, route) = proof.plan.route(suffix)?;
+    let cut = proof
+        .plan
+        .expand(evidence, path.len())
+        .ok_or(Error::Profile)?;
+    apply_stores(&mut out, runtime.memory, &window, f, &route.stores)?;
     *out.value_mut(*q).ok_or(Error::Profile)? = AbstractValue::Permission(
         moved
             .permission
@@ -156,11 +157,30 @@ pub(in crate::verifier) fn insert(
         pointer: result.id,
         permission: token.id,
     };
-    let expected = std::iter::once(root)
-        .chain(std::iter::once(item))
-        .chain(path.iter().skip(1).copied())
-        .collect::<Vec<_>>();
-    let instance = splice(&mut out, &expected, holder, binding, budget)?;
+    let originals = product::Product {
+        state: input,
+        spine: &path,
+        separate: Some(item),
+    };
+    #[cfg(test)]
+    let mut reference = out.clone();
+    originals.withdraw(&mut out, holder)?;
+    let instance = originals.install(&mut out, Some(cut.left), (holder, binding), None, budget)?;
+    #[cfg(test)]
+    {
+        let mut expected = path.clone();
+        expected.insert(1, item);
+        let id = legacy_splice(
+            &mut reference,
+            &expected,
+            holder,
+            binding,
+            &mut LogicBudget::default(),
+        )
+        .unwrap();
+        assert_eq!(id, instance);
+        assert_eq!(reference, out);
+    }
     let current = audited_spine(
         &out,
         DecompositionRequest {
@@ -171,35 +191,29 @@ pub(in crate::verifier) fn insert(
         None,
         budget,
     )?;
-    if current.len() != expected.len() || current[0].arguments != root.arguments {
+    let joined = product::Product {
+        spine: &current,
+        separate: None,
+        state: &out,
+    };
+    let actual = originals.placement(joined)?;
+    if actual != cut {
         return Err(Error::Profile);
     }
-    for (r, prior) in current.iter().zip(expected) {
-        let (new, original) = (step_of(r)?, step_of(prior)?);
-        if new.allocation != original.allocation
-            || new.pointer != original.pointer
-            || new.permission != original.permission
-        {
-            return Err(Error::Profile);
-        }
-    }
+    originals.verify(joined, Some(actual.left), budget)?;
     factory::check_frame(&out).map_err(|e| resource(InductiveCheckError::Resource(e)))?;
     Ok(Call {
         state: out,
         before,
-        members: path
-            .into_iter()
-            .map(|r| Ok(step_of(r)?.pointer))
-            .collect::<Result<_, Error>>()?,
-        item: Some(moved.pointer),
-        evidence: usize::from(suffix),
+        evidence,
     })
 }
 
 // The two inputs and the original right neighbour get fresh constructor
 // identities. For a singleton the neighbour is Base: its incoming predecessor
 // also changes. Everything strictly below the neighbour stays in place.
-fn splice(
+#[cfg(test)]
+fn legacy_splice(
     state: &mut ResourceState,
     expected: &[&InductiveInstance],
     holder: PredicateHolder,

@@ -35,6 +35,23 @@ fn earlier_protocol_and_summary_versions_are_not_the_current_issuance() {
         (212, "nera-resource-summary-v212"),
         (213, "nera-resource-summary-v213"),
         (214, "nera-resource-summary-v214"),
+        (215, "nera-resource-summary-v215"),
+        (216, "nera-resource-summary-v216"),
+        (217, "nera-resource-summary-v217"),
+        (218, "nera-resource-summary-v218"),
+        (219, "nera-resource-summary-v219"),
+        (220, "nera-resource-summary-v220"),
+        (221, "nera-resource-summary-v221"),
+        (222, "nera-resource-summary-v222"),
+        (223, "nera-resource-summary-v223"),
+        (224, "nera-resource-summary-v224"),
+        (225, "nera-resource-summary-v225"),
+        (226, "nera-resource-summary-v226"),
+        (227, "nera-resource-summary-v227"),
+        (228, "nera-resource-summary-v228"),
+        (229, "nera-resource-summary-v229"),
+        (230, "nera-resource-summary-v230"),
+        (231, "nera-resource-summary-v231"),
     ] {
         p.versions.summary_schema = version;
         p.versions.summary_profile = profile;

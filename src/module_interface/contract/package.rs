@@ -150,7 +150,7 @@ impl Projector<'_> {
             return Ok(keys);
         }
         if params.len() != count
-            || !matches!((count, returns), (0, 1) | (1, 0..=2) | (2, 1))
+            || SealedExit::package(count, returns).is_none()
             || (returns == 0
                 && !matches!(
                     signature.result,

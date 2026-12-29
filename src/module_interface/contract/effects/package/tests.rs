@@ -111,6 +111,62 @@ fn split_and_merge_require_each_actual_slot_and_footprint_in_every_world() {
         assert!(run(cost - 1).0.is_none());
         let out = buffer(&abi.results()[0]).unwrap();
         let last = buffer(abi.parameters().last().unwrap()).unwrap();
+        // A different private permutation can be internally consistent.
+        // Repair both halves (pointer and token) and the declared sources:
+        // only the separate V4 compatibility requirement should reject it.
+        let mut other = s.clone();
+        let mut permuted = declaration.clone();
+        permuted.sources.swap(1, 2);
+        let Knowledge::Known(alternatives) = &mut other.normal_returns else {
+            panic!()
+        };
+        for w in alternatives.iter_mut().flat_map(|a| &mut a.worlds) {
+            let payloads = &mut w
+                .resources
+                .iter_mut()
+                .find(|r| r.name == out)
+                .unwrap()
+                .payloads;
+            let (head, tail) = payloads.split_at_mut(2);
+            std::mem::swap(&mut head[1].state, &mut tail[0].state);
+        }
+        let mut b = LogicBudget::default();
+        let physical = inspect(
+            &other,
+            abi,
+            &inputs,
+            Some(output),
+            &parts,
+            |groups, result| {
+                let rows = groups.iter().map(|(_, g)| g.as_slice()).collect::<Vec<_>>();
+                permuted.check(&rows, result, &mut b)
+            },
+        );
+        assert!(physical.is_some());
+        assert!(
+            prove(
+                &other,
+                abi,
+                &inputs,
+                Some(output),
+                &parts,
+                Some(&permuted),
+                &mut LogicBudget::default()
+            )
+            .is_none()
+        );
+        assert!(
+            prove(
+                s,
+                abi,
+                &inputs,
+                Some(output),
+                &parts,
+                None,
+                &mut LogicBudget::default()
+            )
+            .is_none()
+        );
         let mut partial = s.clone();
         let Knowledge::Known(writes) = &mut partial.effects.may_write else {
             panic!()
@@ -200,7 +256,20 @@ fn a_second_bad_world_cannot_hide_behind_a_complete_package_or_a_may_free_union(
             None
         };
         let summary = preview.verification().unwrap().functions()[&id].summary();
-        let check = |body: &FunctionSummary| audit(body, abi, &[before.unwrap()], after, &[]);
+        let check = |body: &FunctionSummary| {
+            let legacy = audit(body, abi, &[before.unwrap()], after, &[]);
+            let current = prove(
+                body,
+                abi,
+                &[before.unwrap()],
+                after,
+                &[],
+                None,
+                &mut Default::default(),
+            );
+            assert_eq!(current, legacy);
+            current
+        };
         assert_eq!(check(summary).unwrap().0, expected);
         let root = buffer(&abi.parameters()[0]).unwrap();
         let mut partial = summary.clone();

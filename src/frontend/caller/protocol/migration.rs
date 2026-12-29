@@ -1,6 +1,5 @@
-//! Second import dispatch, over typed resource flows rather than exit tags.
-//! The production resolver still decides admission (contracts, effects,
-//! aliases and all scalar checks). Never repair an unrecognized import.
+//! Install typed resource flows after resolving names, signatures and
+//! contracts. Structured calls have no fallback recipe on any entry path.
 use super::*;
 use crate::{
     predicate_logic::LogicBudget,
@@ -10,6 +9,8 @@ use crate::{
     },
 };
 use std::result::Result as StdResult;
+mod binding;
+pub(in crate::frontend::caller) use binding::{BindingPlan, ResultBinding};
 #[cfg(test)]
 mod tests;
 
@@ -27,9 +28,8 @@ pub(crate) fn replay(
         &path,
         authorized,
         &mut ModuleDiagnostic::new(ModuleReason::Unsupported),
-        false,
         |imports| {
-            projected = imports.migrate(authorized, budget, false);
+            projected = imports.migrate(authorized, budget);
             projected
                 .as_ref()
                 .map(|_| ())
@@ -56,6 +56,7 @@ enum Recipe {
     Pending,
     Word(Option<public::Computation>),
     Linear(usize, Action),
+    Bind(BindingPlan),
     Data(data::Operation),
 }
 impl Imports {
@@ -63,9 +64,11 @@ impl Imports {
         &mut self,
         authorized: &BTreeMap<String, ImportAssumption>,
         budget: &mut LogicBudget,
-        install: bool,
     ) -> StdResult<BTreeMap<Key, Operation>, Failure> {
         use std::mem::take;
+        if !self.bindings.is_empty() {
+            return Err(Failure::Unsupported);
+        }
         let count =
             self.pending.len() + self.actions.len() + self.words.len() + self.data.operations.len();
         let mut expected = BTreeMap::new();
@@ -109,17 +112,14 @@ impl Imports {
             op.bind_computation(f, m.computations.get(&key), budget)?;
             let proposed = self
                 .recipe(&op, f, m)
-                .filter(|new| {
-                    if original == Recipe::Pending {
-                        install
-                    } else {
-                        new == &original
-                    }
-                })
+                .filter(|new| original == Recipe::Pending || new == &original)
                 .ok_or_else(|| Failure::Disagreement(Box::new(key.clone())))?;
             out.insert(key.clone(), op);
-            match if install { proposed } else { original } {
+            match proposed {
                 Recipe::Pending => return Err(Failure::Unsupported),
+                Recipe::Bind(plan) => {
+                    self.bindings.insert(local, (key, plan));
+                }
                 Recipe::Word(relation) => {
                     self.words.insert(local, (key, relation));
                 }
@@ -195,6 +195,18 @@ impl Imports {
         else {
             return extraction(op).then_some(Recipe::Linear(first()?, Action::SegmentExtract));
         };
+        // A by-value group or named result product is lowered directly
+        // from its typed binding domain, not a split/merge instruction.
+        let declarations = m.summary.contracts();
+        let group = |ty: &Ty| matches!(ty,Ty::Nominal(k) if declarations.packages.contains(k));
+        if f.parameters.iter().any(group)
+            || group(&f.result)
+            || matches!(&f.result,Ty::Nominal(k) if declarations.products.contains_key(k))
+        {
+            return self
+                .binding_plan(op, f, flows, declarations)
+                .map(Recipe::Bind);
+        }
         match flows.as_slice() {
             [] if op.inputs.is_empty()
                 && op.computation.as_ref().is_none_or(|c| c.signature(f)) =>
@@ -204,7 +216,7 @@ impl Imports {
             [Release(0)] => linear(match arg(0)? {
                 Owner { .. } => Action::Consume,
                 Segment(_) => Action::SegmentRelease(f.parameters.len().checked_sub(1)?),
-                Package(_) | Tree(_) => Action::PackageRelease,
+                Tree(_) => Action::PackageRelease,
                 _ => return None,
             }),
             [Restore { parameter: 0, view }] => match (arg(0)?, *view, &f.result) {
@@ -260,13 +272,10 @@ impl Imports {
                         id,
                         match dest {
                             Owner { .. } => Action::Create,
-                            Package(_) | Segment(_) | Tree(_) => Action::PackageCreate,
+                            Segment(_) | Tree(_) => Action::PackageCreate,
                             _ => return None,
                         },
                     )),
-                    ([], [_, _]) if matches!(dest, Tree(_)) => {
-                        Some(Recipe::Linear(id, Action::TreePair(self.product(outputs)?)))
-                    }
                     (
                         [0],
                         [
@@ -277,14 +286,10 @@ impl Imports {
                             },
                         ],
                     ) => linear(match (arg(0)?, dest, root) {
-                        (Package(_), Package(_), None) => Action::PackageMove(id),
                         (Segment(_), Segment(_), Some(0)) => Action::SegmentReturn,
                         (Tree(_), Tree(_), Some(0)) => Action::TreeReturn,
                         _ => return None,
                     }),
-                    ([0], [_, _]) if matches!(arg(0)?, Package(_)) => {
-                        linear(Action::PackageSplit(self.product(outputs)?))
-                    }
                     (
                         [0, 1],
                         [
@@ -295,20 +300,11 @@ impl Imports {
                             },
                         ],
                     ) => linear(match (arg(0)?, arg(1)?, dest, root) {
-                        (Package(_), second @ Package(_), Package(_), None) => {
-                            Action::PackageMerge {
-                                second: self.resource(second)?,
-                                dest: id,
-                            }
+                        (Segment(a), Detached(b), Segment(c), Some(0)) if a == b && a == c => {
+                            Action::SegmentInsert
                         }
-                        (Segment(_), Detached(_), Segment(_), Some(0)) => Action::SegmentInsert,
                         _ => return None,
                     }),
-                    ([0, 1], [a, b])
-                        if a.root == Some(0) && b.root == Some(1) && matches!(dest, Tree(_)) =>
-                    {
-                        linear(Action::TreeTransfer(self.product(outputs)?))
-                    }
                     _ => None,
                 }
             }

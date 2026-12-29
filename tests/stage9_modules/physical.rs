@@ -102,7 +102,9 @@ fn actual_group_folds_and_caller_slots_preserve_each_source() {
                 let f = id(v, name);
                 let (d, proof) = audited(v, f, Target::Repartition, None);
                 let split = name == "splice::remove";
-                assert_eq!(proof.logic_steps(), if split { 128 } else { 115 });
+                // The cut must be a single component, not just a pair of
+                // equivalent heap snapshots. Charge the domain check too.
+                assert_eq!(proof.logic_steps(), if split { 128 + 13 } else { 115 + 10 });
                 let [(input, output)] = proof.endpoints() else {
                     panic!()
                 };

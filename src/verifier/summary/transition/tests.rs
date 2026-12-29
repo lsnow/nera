@@ -157,6 +157,51 @@ fn an_output_buffer_cannot_replace_a_member_or_an_equally_sized_sibling() {
 }
 
 #[test]
+fn coincident_exits_do_not_exchange_position_witnesses_or_share_the_last_charge() {
+    use crate::predicate_logic::LogicBudget;
+    let v = preview(
+        "nursery",
+        include_str!("../../../../spec/cases/modules/intrusive/nursery.nera"),
+        "garden",
+        include_str!("../../../../spec/cases/modules/intrusive/garden.nera"),
+    );
+    let unit = v.validated_unit().unwrap().runtime();
+    let f = unit
+        .functions
+        .iter()
+        .find(|f| f.name == "nursery::graft")
+        .unwrap();
+    let verified = &v.verification().unwrap().functions()[&f.id];
+    let abi = &unit.abis.function(f.id).unwrap().signature;
+    let exits = verified.cfg().returns();
+    assert_eq!(exits.len(), 4);
+    assert!(exits.iter().all(|e| e.block() == exits[0].block()));
+    for i in 0..4 {
+        for j in 0..i {
+            let mut wrong = exits.to_vec();
+            wrong.swap(i, j);
+            assert_eq!(
+                project(verified.summary(), abi, &wrong),
+                Err(Error::Coverage)
+            );
+            wrong[i] = exits[i].clone();
+            assert_eq!(
+                project(verified.summary(), abi, &wrong),
+                Err(Error::Coverage)
+            );
+        }
+    }
+    let run = |b: &mut LogicBudget| positions_abi(verified, f, abi, b);
+    let mut measured = LogicBudget::default();
+    run(&mut measured).unwrap();
+    for short in [0, 1] {
+        let mut b = LogicBudget::default();
+        b.charge(measured.remaining() + short).unwrap();
+        assert_eq!(run(&mut b).is_some(), short == 0);
+    }
+}
+
+#[test]
 fn conditional_results_need_the_original_partition_and_private_proof() {
     let list = preview(
         "relocate",
@@ -180,6 +225,20 @@ fn conditional_results_need_the_original_partition_and_private_proof() {
         }),
         Error::Unsupported
     );
+    for change in 0..5 {
+        assert_eq!(
+            mutate(&list, "relocate::insert", |s| match change {
+                0 => s.insertion.as_mut().unwrap().exits.swap(0, 1),
+                1 => worlds(s)[1].resources.swap(0, 1),
+                2 => worlds(s)[1].return_evidence = 0,
+                3 => {
+                    worlds(s)[0].resources.pop();
+                }
+                _ => s.insertion = None,
+            }),
+            Error::Unsupported
+        );
+    }
     let tree = preview(
         "nursery",
         include_str!("../../../../spec/cases/modules/intrusive/nursery.nera"),

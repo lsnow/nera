@@ -2545,7 +2545,7 @@ const fn compare_same_value(predicate: VirIntegerPredicate) -> AbstractBool {
     }
 }
 
-fn compare_intervals(
+pub(in crate::verifier) fn compare_intervals(
     predicate: VirIntegerPredicate,
     left: U64Interval,
     right: U64Interval,

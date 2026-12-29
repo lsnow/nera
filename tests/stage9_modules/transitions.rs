@@ -234,10 +234,22 @@ fn equal_effects_keep_suspended_views_whole_loans_and_conditional_owners_distinc
             };
             assert_eq!(unchanged.len(), 2);
             assert!(unchanged.contains(&again.actuals[&input(0)]));
-            assert_eq!(
-                observe(v, id(v, "relocate::insert")),
-                Err(Error::Unsupported)
-            );
+            let inserted = observe(v, id(v, "relocate::insert")).unwrap();
+            assert_eq!(inserted.inputs[&input(2)], Role::Owner(1));
+            assert_eq!(inserted.outcomes.len(), 2);
+            for (i, o) in inserted.outcomes.iter().enumerate() {
+                assert!(
+                    matches!(o.partition, Partition::Attachment { occupied, .. } if occupied == (i == 1))
+                );
+                assert_eq!(o.destinations[&input(0)], returned);
+                assert_eq!(o.destinations[&input(2)], D::Carried { by: &input(0) });
+            }
+            let [put] = inserted.applications.as_slice() else {
+                panic!()
+            };
+            assert_eq!(put.instance.return_evidence, 1);
+            assert_eq!(put.actuals[&input(2)], first.actuals[&member]);
+            assert_eq!(put.actuals[&input(0)], again.actuals[&input(0)]);
         },
     );
     assert_eq!(reserve, windows);

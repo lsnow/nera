@@ -150,15 +150,9 @@ fn inspect(
     parts: &[&HirLayout],
     mut check: impl FnMut(&[Group], &[ResourceName]) -> Option<()>,
 ) -> Option<(SealedExit, ObservedEffects)> {
-    let exit = match (before, after, parts) {
-        ([], Some(_), []) => SealedExit::PackageCreated,
-        ([_], Some(_), []) => SealedExit::PackageReturned,
-        ([_], Some(_), [_, _]) => SealedExit::PackageSplit,
-        ([_, _], Some(_), []) => SealedExit::PackageMerged,
-        ([_], None, []) => SealedExit::PackageReleased,
-        _ => return None,
-    };
-    if abi.parameters().len() != before.len() {
+    if abi.parameters().len() != before.len()
+        || (!parts.is_empty() && (after.is_none() || parts.len() != 2))
+    {
         return None;
     }
     let mut members = BTreeMap::new();
@@ -240,17 +234,11 @@ fn inspect(
         };
         if let Some((root, layout)) = &result {
             let output = owners(states, root, layout, parts)?;
-            let correct = match exit {
-                SealedExit::PackageCreated => {
-                    output.iter().all(|n| matches!(n, ResourceName::Fresh(_)))
-                }
-                SealedExit::PackageReturned
-                | SealedExit::PackageSplit
-                | SealedExit::PackageMerged => {
-                    check(&groups, &output)?;
-                    output.into_iter().collect::<BTreeSet<_>>() == inputs
-                }
-                _ => false,
+            let correct = if groups.is_empty() {
+                output.iter().all(|n| matches!(n, ResourceName::Fresh(_)))
+            } else {
+                check(&groups, &output)?;
+                output.into_iter().collect::<BTreeSet<_>>() == inputs
             };
             if !frees.is_empty() || !correct {
                 return None;
@@ -271,5 +259,10 @@ fn inspect(
             }
         }
     }
-    Some((exit, effects))
+    let outputs = if parts.is_empty() {
+        usize::from(after.is_some())
+    } else {
+        parts.len()
+    };
+    Some((SealedExit::package(before.len(), outputs)?, effects))
 }

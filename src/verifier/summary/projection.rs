@@ -152,17 +152,29 @@ pub(crate) fn project(
     let input_names = projector.names.clone();
     // World-relative effects are a bounded projection of the shared journal,
     // not an unbounded return-count × event-count expansion.
-    let drain = inductive
-        .as_ref()
-        .filter(|p| p.consumes_segment)
-        .map(|p| p.inputs[0].pointer)
-        .or_else(|| (cfg.drain.is_some() || cfg.graft.is_some()).then_some(0));
+    let mut descendants = BTreeSet::new();
+    if let Some(p) = inductive.as_ref().filter(|p| p.consumes_segment) {
+        descendants.insert(p.inputs[0].pointer);
+    } else if cfg.drain.is_some() {
+        descendants.insert(0);
+    } else if let Some(proof) = &cfg.graft {
+        // A transported child belongs to its original input before the
+        // write. Lift only those roots, once each across all private cases.
+        for movement in proof.frontiers.iter().filter_map(|f| f.relocation()) {
+            let root = abi
+                .parameters()
+                .get(movement.from)
+                .and_then(|b| b.parameter_slots().first())
+                .ok_or(SummaryValidationError::Resource)?;
+            descendants.insert(*root as usize);
+        }
+    }
     let effects_fit = cfg
         .summary_events
         .events
         .len()
         .saturating_mul(cfg.returns().len())
-        .saturating_mul(if drain.is_some() { 2 } else { 1 })
+        .saturating_mul(if descendants.is_empty() { 1 } else { 2 })
         <= binding.config.max_relation_evidence;
     if !effects_fit {
         projector.losses.insert(SummaryLoss::ResourceProjection);
@@ -424,7 +436,7 @@ pub(crate) fn project(
         let world = ReturnWorld {
             links,
             effects: if effects_fit {
-                projector.effects(&cfg.summary_events, drain).0
+                projector.effects(&cfg.summary_events, &descendants).0
             } else {
                 SummaryEffects {
                     may_read: Knowledge::Unknown,
@@ -524,7 +536,7 @@ pub(crate) fn project(
     {
         projector.losses.insert(SummaryLoss::AnalysisPrecision);
     }
-    let (mut effects, local_effect_events) = projector.effects(&cfg.summary_events, drain);
+    let (mut effects, local_effect_events) = projector.effects(&cfg.summary_events, &descendants);
     // The global diagnostic footprint cannot merge world-relative Fresh(0)
     // names. Conditional call transfer uses each world's own complete effects,
     // never this lossy global view or only the last world's resource namespace.
@@ -541,7 +553,15 @@ pub(crate) fn project(
             may_free: Knowledge::Unknown,
         };
     }
-    if cfg.summary_events.incomplete {
+    // An ordinary fallback CFG may still explain a failure, but cannot
+    // project a callable owner-only result when structural proof is owed.
+    if cfg.summary_events.incomplete
+        || (binding.unit.structural.contains_key(&function.id)
+            && cfg.extraction.is_none()
+            && cfg.insertion.is_none()
+            && cfg.graft.is_none()
+            && cfg.drain.is_none())
+    {
         projector.losses.insert(SummaryLoss::ResourceProjection);
     }
     // Eliminating a private guard keeps ALL complete return worlds. This loses
@@ -568,24 +588,9 @@ pub(crate) fn project(
         pool: cfg.pool.clone(),
         factory,
         insertion: cfg.insertion.clone(),
-        insertion_shape: cfg.insertion.as_ref().and_then(|_| {
-            let [empty, nonempty] = cfg.returns() else {
-                return None;
-            };
-            Some(Box::new(InsertionShape {
-                inputs: inputs.clone(),
-                resources: input_resources.clone(),
-                exits: [empty.block(), nonempty.block()],
-            }))
-        }),
+        insertion_shape: delivery_shape(cfg, cfg.insertion.as_ref(), &inputs, &input_resources),
         drain: cfg.drain.clone(),
-        graft_shape: graft.as_ref().map(|p| {
-            Box::new(graft::Shape {
-                proof: p.clone(),
-                inputs: inputs.clone(),
-                resources: input_resources.clone(),
-            })
-        }),
+        graft_shape: delivery_shape(cfg, graft.as_ref(), &inputs, &input_resources),
         graft,
         drain_shape: cfg.drain.as_ref().map(|p| {
             Box::new(drain::Shape {
@@ -596,14 +601,7 @@ pub(crate) fn project(
             })
         }),
         extraction: cfg.extraction.clone(),
-        extraction_shape: cfg.extraction.as_ref().map(|interface| {
-            Box::new(extraction::Shape {
-                interface: interface.clone(),
-                calls: cfg.summary_events.calls.clone(),
-                inputs: inputs.clone(),
-                resources: input_resources.clone(),
-            })
-        }),
+        extraction_shape: delivery_shape(cfg, cfg.extraction.as_ref(), &inputs, &input_resources),
         inductive_shape: inductive.clone(),
         inductive,
         audit_complete: !cfg.summary_events.audit_overflow,
@@ -646,6 +644,27 @@ pub(crate) fn project(
     };
     summary.validate_structure(program, function.id, summary.binding.config)?;
     Ok(summary)
+}
+
+fn delivery_shape<P: Clone>(
+    cfg: &FunctionCfgAnalysis,
+    proof: Option<&P>,
+    inputs: &[ValueMapping],
+    resources: &[ResourcePostState],
+) -> Option<Box<DeliveryShape<P>>> {
+    Some(Box::new(DeliveryShape {
+        proof: proof?.clone(),
+        segment_traces: cfg.segment_traces.clone(),
+        position_traces: cfg.position_traces.clone(),
+        calls: cfg.summary_events.calls.clone(),
+        inputs: inputs.to_vec(),
+        resources: resources.to_vec(),
+        exits: cfg
+            .returns()
+            .iter()
+            .map(|exit| (exit.block(), exit.case_ordinal()))
+            .collect(),
+    }))
 }
 
 fn conditional_borrow_world_matches(
@@ -922,7 +941,7 @@ impl Projector<'_> {
     fn effects(
         &mut self,
         journal: &EffectJournal,
-        drain: Option<usize>,
+        lift: &BTreeSet<usize>,
     ) -> (SummaryEffects, usize) {
         use super::effects::EffectKind;
         let (mut reads, mut writes, mut frees) = (Vec::new(), Vec::new(), Vec::new());
@@ -999,9 +1018,8 @@ impl Projector<'_> {
                 EffectKind::Allocate => unreachable!(),
             }
         }
-        // The entry represents every nonempty suffix. Lift its observed
-        // per-node footprint to descendants only for this recursive cut.
-        if let Some(parameter) = drain {
+        // Every root event has at most one descendant projection.
+        for &parameter in lift {
             let root = ResourceName::Input {
                 parameter,
                 payload_offsets: vec![],

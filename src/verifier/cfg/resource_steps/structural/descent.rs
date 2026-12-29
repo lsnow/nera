@@ -5,7 +5,6 @@ use super::*;
 use crate::verifier::{
     cfg::extraction::substitution,
     contract::{self, InstantiatedContract},
-    inductive::extraction::Case,
     summary::CallSummaryOutcome,
 };
 
@@ -64,30 +63,17 @@ pub(super) fn check(
                 .as_ref()
                 .filter(|e| e.descent == site.location)
                 .ok_or(fail)?;
-            let hit = match p.case {
-                Some(Case::ThereHit) => true,
-                Some(Case::ThereMiss) => false,
-                _ => return Err(fail),
-            };
+            let child = resources[0].allocation;
             let rest = substitution(&p.state, p.remainder().ok_or(fail)?, true).ok_or(fail)?;
             p.descend(arguments, results).ok_or(fail)?;
+            let address = results.first().ok_or(fail)?.id;
+            let actual = *p.state.value(address).ok_or(fail)?;
+            let returned = substitution(&p.state, actual, true).ok_or(fail)?;
+            let hit = returned.allocation != child;
             // The input has a nonempty remainder; Singleton is impossible.
             // A miss carries the remainder. A hit returns the selected member.
-            resources.push(if hit {
-                let address = results.first().ok_or(fail)?.id;
-                substitution(&p.state, *p.state.value(address).ok_or(fail)?, true).ok_or(fail)?
-            } else {
-                rest
-            });
-            interface
-                .exits
-                .iter()
-                .enumerate()
-                .filter_map(|(i, (case, _))| {
-                    (*case != Case::Singleton && matches!(case, Case::Here | Case::ThereHit) == hit)
-                        .then_some(i)
-                })
-                .collect()
+            resources.push(if hit { returned } else { rest });
+            interface.plan.child_evidence(hit).ok_or(fail)?
         }
         Route::Positions(p) => {
             let interface = cfg.drain.as_ref().ok_or(fail)?;

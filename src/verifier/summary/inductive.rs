@@ -547,6 +547,7 @@ pub(crate) enum SegmentExit {
 }
 
 impl FunctionSummary {
+    #[cfg(test)]
     pub(super) fn insertion_worlds(&self) -> bool {
         let Some(proof) = &self.insertion else {
             return false;
@@ -598,7 +599,11 @@ impl FunctionSummary {
                 .any(|r| !r.status.is_proven())
             || shape.inputs != self.inputs
             || shape.resources != self.input_resources
-            || shape.exits != proof.exits
+            || shape
+                .exits
+                .iter()
+                .map(|&(block, _)| block)
+                .ne(proof.exits.map(|e| e.1))
             || root.name != input(0)
             || item.name != input(2)
             || !live(root)
@@ -663,7 +668,7 @@ impl FunctionSummary {
             return None;
         }
         if self.graft.is_some() {
-            return self.graft_worlds().then_some(TreeExit::Transferred);
+            return self.delivery_profile().then_some(TreeExit::Transferred);
         }
         if self.drain.is_some() {
             return super::drain::authorized(self).then_some(TreeExit::Released);
@@ -726,7 +731,7 @@ impl FunctionSummary {
             return None;
         }
         if self.insertion.is_some() {
-            return (self.closed && self.projected_state == self.state && self.insertion_worlds())
+            return (self.closed && self.projected_state == self.state && self.delivery_profile())
                 .then_some(SegmentExit::Inserted);
         }
         if let Some(factory) = &self.factory {

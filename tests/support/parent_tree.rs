@@ -70,6 +70,45 @@ pub const NURSERY_EXPLICIT: &str = include_str!("nursery-explicit.nera");
 pub const NURSERY: &str = include_str!("../../spec/cases/modules/intrusive/nursery.nera");
 pub const GARDEN: &str = include_str!("../../spec/cases/modules/intrusive/garden.nera");
 
+// Keep the output roots in ABI order, but change which input can donate.
+#[allow(dead_code)]
+pub fn reverse_graft(src: &str) -> String {
+    src.replace(
+        "source:Own<Node>,target:Own<Node>",
+        "target:Own<Node>,source:Own<Node>",
+    )
+    .replace(
+        "remaining:source,joined:target",
+        "remaining:target,joined:source",
+    )
+}
+
+#[allow(dead_code)]
+pub fn shuttle() -> (String, String) {
+    let lib = NURSERY_EXPLICIT
+        .replace(
+            "let address=&raw mut *target;",
+            "let address=&raw mut *target; let back=&raw mut *source;",
+        )
+        .replace(
+            "    }\n    return Roots",
+            "    } else {
+        if slot!=nil {
+            let other=detach_owner(target,slot);
+            target.right=nil;
+            other.parent=nil;
+            other.parent=back;
+            source.left=slot;
+            attach_owner(source,other);
+        }
+    }
+    return Roots",
+        );
+    let app = GARDEN.replace("let visited=", "let again=graft(remaining,joined);\n    let x=again.remaining; let y=again.joined;\n    let visited=")
+        .replace("walk(joined,", "walk(y,").replace("walk(remaining,", "walk(x,");
+    (lib, app)
+}
+
 // After the first transfer A has no left subtree, B has both positions
 // occupied and an unrelated C still has its original left branch.
 pub fn second_graft(mask: usize) -> String {

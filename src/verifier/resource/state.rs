@@ -89,7 +89,9 @@ impl PathFact {
     }
 }
 
-const fn swap_comparison_operands(predicate: VirIntegerPredicate) -> VirIntegerPredicate {
+pub(in crate::verifier::resource) const fn swap_comparison_operands(
+    predicate: VirIntegerPredicate,
+) -> VirIntegerPredicate {
     match predicate {
         VirIntegerPredicate::Equal => VirIntegerPredicate::Equal,
         VirIntegerPredicate::NotEqual => VirIntegerPredicate::NotEqual,

@@ -36,23 +36,11 @@ fn apply_unit(
         .collect();
     let mut remaining = actions.as_slice();
     while let Some(&action) = remaining.first() {
-        let partition = match &action.kind {
-            Action::Fold { holder, bindings } => state
-                .open_arity(PredicateHolder(*holder))
-                .filter(|n| *n != bindings.len())
-                .map(|n| n > bindings.len()),
+        let partition = state.fold_prefix(remaining.iter().map_while(|a| match &a.kind {
+            Action::Fold { bindings, .. } => Some(bindings.as_slice()),
             _ => None,
-        };
-        let width = match partition {
-            Some(true)
-                if remaining
-                    .get(1)
-                    .is_some_and(|a| matches!(a.kind, Action::Fold { .. })) =>
-            {
-                2
-            }
-            _ => inductive::group_len(state, remaining),
-        };
+        }));
+        let width = partition.unwrap_or_else(|| inductive::group_len(state, remaining));
         let (group, rest) = remaining.split_at(width);
         remaining = rest;
         let invalid = || CfgAnalysisError::InvalidFinding { location };

@@ -95,6 +95,27 @@ pub(super) fn routes(lib: &str, client: &str, link: &LinkedApplication<'_>, repl
         .lines()
         .skip(1)
         .filter(|l| l.starts_with(&prefix))
+        .map(|row| {
+            // Keep the III.1 inventory immutable. III.9 makes the previously
+            // optional routes mandatory and charges the physical products.
+            if lib == "nursery" {
+                let stem = row.strip_suffix(" 21 195 63").unwrap();
+                let stem = stem
+                    .strip_suffix(" 1:154")
+                    .map_or_else(|| stem.to_owned(), |s| format!("{s} 1:172"));
+                return format!("{stem} 21 213 63");
+            }
+            if lib != "relocate" {
+                return row.to_owned();
+            }
+            let stem = row.strip_suffix(" - 25 0 79").unwrap();
+            let work = match stem.split_once(' ').unwrap().0 {
+                "relocate::take" => "3:111",
+                "relocate::insert" => "1:37",
+                _ => "-",
+            };
+            format!("{stem} {work} 25 201 79")
+        })
         .collect();
     let mut rows = vec![];
     for key in replay.caller.operations.keys() {

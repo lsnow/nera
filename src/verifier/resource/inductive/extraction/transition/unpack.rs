@@ -65,7 +65,7 @@ pub(super) fn transfer<'a>(
     result: &HeadCarrier,
     head: &HeadCarrier,
     budget: &mut LogicBudget,
-) -> Result<(ResourceState, ResourceState), Error> {
+) -> Result<(ResourceState, ResourceState, Elimination), Error> {
     let T::Branch {
         condition,
         then_target,
@@ -111,35 +111,9 @@ pub(super) fn transfer<'a>(
         };
         target = next;
     }
-    let reserved = AbstractValue::Permission(
-        head.permission
-            .with_availability(PermissionAvailability::Consumed),
-    );
-    if state.value(sites.root.pointer) != Some(&AbstractValue::Pointer(head.pointer)) {
-        return Err(Error::Instruction(sites.location));
-    }
-    if let Some(binding) = sites.removed {
-        // The body proved that the result contains exactly this original
-        // root. first_use authenticated the actual Detach and its saved SSA.
-        if state.value(binding.pointer) != Some(&AbstractValue::Pointer(result.pointer))
-            || state.value(binding.permission)
-                != Some(&AbstractValue::Permission(result.permission))
-        {
-            return Err(Error::Instruction(sites.location));
-        }
-        state
-            .define_value(sites.root.permission, reserved)
-            .map_err(|_| Error::Instruction(sites.location))?;
-    } else {
-        let op = &blocks[&block].instructions[ordinal as usize];
-        state = execute(&state, memory, std::slice::from_ref(op))?;
-        let p = state
-            .value_mut(sites.root.permission)
-            .ok_or(Error::Profile)?;
-        if *p != AbstractValue::Permission(head.permission) {
-            return Err(Error::Instruction(sites.location));
-        }
-        *p = reserved;
-    }
-    Ok((suspended, state))
+    let elimination = Elimination::bind(sites, &blocks[&block].instructions[ordinal as usize]);
+    let state = elimination
+        .apply(state, memory, head, result)
+        .ok_or(Error::Instruction(sites.location))?;
+    Ok((suspended, state, elimination))
 }

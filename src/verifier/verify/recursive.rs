@@ -62,17 +62,10 @@ pub(super) fn analyze(
         for (&id, result) in &fallback {
             let proposed;
             let seed = if members.len() == 1
-                && program.runtime().functions.iter().any(|f| {
-                    f.id == id
-                        && (crate::vir::inductive_interface::extraction_candidate(
-                            program.as_unit(),
-                            f,
-                        ) || crate::vir::inductive_interface::position_drain(
-                            program.as_unit(),
-                            f,
-                        )
-                        .is_some())
-                }) {
+                && published
+                    .structural_goal(id)
+                    .is_some_and(|g| g.interface.recursive)
+            {
                 // Infer the constructor partition in isolation. This registry has
                 // no self entry and cannot publish. Both the trial and frozen
                 // pass must subsequently agree on all constructor worlds.

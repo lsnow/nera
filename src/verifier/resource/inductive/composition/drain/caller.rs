@@ -45,16 +45,12 @@ pub(in crate::verifier) fn consume(
     };
     let selected = reader::Selection::select(input, holder, budget).map_err(error)?;
     let mut before = input.transition_candidate();
-    let mut members = Vec::new();
     for &(h, _, _) in &selected.members {
-        members.push(
-            before
-                .predicates
-                .compositions
-                .remove(&h)
-                .ok_or(Error::Profile)?
-                .pointer,
-        );
+        before
+            .predicates
+            .compositions
+            .remove(&h)
+            .ok_or(Error::Profile)?;
     }
     *before.value_mut(*permission).ok_or(Error::Profile)? =
         AbstractValue::Permission(root.permission);
@@ -136,8 +132,6 @@ pub(in crate::verifier) fn consume(
     Ok(Call {
         before,
         state: next,
-        members,
-        item: None,
         evidence: evidence.ok_or(Error::Profile)?,
     })
 }

@@ -6,8 +6,7 @@ use crate::{
     verifier::summary::{Knowledge, TreeExit},
 };
 
-#[test]
-fn graft_rebinds_only_the_changed_frontier_and_never_publishes_a_partial_transition() {
+fn session() -> CompilerSession {
     let provider = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/spec/cases/modules/intrusive/nursery.nera"
@@ -30,8 +29,135 @@ fn graft_rebinds_only_the_changed_frontier_and_never_publishes_a_partial_transit
             .collect(),
     )
     .unwrap();
-    let session = CompilerSession::modules(db, Default::default(), "garden::main").unwrap();
-    let preview = session.verify("garden").unwrap();
+    CompilerSession::modules(db, Default::default(), "garden::main").unwrap()
+}
+
+#[test]
+fn explicit_position_premises_cover_the_product_without_encoding_a_move() {
+    let preview = session().verify("garden").unwrap();
+    let unit = preview.validated_unit().unwrap().resolve().unwrap();
+    let f = unit
+        .runtime()
+        .functions
+        .iter()
+        .find(|f| f.name == "nursery::graft")
+        .unwrap();
+    let entry = preview.verification().unwrap().functions()[&f.id]
+        .cfg()
+        .function_entry_state();
+    let run = |rows: &[[bool; 2]], limit| check_cases(&unit, f, entry, limit, rows);
+    let mut rows = [[true, true], [false, true], [true, false], [false, false]];
+    assert!(run(&rows, 3).is_none());
+    for _ in 0..4 {
+        let (proof, paths) = run(&rows, 4).unwrap();
+        assert_eq!(paths.len(), 4);
+        for (i, occupied) in rows.iter().enumerate() {
+            assert_eq!(proof.exits[i].0, *occupied);
+            assert_eq!(
+                proof.frontiers[i].relocation().is_some(),
+                *occupied == [true, false]
+            );
+        }
+        assert!(run(&rows[1..], 4).is_none());
+        let mut duplicate = rows;
+        duplicate[0] = rows[1];
+        assert!(run(&duplicate, 4).is_none());
+        rows.rotate_left(1);
+    }
+}
+
+#[test]
+fn frozen_frontier_rejects_reassigning_the_same_fresh_stamps_to_other_originals() {
+    let preview = session().verify("garden").unwrap();
+    let runtime = preview.validated_unit().unwrap().runtime();
+    let states = preview.verification().unwrap().functions()[&runtime.entry]
+        .cfg()
+        .blocks()
+        .values()
+        .next()
+        .unwrap()
+        .instruction_states()
+        .unwrap();
+    let [before, after] = states
+        .windows(2)
+        .find(|w| {
+            w[0].predicates.compositions.len() == 9
+                && w[1]
+                    .next_predicate_scope
+                    .checked_sub(w[0].next_predicate_scope)
+                    == Some(3)
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let mut attempts = 0;
+    let mut packed = 0;
+    let nodes = &after.predicates.compositions;
+    let prior = &before.predicates.compositions;
+    for (&moved, n) in nodes {
+        if n.id == prior[&moved].id {
+            continue;
+        }
+        for (&held, u) in nodes {
+            if u.id != prior[&held].id {
+                continue;
+            }
+            // Retain a changed node, give its fresh stamp to an untouched
+            // original. Repair all references, including physical slots.
+            let rename = |id| {
+                if id == n.id {
+                    prior[&moved].id
+                } else if id == u.id {
+                    n.id
+                } else {
+                    id
+                }
+            };
+            let mut bad = after.clone();
+            for row in bad.predicates.compositions.values_mut() {
+                row.id = rename(row.id);
+                if let Some((p, _)) = &mut row.parent {
+                    *p = rename(*p);
+                }
+                for edge in &mut row.children {
+                    if let Some((_, c)) = &mut edge.target {
+                        *c = rename(*c);
+                    }
+                    if let Some(slot) = &mut edge.slot {
+                        slot.parent = rename(slot.parent);
+                        slot.child = rename(slot.child);
+                    }
+                }
+            }
+            // Some replacements also break the strict child-before-parent
+            // order. Distinguish those from valid but wrongly renewed trees.
+            let ordered = bad.predicates.compositions.values().all(|parent| {
+                parent
+                    .children
+                    .iter()
+                    .filter_map(|e| e.target)
+                    .all(|(_, child)| child < parent.id)
+            });
+            let audit = factory::check_packed(&bad, &mut LogicBudget::default());
+            if ordered {
+                audit.unwrap();
+                packed += 1;
+            } else {
+                assert_eq!(audit, Err(E::InvalidBinding));
+            }
+            assert_eq!(bad.next_predicate_scope, after.next_predicate_scope);
+            assert!(before.check_rebinding(&bad).is_err());
+            attempts += 1;
+        }
+    }
+    assert_eq!(attempts, 18);
+    assert!(packed > 0 && packed < attempts);
+}
+
+#[test]
+fn graft_rebinds_only_the_changed_frontier_and_never_publishes_a_partial_transition() {
+    let preview = session().verify("garden").unwrap();
     assert!(preview.is_checked());
     let unit = preview.validated_unit().unwrap().resolve().unwrap();
     let report = preview.verification().unwrap();
@@ -45,6 +171,13 @@ fn graft_rebinds_only_the_changed_frontier_and_never_publishes_a_partial_transit
     assert_eq!(s.tree_exit(), Some(TreeExit::Transferred));
     assert!(s.segment_exit().is_none());
     assert_eq!(proof.exits.len(), 4);
+    for (frontier, (occupied, _)) in proof.frontiers.iter().zip(&proof.exits) {
+        assert_eq!(
+            frontier.relocation().is_some(),
+            crate::predicate_logic::delivery::slots::fill(occupied.map(|v| v.then_some(())))
+                .is_some()
+        );
+    }
     assert_eq!(graft.cfg().returns().len(), 4);
     for case in 0..11 {
         let mut bad = s.clone();
@@ -112,8 +245,14 @@ fn graft_rebinds_only_the_changed_frontier_and_never_publishes_a_partial_transit
     let leaf = child(c);
     let sibling = child(b);
     let mut cost = LogicBudget::default();
-    let (accepted, split) = apply(before, args, results, proof, &mut cost).unwrap();
-    assert_eq!(split, 3);
+    let accepted = apply(before, &unit, *function, args, results, proof, &mut cost).unwrap();
+    for h in [a, b] {
+        let group = before
+            .delivery_originals(nodes[&h].binding.unwrap())
+            .unwrap();
+        assert_eq!(group.len(), 3);
+        assert_eq!(group[0], (nodes[&h].pointer, nodes[&h].permission));
+    }
     assert_eq!(accepted.evidence, 1);
     assert_eq!(&accepted.state, after);
     assert_eq!(nodes.len(), 9);
@@ -124,6 +263,18 @@ fn graft_rebinds_only_the_changed_frontier_and_never_publishes_a_partial_transit
         assert_eq!(new.permission, old.permission);
         if [a, b, c].contains(&h) {
             assert!(new.id > old.id);
+            // Ordinary Write invalidates both the possible range and the
+            // definite initialized range. The child's back-link is written twice.
+            let revision = |s: &ResourceState| {
+                s.allocation(old.allocation)
+                    .unwrap()
+                    .initialization_revision
+                    .unwrap()
+            };
+            assert_eq!(
+                revision(after) - revision(before),
+                if h == c { 4 } else { 2 }
+            );
         } else {
             assert_eq!(
                 after.allocation(old.allocation),
@@ -147,6 +298,29 @@ fn graft_rebinds_only_the_changed_frontier_and_never_publishes_a_partial_transit
             .all(|e| e.target.is_none() && e.slot.is_none())
     );
     assert_eq!(changed[&b].children[1].target, Some((c, changed[&c].id)));
+    let frame = |post: &ResourceState| before.closed_frame(post, &mut LogicBudget::default());
+    frame(after).unwrap();
+    for case in 0..7 {
+        let mut bad = after.clone();
+        match case {
+            0 => {
+                bad.predicates.compositions.remove(&leaf);
+            }
+            1 => bad.predicates.compositions.get_mut(&leaf).unwrap().children[0].field += 1,
+            2 => bad.predicates.compositions.get_mut(&c).unwrap().id = nodes[&a].id,
+            3 => bad
+                .allocation_mut(nodes[&leaf].allocation)
+                .unwrap()
+                .clear_address_contents(),
+            4 => bad.predicates.compositions.get_mut(&b).unwrap().children[1].slot = None,
+            5 => {
+                bad.predicates.compositions.get_mut(&a).unwrap().children[0].slot =
+                    nodes[&a].children[0].slot
+            }
+            _ => bad.next_predicate_scope += 1,
+        }
+        assert!(frame(&bad).is_err(), "frame {case}");
+    }
     for case in 0..12 {
         let mut state = before.clone();
         let mut inputs = args.clone();
@@ -209,7 +383,15 @@ fn graft_rebinds_only_the_changed_frontier_and_never_publishes_a_partial_transit
             _ => budget.charge(cost.remaining() + 1).unwrap(),
         }
         let original = state.clone();
-        let failure = apply(&state, &inputs, results, proof, &mut budget);
+        let failure = apply(
+            &state,
+            &unit,
+            *function,
+            &inputs,
+            results,
+            proof,
+            &mut budget,
+        );
         assert!(failure.is_err(), "transition {case}");
         assert_eq!(state, original);
         if case == 11 {

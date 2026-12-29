@@ -2,6 +2,11 @@
 //! never physical addresses. Only SSA owner moves and real attachment edges
 //! transport authority. Both possible IH results are checked at the caller.
 use super::*;
+mod partition;
+mod product;
+#[cfg(test)]
+mod tests;
+pub(super) use product::Boundary;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Case {
@@ -12,7 +17,7 @@ pub enum Case {
     ThereHit,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Node {
     Root,
     Child,
@@ -29,7 +34,7 @@ pub(super) enum Term {
     Address(Node),
     Null,
     Target,
-    ChildKey,
+    ChildKey(VirFieldId),
     Owner(Node),
     Field(Node, VirFieldId),
     Guard(bool),
@@ -37,7 +42,7 @@ pub(super) enum Term {
 use Term::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Slot {
+pub(super) enum Slot {
     Empty,
     Attached(Node),
     Opaque,
@@ -46,6 +51,7 @@ use Slot::*;
 
 type Slots = BTreeMap<Node, Slot>;
 impl Case {
+    #[cfg(test)]
     fn input(self) -> Slots {
         match self {
             Self::Singleton => Slots::from([(Root, Empty)]),
@@ -63,36 +69,35 @@ pub(super) struct Frame {
     // None: inverse step. Child is the independent input; Rest is the
     // previous direct successor, whose own slot remains opaque.
     case: Option<Case>,
+    boundary: Boundary,
     values: BTreeMap<VirValueId, Term>,
     slots: Slots,
     called: bool,
-    // Exactly the two changed incidences and the two cleared fields. No
-    // access to payloads, the outside predecessor or the hidden suffix.
-    writes: BTreeSet<(Node, VirFieldId)>,
+    // Once per changed cell. The schema supplies the actual field IDs.
+    writes: BTreeMap<(Node, VirFieldId), Term>,
 }
 
 impl Frame {
     pub(super) fn new(case: Case) -> Self {
+        let boundary = Boundary::selection(case);
         Self {
             case: Some(case),
             values: BTreeMap::new(),
-            slots: case.input(),
+            slots: boundary.input.clone(),
+            boundary,
             called: false,
-            writes: BTreeSet::new(),
+            writes: BTreeMap::new(),
         }
     }
     pub(super) fn insertion(suffix: bool) -> Self {
-        let mut slots = Slots::from([(Root, Empty), (Child, Empty)]);
-        if suffix {
-            slots.insert(Root, Attached(Rest));
-            slots.insert(Rest, Opaque);
-        }
+        let boundary = Boundary::pending(suffix);
         Self {
             case: None,
             values: BTreeMap::new(),
-            slots,
+            slots: boundary.input.clone(),
+            boundary,
             called: false,
-            writes: BTreeSet::new(),
+            writes: BTreeMap::new(),
         }
     }
     pub(super) fn entry() -> Vec<Term> {
@@ -150,13 +155,7 @@ impl Frame {
             {
                 Some(a == b)
             }
-            (Address(Child) | ChildKey, Target) | (Target, Address(Child) | ChildKey) => {
-                match self.case? {
-                    Case::Here => Some(true),
-                    Case::ThereHit | Case::ThereMiss => Some(false),
-                    _ => None,
-                }
-            }
+            (Address(Child), Target) | (Target, Address(Child)) => self.case?.take_here(),
             _ => None,
         }
     }
@@ -166,20 +165,34 @@ impl Frame {
         }
         // Read the constructor field, not the current (possibly empty)
         // permission slot. Detach never changes a byte in the object.
-        let Some(case) = self.case else {
-            return (node == Root).then_some(if self.slots.contains_key(&Rest) {
-                Address(Rest)
-            } else {
-                Null
-            });
-        };
-        match case.input().get(&node)? {
+        if self.case.is_none() && node != Root {
+            return None;
+        }
+        match self.boundary.input.get(&node)? {
             Empty => Some(Null),
             Attached(child) => Some(Address(*child)),
             Opaque => None,
         }
     }
     fn write(&mut self, layout: &Layout, node: Node, field: VirFieldId, value: Term) -> Option<()> {
+        // Selection already has an output equation. Insertion's stores
+        // are obligations until the actual final permission path is known.
+        if !self.boundary.output.is_empty() && self.boundary.write(layout, node, field)? != value {
+            return None;
+        }
+        self.writes
+            .insert((node, field), value)
+            .is_none()
+            .then_some(())
+    }
+    #[cfg(test)]
+    fn legacy_write(
+        &mut self,
+        layout: &Layout,
+        node: Node,
+        field: VirFieldId,
+        value: Term,
+    ) -> Option<()> {
         if self.case.is_none() {
             let expected = match node {
                 Root if field == layout.forward => Address(Child),
@@ -188,7 +201,8 @@ impl Frame {
                 Rest if field == layout.backward => Address(Child),
                 _ => return None,
             };
-            return (expected == value && self.writes.insert((node, field))).then_some(());
+            return (expected == value && self.writes.insert((node, field), value).is_none())
+                .then_some(());
         }
         if self.case != Some(Case::Here) {
             return None;
@@ -199,7 +213,7 @@ impl Frame {
             Child => Null,
             _ => return None,
         };
-        (expected == value && self.writes.insert((node, field))).then_some(())
+        (expected == value && self.writes.insert((node, field), value).is_none()).then_some(())
     }
     fn descend(&mut self, arguments: &[VirValueId], results: &[VirValue]) -> Option<()> {
         let [pointer, permission, selector] = arguments else {
@@ -216,22 +230,11 @@ impl Frame {
             || self.get(*pointer) != Some(Address(Child))
             || self.get(*selector) != Some(Target)
             || self.take(*permission)? != Child
-            || self.slots != Slots::from([(Root, Empty), (Child, Attached(Rest)), (Rest, Opaque)])
         {
             return None;
         }
+        let result = self.boundary.descend(&mut self.slots)?;
         self.called = true;
-        let result = match self.case? {
-            Case::ThereMiss => Child,
-            Case::ThereHit => {
-                // The returned child root and last node are unchanged. Its
-                // suffix has been shortened, not discarded or duplicated.
-                self.slots =
-                    Slots::from([(Root, Empty), (Child, Opaque), (Selected, Attached(Child))]);
-                Selected
-            }
-            _ => return None,
-        };
         self.define(*address, Address(result))?;
         self.define(*owner, Owner(result))
     }
@@ -266,11 +269,7 @@ impl Frame {
                 owner,
                 field_access,
                 ..
-            } if owner == layout.node
-                && layout
-                    .key
-                    .is_some_and(|(k, ty, _)| k == field && ty == field_access) =>
-            {
+            } if owner == layout.node && layout.key == Some(field_access) => {
                 (self.get(base)? == Address(Child) && !self.called && self.writes.is_empty())
                     .then_some(())?;
                 self.define(result, Field(Child, field))
@@ -280,14 +279,13 @@ impl Frame {
                 pointer,
                 permission,
                 access,
-            } if layout.key.is_some_and(|(_, ty, _)| ty == access) => {
-                let (k, _, _) = layout.key?;
-                (self.owner(permission)? == Child
-                    && self.get(pointer)? == Field(Child, k)
-                    && !self.called
-                    && self.writes.is_empty())
-                .then_some(())?;
-                self.define(result, ChildKey)
+            } if layout.key == Some(access) => {
+                let Field(Child, field) = self.get(pointer)? else {
+                    return None;
+                };
+                (self.owner(permission)? == Child && !self.called && self.writes.is_empty())
+                    .then_some(())?;
+                self.define(result, ChildKey(field))
             }
             I::Compare {
                 result,
@@ -296,17 +294,16 @@ impl Frame {
                 right,
             } if layout.key.is_some() => {
                 let pair = (self.get(left)?, self.get(right)?);
-                if !matches!(pair, (ChildKey, Target) | (Target, ChildKey)) {
+                if !matches!(pair, (ChildKey(_), Target) | (Target, ChildKey(_))) {
                     return None;
                 }
-                let same = self.equal(pair.0, pair.1)?;
+                // This is the outcome of the implementation's comparison,
+                // not an equality fact about the two words. The two IH
+                // continuations both use the non-selecting outcome.
+                let take = self.case?.take_here()?;
                 self.define(
                     result,
-                    Guard(match predicate {
-                        VirIntegerPredicate::Equal => same,
-                        VirIntegerPredicate::NotEqual => !same,
-                        _ => return None,
-                    }),
+                    Guard(take != (predicate == VirIntegerPredicate::NotEqual)),
                 )
             }
             I::FieldAddress {
@@ -393,7 +390,43 @@ impl Frame {
             _ => None,
         }
     }
+    pub(super) fn complete(
+        &mut self,
+        layout: &Layout,
+        returned: Node,
+    ) -> Option<Option<crate::predicate_logic::delivery::word::Cut>> {
+        if self.case.is_some() {
+            return Some(None);
+        }
+        let cut = self.boundary.placement(returned, &self.slots)?;
+        let joined = Boundary::insertion(self.boundary.input.contains_key(&Rest), cut)?;
+        if joined.input != self.boundary.input
+            || self.writes.len() != joined.writes.len()
+            || self
+                .writes
+                .iter()
+                .any(|(&(node, field), &value)| joined.write(layout, node, field) != Some(value))
+        {
+            return None;
+        }
+        self.boundary = joined;
+        Some(Some(cut))
+    }
+
     pub(super) fn finish(&mut self, values: &[VirValueId]) -> bool {
+        let [pointer, permission] = values else {
+            return false;
+        };
+        let result = self.boundary.result;
+        self.get(*pointer) == Some(Address(result))
+            && self.take(*permission) == Some(result)
+            && self.no_owners()
+            && self.called == self.boundary.recursive()
+            && self.slots == self.boundary.output
+            && self.writes.len() == self.boundary.writes.len()
+    }
+    #[cfg(test)]
+    fn legacy_finish(&mut self, values: &[VirValueId]) -> bool {
         let [pointer, permission] = values else {
             return false;
         };

@@ -321,6 +321,26 @@ fn extracted_package_is_rebuilt_only_on_a_hit_and_real_owner_crosses_the_discrim
         let unpacked = &states[ordinal as usize];
         assert_eq!(before_use.pending_result(), Some(root));
         assert!(before_use.unpack_result(site, &op.instruction).is_none());
+        // The old elimination looked at the output id but not the exact
+        // instruction. The continuation must reject even an equal-id forgery.
+        let mut changed = op.instruction.clone();
+        match &mut changed {
+            I::PermissionMove { result, .. } | I::PermissionDetach { result, .. } => {
+                result.ty = VirType::U64;
+            }
+            _ => panic!(),
+        }
+        assert!(
+            before_use
+                .unpack_result(t.sites.location, &changed)
+                .is_none()
+        );
+        assert_eq!(
+            before_use
+                .unpack_result(t.sites.location, &op.instruction)
+                .as_ref(),
+            Some(unpacked)
+        );
         assert!(
             unpacked
                 .unpack_result(t.sites.location, &op.instruction)

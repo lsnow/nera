@@ -455,11 +455,11 @@ pub(super) fn walk(
         )?;
         match o.partition {
             Partition::Positions { .. } => {
-                let proof = verified[&callee]
-                    .summary()
-                    .graft
-                    .as_ref()
-                    .ok_or(E::Unsupported)?;
+                let summary = verified[&callee].summary();
+                let proof = summary.graft.as_ref().ok_or(E::Unsupported)?;
+                if !boundary::matches_instance(summary, before, after, args, results, a.instance) {
+                    return Err(E::Unpaired);
+                }
                 match source {
                     Source::Linked(_) => {
                         if proof.exits.get(o.world.return_evidence).is_none() {
@@ -467,15 +467,16 @@ pub(super) fn walk(
                         }
                     }
                     Source::Independent(_) => {
-                        let (replayed, _) =
-                            inductive::composition::graft::apply(before, args, results, proof, b)
-                                .map_err(|e| {
-                                if e == inductive::extraction::ExtractionFailure::Budget {
-                                    E::Budget
-                                } else {
-                                    E::Generation
-                                }
-                            })?;
+                        let replayed = inductive::composition::graft::apply(
+                            before, &resolved, callee, args, results, proof, b,
+                        )
+                        .map_err(|e| {
+                            if e == inductive::extraction::ExtractionFailure::Budget {
+                                E::Budget
+                            } else {
+                                E::Generation
+                            }
+                        })?;
                         if replayed.evidence != o.world.return_evidence || &replayed.state != after
                         {
                             return Err(E::Generation);
@@ -498,6 +499,7 @@ pub(super) fn walk(
         if matches!(source, Source::Linked(_)) && matches!(o.partition, Partition::Positions { .. })
         {
             positions::check(&t, a, o, &input, &output, b)?;
+            before.closed_frame(after, b)?;
         }
         let delta = bind(a, o, &pair, &mut input, &mut output, b)?;
         if matches!(sink, ledger::Sink::Gather(_)) {

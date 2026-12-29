@@ -46,47 +46,42 @@ pub(crate) fn verify(
             .map(|(p, r)| (p, Some(r)));
     }
     let mut plan = None;
-    let proof = verify_using(
-        input,
-        path,
-        authorized,
-        d,
-        input.entry().is_some(),
-        |imports| {
-            if input.entry().is_some() {
-                let mut budget = LogicBudget::default();
-                let start = budget.remaining();
-                budget.charge(1).map_err(|_| reject("protocol budget"))?;
-                let operations = imports
-                    .migrate(authorized, &mut budget, true)
-                    .map_err(|_| {
-                        reject("public resource protocol disagrees with the admitted import")
-                    })?;
-                plan = Some(Report {
-                    relations: BTreeMap::new(),
-                    applications: vec![],
-                    operations,
-                    calls: 0,
-                    logic_steps: start - budget.remaining(),
-                });
+    let proof = verify_using(input, path, authorized, d, |imports| {
+        if input.entry().is_some() || !imports.pending.is_empty() {
+            let mut budget = LogicBudget::default();
+            let start = budget.remaining();
+            budget.charge(1).map_err(|_| reject("protocol budget"))?;
+            let operations = imports.migrate(authorized, &mut budget).map_err(|_| {
+                reject("public resource protocol disagrees with the admitted import")
+            })?;
+            if input.entry().is_none() {
+                // A relay may import a structured signature, but cannot
+                // reissue a private delivery or publish an application.
+                return Ok(());
             }
-            Ok(())
-        },
-    )?;
+            plan = Some(Report {
+                relations: BTreeMap::new(),
+                applications: vec![],
+                operations,
+                calls: 0,
+                logic_steps: start - budget.remaining(),
+            });
+        }
+        Ok(())
+    })?;
     if let Some(report) = &mut plan {
         report.calls = proof.0.len();
     }
     Ok((proof, plan))
 }
 
-// Production installs the checked flow plan. Comparison retains the original
-// resolver plan. Both use the same real lowering and verification boundaries.
+// Both issuance and replay elaborate the current source against the
+// authorized imports. No alternate structured classifier on replay.
 fn verify_using(
     input: &CompilationInput,
     path: &str,
     authorized: &BTreeMap<String, ImportAssumption>,
     d: &mut ModuleDiagnostic,
-    direct: bool,
     prepare: impl FnOnce(&mut Imports) -> Result<()>,
 ) -> Result<CallerProof> {
     let source = input.source();
@@ -113,8 +108,8 @@ fn verify_using(
         return Err(reject("expected a concrete sealed-interface caller"));
     }
     let declarations = ast.imports.clone();
-    let mut imports = Imports::resolve(&ast, authorized, d, direct)
-        .inspect_err(|_| d.import_sites(&declarations))?;
+    let mut imports =
+        Imports::resolve(&ast, authorized, d).inspect_err(|_| d.import_sites(&declarations))?;
     prepare(&mut imports)?;
     // A local grouping of imported coordinates is itself Copy. In particular,
     // never admit a local declaration that could hold an owner or view.

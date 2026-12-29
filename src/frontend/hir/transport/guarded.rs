@@ -135,7 +135,9 @@ impl Elaborator {
         };
         let (source, from) = descent(child)?;
         let (target, to) = descent(slot)?;
-        if source.index() != 0 || target.index() != 1 {
+        // Both must be distinct owner parameters. Public delivery order is
+        // checked at issuance, not inferred from which parameter was read.
+        if source == target || source.index() >= 2 || target.index() >= 2 {
             return None;
         }
         let store = |s: &AstStatement| {

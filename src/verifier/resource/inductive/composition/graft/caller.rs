@@ -11,38 +11,27 @@ fn error(e: E) -> Error {
     }
 }
 
-// Only the reopened frontier receives new generations. Direct children
-// authenticate their new parent instance; their own descendants stay sealed.
-fn renew(state: &mut ResourceState, h: PredicateHolder) -> Result<(), Error> {
-    let fresh = state.fresh_inductive_id().map_err(|_| Error::Budget)?;
-    let nodes = &mut state.predicates.compositions;
-    let mut n = nodes.remove(&h).ok_or(Error::Profile)?;
-    n.id = fresh;
-    n.descent = Default::default();
-    for edge in &mut n.children {
-        if let Some((child, id)) = edge.target {
-            let c = nodes.get_mut(&child).ok_or(Error::Profile)?;
-            if c.id != id || !c.attached {
-                return Err(Error::Profile);
-            }
-            c.parent = Some((fresh, edge.field));
-            edge.slot = Some(c.attachment(fresh, edge.field));
-        }
-    }
-    nodes.insert(h, n);
-    Ok(())
-}
-
 pub(in crate::verifier) fn apply(
     input: &ResourceState,
+    unit: &ResolvedVirUnit<'_>,
+    callee: crate::VirFunctionId,
     args: &[VirValueId],
     results: &[VirValue],
     proof: &GraftSummary,
     budget: &mut LogicBudget,
-) -> Result<(Call, usize), Error> {
-    let [_, _, _, _, buffer, permission] = args else {
+) -> Result<Call, Error> {
+    let rt = unit.runtime();
+    let body = rt
+        .functions
+        .iter()
+        .find(|f| f.id == callee)
+        .ok_or(Error::Profile)?;
+    let abi = &rt.abis.function(callee).ok_or(Error::Profile)?.signature;
+    if !proof.bound_to(body, abi, rt.memory) {
         return Err(Error::Profile);
-    };
+    }
+    let [left, right, storage_binding] = bindings(abi, args).ok_or(Error::Profile)?;
+    let (buffer, permission) = (&storage_binding.pointer, &storage_binding.permission);
     let [result] = results else {
         return Err(Error::Profile);
     };
@@ -89,21 +78,14 @@ pub(in crate::verifier) fn apply(
         out,
     )
     .map_err(error)?;
-    let holders = [
-        PredicateHolder(args[0].get()),
-        PredicateHolder(args[2].get()),
-    ];
+    let inputs = [left, right];
+    let holders = inputs.map(|v| PredicateHolder(v.pointer.get()));
     let nodes = &input.predicates.compositions;
     let mut before = input.transition_candidate();
-    let mut members = vec![];
-    let mut split = 0;
     let mut edges = [None; 2];
     for (i, &h) in holders.iter().enumerate() {
         let root = nodes.get(&h).ok_or(Error::Profile)?;
-        let binding = PredicateBinding {
-            pointer: args[2 * i],
-            permission: args[2 * i + 1],
-        };
+        let binding = inputs[i];
         if root.binding != Some(binding)
             || root.declaration.declaration != proof.predicate
             || root
@@ -115,17 +97,11 @@ pub(in crate::verifier) fn apply(
         }
         let selected = reader::Selection::select(input, h, budget).map_err(error)?;
         for (id, _, _) in selected.members {
-            members.push(
-                before
-                    .predicates
-                    .compositions
-                    .remove(&id)
-                    .ok_or(Error::Profile)?
-                    .pointer,
-            );
-        }
-        if i == 0 {
-            split = members.len();
+            before
+                .predicates
+                .compositions
+                .remove(&id)
+                .ok_or(Error::Profile)?;
         }
         *before.value_mut(binding.permission).ok_or(Error::Profile)? =
             AbstractValue::Permission(root.permission);
@@ -139,7 +115,7 @@ pub(in crate::verifier) fn apply(
     let [source, target] = holders;
     let a = &nodes[&source];
     let b = &nodes[&target];
-    if a.declaration != b.declaration || a.memory != b.memory {
+    if a.declaration != b.declaration || a.memory != b.memory || a.memory.as_ref() != rt.memory {
         return Err(Error::Profile);
     }
     let shape = a
@@ -157,55 +133,16 @@ pub(in crate::verifier) fn apply(
     {
         return Err(Error::Profile);
     }
-    let evidence = usize::from(edges[0].is_some()) + 2 * usize::from(edges[1].is_some());
-    if proof.exits.get(evidence).is_none() {
+    let occupied = edges.map(|e| e.is_some());
+    if !proof.covers_positions() {
         return Err(Error::Profile);
     }
+    let evidence =
+        crate::predicate_logic::delivery::cover::select(proof.exits.iter().map(|e| e.0), occupied)
+            .ok_or(Error::Profile)?;
+    let frontier = proof.frontiers.get(evidence).ok_or(Error::Profile)?;
     let mut next = input.transition_candidate();
-    if let [Some((branch, _)), None] = edges {
-        let c = &nodes[&branch];
-        let mut write = |id, cell: Cell, p| -> Result<(), Error> {
-            let allocation = next.allocation_mut(id).ok_or(Error::Profile)?;
-            allocation.record_address_content(cell.0, cell.1, p);
-            if allocation.address_content(cell.0, cell.1) != Some(p) {
-                return Err(Error::Profile);
-            }
-            Ok(())
-        };
-        write(a.allocation, proof.cells[0], AbstractPointer::null())?;
-        write(c.allocation, proof.cells[2], AbstractPointer::null())?;
-        write(c.allocation, proof.cells[2], b.pointer)?;
-        write(b.allocation, proof.cells[1], c.pointer)?;
-        let records = &mut next.predicates.compositions;
-        let edge = records
-            .get_mut(&source)
-            .ok_or(Error::Profile)?
-            .children
-            .iter_mut()
-            .find(|e| e.field == proof.positions[0])
-            .ok_or(Error::Profile)?;
-        edge.target = None;
-        edge.slot = None;
-        let changed = records.get_mut(&branch).ok_or(Error::Profile)?;
-        let frozen = changed.frozen.as_mut().ok_or(Error::Profile)?;
-        if frozen.get(2) != Some(&a.pointer) {
-            return Err(Error::Profile);
-        }
-        frozen[2] = b.pointer;
-        renew(&mut next, branch)?;
-        let records = &mut next.predicates.compositions;
-        let id = records[&branch].id;
-        let edge = records
-            .get_mut(&target)
-            .ok_or(Error::Profile)?
-            .children
-            .iter_mut()
-            .find(|e| e.field == proof.positions[1])
-            .ok_or(Error::Profile)?;
-        edge.target = Some((branch, id));
-        renew(&mut next, source)?;
-        renew(&mut next, target)?;
-    }
+    replace::install(&mut next, holders, proof, frontier, body)?;
     let dest = next.allocation_mut(storage).ok_or(Error::Profile)?;
     dest.mark_initialized(whole).map_err(|_| Error::Profile)?;
     dest.mark_valid(whole).map_err(|_| Error::Profile)?;
@@ -237,14 +174,10 @@ pub(in crate::verifier) fn apply(
     next.define_value(result.id, AbstractValue::Permission(q))
         .map_err(|_| Error::Profile)?;
     factory::check_packed(&next, budget).map_err(error)?;
-    Ok((
-        Call {
-            state: next,
-            before,
-            members,
-            item: None,
-            evidence,
-        },
-        split,
-    ))
+    input.check_rebinding(&next).map_err(|_| Error::Profile)?;
+    Ok(Call {
+        state: next,
+        before,
+        evidence,
+    })
 }

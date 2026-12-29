@@ -14,7 +14,7 @@ pub(in crate::verifier::resource) enum Obligation {
 pub(in crate::verifier::resource) struct Pending {
     holder: PredicateHolder,
     comparison: (VirLocation, bool),
-    sites: OutputSites,
+    elimination: transition::Elimination,
     // A private expected post-state in the actual elimination coordinates.
     // It has no pending state of its own. Never install its SSA or heap.
     expected: ResourceState,
@@ -25,8 +25,6 @@ pub(in crate::verifier::resource) struct Pending {
 pub(in crate::verifier) struct Call {
     pub state: ResourceState,
     pub before: ResourceState,
-    pub members: Vec<AbstractPointer>,
-    pub item: Option<AbstractPointer>,
     pub evidence: usize,
 }
 
@@ -39,7 +37,7 @@ pub(in crate::verifier) fn begin(
 ) -> Result<Call, Error> {
     // Select only by the actual moved pointer/permission pair. Neither
     // holder order nor the selector address identifies the input package.
-    // transfer_segment_extraction independently rereads the actual site.
+    // The physical transition independently rereads the actual site.
     let [pointer, permission, _] = arguments else {
         return Err(Error::Profile);
     };
@@ -62,7 +60,7 @@ pub(in crate::verifier) fn begin(
     let removed = PredicateHolder(crate::vir::inductive_interface::result_receipt_holder(
         holder.0,
     ));
-    let mut t = transfer_segment_extraction(
+    let mut t = transition::transfer_with(
         input,
         unit,
         site,
@@ -70,15 +68,18 @@ pub(in crate::verifier) fn begin(
         root.id,
         removed,
         &mut LogicBudget::default(),
+        |f, _, budget| {
+            interface
+                .plan
+                .bind(f, &interface.exits, &interface.effects, budget)?;
+            Ok(interface.plan.clone())
+        },
     )?;
-    if interface.effects != t.effects {
-        return Err(Error::Profile);
-    }
-    let evidence = interface
-        .exits
-        .iter()
-        .position(|e| e.0 == t.case)
-        .ok_or(Error::Profile)?;
+    let evidence = crate::predicate_logic::delivery::cover::select(
+        interface.exits.iter().map(|e| e.0),
+        t.case,
+    )
+    .ok_or(Error::Profile)?;
     let head = root.construction.step().ok_or(Error::Profile)?;
     let mut before = input.clone();
     *before
@@ -91,7 +92,7 @@ pub(in crate::verifier) fn begin(
     t.suspended.predicates.extraction = Some(Obligation::Pending(Arc::new(Pending {
         holder,
         comparison: t.comparison,
-        sites: t.sites,
+        elimination: t.elimination,
         expected: t.state,
         projected_frame: t.projected_frame,
         scope: input.next_predicate_scope,
@@ -99,8 +100,6 @@ pub(in crate::verifier) fn begin(
     Ok(Call {
         state: t.suspended,
         before,
-        members: t.members,
-        item: None,
         evidence,
     })
 }
@@ -116,6 +115,15 @@ impl ResourceState {
                 .then_some(*h),
             _ => self.pending_result(),
         }
+    }
+    pub(super) fn delivery_continuation(&self, holder: PredicateHolder) -> Option<&Self> {
+        let Some(Obligation::Pending(p)) = &self.predicates.extraction else {
+            return None;
+        };
+        (p.holder == holder
+            && p.scope == self.next_predicate_scope
+            && self.allocations == p.expected.allocations)
+            .then_some(&p.expected)
     }
     pub(in crate::verifier) fn pending_result(&self) -> Option<PredicateHolder> {
         match &self.predicates.extraction {
@@ -133,8 +141,7 @@ impl ResourceState {
         let Some(Obligation::Pending(p)) = &self.predicates.extraction else {
             return None;
         };
-        if p.sites.location != site
-            || self.allocations != p.expected.allocations
+        if self.allocations != p.expected.allocations
             || !self.loans.is_empty()
             || self.next_predicate_scope != p.scope
         {
@@ -145,51 +152,9 @@ impl ResourceState {
         if out.predicates != p.projected_frame {
             return None;
         }
-        let root = p.sites.root;
-        let a = p.expected.value(root.pointer)?;
-        if out.value(root.pointer) != Some(a) {
-            return None;
-        }
-        let AbstractValue::Permission(reserved) = *p.expected.value(root.permission)? else {
-            return None;
-        };
-        if reserved.availability() != PermissionAvailability::Consumed {
-            return None;
-        }
-        match (op, p.sites.removed) {
-            (
-                I::PermissionDetach {
-                    parent,
-                    pointer,
-                    result,
-                },
-                Some(x),
-            ) if *parent == x.permission
-                && *pointer == root.pointer
-                && result.id == root.permission =>
-            {
-                if out.value(x.pointer)? != p.expected.value(x.pointer)?
-                    || out.value(x.permission)? != p.expected.value(x.permission)?
-                {
-                    return None;
-                }
-            }
-            (I::PermissionMove { source, result }, None) if result.id == root.permission => {
-                let AbstractValue::Permission(actual) = out.value_mut(*source)? else {
-                    return None;
-                };
-                if *actual != reserved.with_availability(PermissionAvailability::Available) {
-                    return None;
-                }
-                actual.mark_consumed();
-            }
-            _ => return None,
-        }
-        out.define_value(root.permission, AbstractValue::Permission(reserved))
-            .ok()?;
-        if out.values != p.expected.values {
-            return None;
-        }
+        let mut out = p
+            .elimination
+            .consume(out, site, op, &p.expected, p.holder)?;
         out.next_predicate_scope = p.expected.next_predicate_scope;
         out.predicates = p.expected.predicates.clone();
         let mut budget = LogicBudget::default();

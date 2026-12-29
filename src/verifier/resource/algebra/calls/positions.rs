@@ -1,6 +1,7 @@
 //! Compare the actual closed coordinates of a committed application with the
 //! selected formal world. The raw edges cannot stand in for attached tokens.
 use super::*;
+use crate::predicate_logic::delivery::slots::Move;
 use boundary::Role;
 
 type Coordinate = (Id, u32);
@@ -42,7 +43,7 @@ pub(super) fn check(
     else {
         return Err(E::Unsupported);
     };
-    let mut old = edges(input, b)?;
+    let old = edges(input, b)?;
     let new = edges(output, b)?;
     let mut coordinates = Vec::new();
     for (i, field) in positions.into_iter().enumerate() {
@@ -57,7 +58,7 @@ pub(super) fn check(
         }
         coordinates.push((root, field));
     }
-    let mut reopened = BTreeSet::new();
+    let mut changes = Vec::new();
     if let Some((from, to)) = o.relocation {
         let pos = |p: boundary::Position<'_>| {
             a.actuals
@@ -66,25 +67,57 @@ pub(super) fn check(
                 .ok_or(E::Storage)
         };
         let (src, dst) = (pos(from)?, pos(to)?);
-        if coordinates != [src, dst] {
+        if src == dst || !coordinates.contains(&src) || !coordinates.contains(&dst) {
             return Err(E::Storage);
         }
-        let member = old.remove(&src).ok_or(E::Source(src.0))?;
-        if old.insert(dst, member).is_some() {
-            return Err(E::Destination(dst.0));
-        }
-        reopened.extend([src.0, dst.0, member]);
+        old.get(&src).ok_or(E::Source(src.0))?;
+        changes.push(Move { from: src, to: dst });
     }
-    if old != new {
+    if Move::substitute(&changes, old).as_ref() != Some(&new)
+        || !input.owners.keys().eq(output.owners.keys())
+    {
         return Err(E::Generation);
     }
     charge(b, input.owners.len())?;
+    // Invert the real carriers independently of the builder's forward
+    // edge diff. Root-to-buffer transport and parent stamps alone do not
+    // change the incoming position of an original.
+    let incoming = |c: &Carrier| match *c {
+        Carrier::Attached { parent, field, .. } => Some((parent, field)),
+        _ => None,
+    };
+    let mut reopened = BTreeSet::new();
+    for (&id, row) in &input.owners {
+        let before = incoming(&row.carrier);
+        let after = incoming(&output.owners[&id].carrier);
+        if before != after {
+            reopened.insert(id);
+            reopened.extend(before.into_iter().chain(after).map(|(parent, _)| parent));
+        }
+    }
+    let mut old_stamps = BTreeSet::new();
+    let mut new_stamps = BTreeSet::new();
     for (&id, row) in &input.owners {
         if let Seal::Recursive {
             generation: prior, ..
         } = row.seal
-            && (generation(output, id)? != prior) != reopened.contains(&id)
         {
+            let current = generation(output, id)?;
+            let mut expected = row.seal;
+            if let Seal::Recursive { generation, .. } = &mut expected {
+                *generation = current;
+            }
+            if output.owners[&id].seal != expected
+                || !old_stamps.insert(prior)
+                || !new_stamps.insert(current)
+                || (current != prior) != reopened.contains(&id)
+            {
+                return Err(E::Generation);
+            }
+        }
+    }
+    for id in reopened {
+        if old_stamps.contains(&generation(output, id)?) {
             return Err(E::Generation);
         }
     }
@@ -147,8 +180,45 @@ fn dropping_a_hidden_descendant_or_reusing_a_slot_generation_changes_the_world()
     let snapshot = |i| capture(&states[i], unit.memory, &mut LogicBudget::default()).unwrap();
     let input = snapshot(ordinal as usize - 1);
     let output = snapshot(ordinal as usize);
-    let verify = |post| check(&t, a, outcome, &input, post, &mut LogicBudget::default());
+    let verify =
+        |post: &ResourceFootprint| check(&t, a, outcome, &input, post, &mut LogicBudget::default());
     verify(&output).unwrap();
+    let mut changed = 0;
+    for &id in input.owners.keys() {
+        let Ok(prior) = generation(&input, id) else {
+            continue;
+        };
+        let current = generation(&output, id).unwrap();
+        if current == prior {
+            continue;
+        }
+        changed += 1;
+        // Repair every adjacent attachment as well: this remains a
+        // walkable forest, but incorrectly retains a changed constructor.
+        let mut bad = output.clone();
+        let Seal::Recursive {
+            generation: stamp, ..
+        } = &mut bad.owners.get_mut(&id).unwrap().seal
+        else {
+            panic!()
+        };
+        *stamp = prior;
+        for row in bad.owners.values_mut() {
+            if let Carrier::Attached {
+                parent, generation, ..
+            } = &mut row.carrier
+                && *parent == id
+            {
+                *generation = prior;
+            }
+        }
+        assert_eq!(
+            edges(&bad, &mut LogicBudget::default()),
+            edges(&output, &mut LogicBudget::default())
+        );
+        assert_eq!(verify(&bad), Err(E::Generation));
+    }
+    assert_eq!(changed, 3);
     let id = output
         .owners
         .iter()

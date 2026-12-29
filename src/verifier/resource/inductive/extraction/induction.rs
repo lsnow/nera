@@ -3,6 +3,9 @@
 //! SSA tokens and runs ordinary memory transfers on the exposed components.
 use super::*;
 use crate::verifier::summary::ExtractionSummary;
+mod frontier;
+mod observe;
+pub(in crate::verifier) use observe::Trace;
 
 pub(in crate::verifier) struct Path {
     pub case: Option<Case>,
@@ -12,6 +15,8 @@ pub(in crate::verifier) struct Path {
     // premise (and, on an IH hit, inside the returned child premise).
     slots: BTreeMap<AbstractAllocationId, AbstractPermission>,
     root: AbstractAllocationId,
+    member: AbstractAllocationId,
+    boundary: step::Boundary,
     prototype: AbstractAllocation,
     layout: Layout,
     backward: ByteRange,
@@ -22,6 +27,78 @@ pub(in crate::verifier) struct Path {
 const CHILD: AbstractAllocationId = AbstractAllocationId::External(u32::MAX);
 const REST: AbstractAllocationId = AbstractAllocationId::External(u32::MAX - 1);
 const SELECTED: AbstractAllocationId = AbstractAllocationId::External(u32::MAX - 2);
+
+fn owners<const N: usize>(abi: &crate::VirAbiSignature) -> Option<[[usize; 2]; N]> {
+    abi.parameters()
+        .iter()
+        .filter(|b| b.interface().transfer == VirInterfaceTransfer::Move)
+        .map(|b| {
+            let &[a, p] = b.parameter_slots() else {
+                return None;
+            };
+            Some([a as usize, p as usize])
+        })
+        .collect::<Option<Vec<_>>>()?
+        .try_into()
+        .ok()
+}
+
+// Bind every physical input before exposing the constructor's hidden
+// variables. In particular the detached argument needs its own live token.
+fn operands<const N: usize>(
+    unit: &ResolvedVirUnit<'_>,
+    f: &VirFunction,
+    entry: &ResourceState,
+    layout: &Layout,
+) -> Option<[(AbstractAllocationId, AbstractPermission); N]> {
+    if !entry.loans.is_empty() || entry.allocations.len() != N {
+        return None;
+    }
+    let b = f.blocks.iter().find(|b| b.id == f.entry)?;
+    let size = unit.runtime().memory.layout(layout.node.layout)?.size_bytes;
+    let mut used = BTreeSet::new();
+    let mut bindings = vec![];
+    for [a, p] in owners::<N>(&unit.runtime().abis.function(f.id)?.signature)? {
+        let AbstractValue::Pointer(pointer) = *entry.value(b.parameters.get(a)?.id)? else {
+            return None;
+        };
+        let AbstractValue::Permission(token) = *entry.value(b.parameters.get(p)?.id)? else {
+            return None;
+        };
+        let alloc = id(pointer.provenance())?;
+        let object = entry.allocation(alloc)?;
+        let expected = AbstractPermission::new(
+            pointer.provenance(),
+            crate::AbstractByteRange::Exact(ByteRange::new(0, size).ok()?),
+            AccessPermission::Write,
+            FreeCapability::Yes,
+        );
+        if !used.insert(alloc)
+            || [CHILD, REST, SELECTED].contains(&alloc)
+            || pointer.offset_bytes() != U64Interval::exact(0)
+            || pointer.memory_access() != Some(layout.node)
+            || token != expected
+            || object.size_bytes() != size
+            || object.liveness() != LivenessState::Live
+            || object.ownership() != OwnershipState::Owned
+        {
+            return None;
+        }
+        bindings.push((alloc, token));
+    }
+    bindings.try_into().ok()
+}
+
+fn ranges(unit: &ResolvedVirUnit<'_>, layout: &Layout) -> Option<(ByteRange, ByteRange)> {
+    let memory = unit.runtime().memory;
+    let fields = &memory.layout(layout.node.layout)?.fields;
+    let size = memory.layout(layout.raw.layout)?.size_bytes;
+    let field = |id| {
+        ByteRange::from_start_and_length(fields.iter().find(|f| f.field == id)?.offset_bytes, size)
+            .ok()
+    };
+    Some((field(layout.forward)?, field(layout.backward)?))
+}
 
 pub(in crate::verifier) fn paths(
     unit: &ResolvedVirUnit<'_>,
@@ -82,94 +159,30 @@ pub(in crate::verifier) fn paths(
         return None;
     }
     let mut budget = LogicBudget::default();
-    let mut partitions: Vec<(Case, Vec<VirBlockId>)> = Vec::new();
-    let checked = replay(
-        unit,
-        f.id,
-        d,
-        &mut budget,
-        |_, _, _| Ok(()),
-        |case, _, block, _| {
-            if partitions.last().is_none_or(|(c, _)| *c != case) {
-                partitions.push((case, vec![]));
-            }
-            partitions.last_mut().unwrap().1.push(block.id);
-            Ok(())
-        },
-    )
-    .ok()?;
-    let b = f.blocks.iter().find(|b| b.id == f.entry)?;
-    let (root, prototype) = entry.allocations.iter().next()?;
-    let Some(AbstractValue::Permission(p)) = entry.value(b.parameters[1].id) else {
-        return None;
-    };
-    let Some(AbstractValue::Pointer(a)) = entry.value(b.parameters[0].id) else {
-        return None;
-    };
-    if p.provenance() != AbstractProvenance::Known(*root)
-        || a.provenance() != p.provenance()
-        || [CHILD, REST, SELECTED].contains(root)
-    {
-        return None;
-    }
+    let (checked, plan) = replay(unit, f.id, d, &mut budget, |_, _, _, _| Ok(())).ok()?;
     let mut paths = Vec::new();
-    for (case, blocks) in partitions {
+    for (case, blocks) in plan.paths() {
         let layout = layout(unit, f, d, &mut budget).ok()?;
-        let memory = unit.runtime().memory;
-        let field = |id| {
-            let start = memory
-                .layout(layout.node.layout)?
-                .fields
-                .iter()
-                .find(|f| f.field == id)?
-                .offset_bytes;
-            ByteRange::from_start_and_length(start, memory.layout(layout.raw.layout)?.size_bytes)
-                .ok()
-        };
+        let [(root, token)] = operands(unit, f, entry, &layout)?;
+        let (forward, backward) = ranges(unit, &layout)?;
         let mut path = Path {
             case: Some(case),
-            blocks,
+            boundary: step::Boundary::selection(case),
+            member: CHILD,
+            blocks: blocks.to_vec(),
             state: entry.clone(),
             slots: BTreeMap::new(),
-            root: *root,
-            prototype: prototype.clone(),
-            backward: field(layout.backward)?,
-            forward: field(layout.forward)?,
+            root,
+            prototype: entry.allocation(root)?.clone(),
+            backward,
+            forward,
             layout,
         };
-        let mut parent = *root;
-        for &child in match case {
-            Case::Singleton => &[][..],
-            Case::LastChild => &[CHILD][..],
-            _ => &[CHILD, REST][..],
-        } {
-            path.state
-                .define_allocation(child, prototype.clone())
-                .ok()?;
-            let address = path.address(child);
-            path.cell(parent, path.forward, address)?;
-            let back = path.address(parent);
-            path.cell(child, path.backward, back)?;
-            // Instantiate the separated input premise, never infer a token
-            // from the observed forward address. Caller admission checks this
-            // exact slot independently of the field in every constructor.
-            path.slots.insert(
-                parent,
-                AbstractPermission::new(
-                    AbstractProvenance::Known(child),
-                    p.range(),
-                    p.access(),
-                    p.free_capability(),
-                ),
-            );
-            parent = child;
-        }
-        if parent != REST {
-            path.cell(parent, path.forward, AbstractPointer::null())?;
-        }
+        path.expose(token)?;
         paths.push(path);
     }
     let summary = ExtractionSummary {
+        plan,
         predicate: decl.id,
         descent: checked.descent,
         effects: checked.effects,
@@ -273,9 +286,9 @@ impl Path {
         {
             return None;
         }
-        let returned = match self.case? {
-            Case::ThereMiss => token,
-            Case::ThereHit => {
+        let returned = match self.case?.child_result()? {
+            false => token,
+            true => {
                 // Eliminate the opaque pre-suffix, including all its old aliases.
                 // The existential selected member may be its very first node.
                 // It is NOT a fresh heap object and the residual suffix remains
@@ -311,7 +324,6 @@ impl Path {
                     suffix.free_capability(),
                 )
             }
-            _ => return None,
         };
         self.state
             .define_value(
@@ -338,7 +350,8 @@ impl Path {
                 && current_address_equality(&self.state, back, self.address(parent))?,
         )
     }
-    pub fn export(&self, values: &[VirValueId]) -> Option<BTreeSet<AbstractAllocationId>> {
+    #[cfg(test)]
+    fn legacy_export(&self, values: &[VirValueId]) -> Option<BTreeSet<AbstractAllocationId>> {
         let [a, p] = values else { return None };
         let mut node = id(self.permission(*p)?.provenance())?;
         let expected = match self.case {

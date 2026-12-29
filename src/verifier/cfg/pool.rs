@@ -439,6 +439,8 @@ fn walk(
         pool: Some(Box::new(proof)),
         graft: None,
         insertion: None,
+        segment_traces: vec![],
+        position_traces: vec![],
         drain: None,
         extraction: None,
         closure_audited: false,

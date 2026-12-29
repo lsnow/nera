@@ -118,12 +118,60 @@ pub fn rehome_direct() -> String {
 }}\n"
     )
 }
+// Both loads are real reads of the same child. Only one feeds the guard.
+// key selects the second internal owner; rank selects the first.
+#[allow(dead_code)]
+pub fn two_words(field: &str) -> String {
+    let mut src = RELOCATE.replace(
+        "next:ptr<List>, key:u64,",
+        "next:ptr<List>, key:u64, rank:u64,",
+    );
+    for (node, rank) in [("head", 42), ("tail", 42), ("first", 42), ("second", 11)] {
+        src = src.replace(
+            &format!("{node}.key="),
+            &format!("{node}.rank={rank}; {node}.key="),
+        );
+    }
+    src.replace(
+        "if item.key==key {",
+        &format!(
+            "let k=item.key; let r=item.rank;\n    if {}==key {{",
+            match field {
+                "key" => "k",
+                "rank" => "r",
+                _ => panic!(),
+            }
+        ),
+    )
+}
+
 // A second, physically disjoint four-node chain already contains a match.
 pub fn matching_destination() -> String {
     let (prefix, factories) = RELOCATE.split_once("pub fn create()").unwrap();
     let (create, rest) = factories.split_once("pub fn empty()").unwrap();
     let (_, operations) = rest.split_once("pub fn take(").unwrap();
     format!("{prefix}pub fn create(){create}pub fn empty(){create}pub fn take({operations}")
+}
+
+// Prove both transport paths even though the final attach and return
+// are syntactically the same. The suffix may be an arbitrary closed word.
+pub fn shared_insert(lib: &str) -> String {
+    let (start, insert) = lib.split_once("pub fn insert").unwrap();
+    let (args, body) = insert.split_once("    if b==nil {").unwrap();
+    let (_, rest) = body.split_once("pub fn destroy").unwrap();
+    format!(
+        "{start}pub fn insert{args}    if b!=nil {{
+        let next=detach_owner(root,b);
+        item.next=b; next.prev=x;
+        attach_owner(item,next);
+    }}
+    item.prev=a; root.next=x;
+    attach_owner(root,item);
+    return root;
+}}
+
+pub fn destroy{rest}"
+    )
 }
 
 pub fn singleton_destination() -> String {

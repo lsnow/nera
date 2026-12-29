@@ -1,14 +1,7 @@
-//! Instantiate a *published* disposition on the actual sealed packages. Both
-//! failure and absence of a summary forbid the ordinary owner-only fallback.
+//! Only a published structural dependency may prepare a physical candidate.
+//! Its caller-facing world is reconstructed separately, before publication.
 use super::*;
-use crate::AbstractByteRange;
-use crate::verifier::{
-    PredicateError,
-    summary::{
-        EffectEvent, EffectKind, Knowledge, ResourceName, SummaryRange,
-        audit::{MappingLoss, WorldInstantiation},
-    },
-};
+use crate::verifier::{PredicateError, summary::audit::MappingLoss};
 
 pub(in crate::verifier::cfg) fn call(
     cx: &BlockEvaluationContext<'_, '_>,
@@ -32,24 +25,23 @@ pub(in crate::verifier::cfg) fn call(
     if id == cx.function.id {
         return None;
     }
-    let callee = program.runtime().functions.iter().find(|f| f.id == id)?;
-    let insertion = crate::vir::inductive_interface::insertion_predicate(program.as_unit(), callee);
-    let release = crate::vir::inductive_interface::position_drain(program.as_unit(), callee);
-    let graft = crate::vir::inductive_interface::position_transfer(program.as_unit(), callee);
-    if insertion.is_none()
-        && release.is_none()
-        && graft.is_none()
-        && !crate::vir::inductive_interface::extraction_candidate(program.as_unit(), callee)
-    {
-        return None;
-    }
+    // Absence of a published dependency is not absence of an obligation.
+    // Without a registry (local replay), reserve the same sites but never
+    // apply a structural world. Only ordinary calls return None here.
+    let journal = cx.summary_context;
+    let goal = match journal.registry {
+        Some(registry) => registry.structural_goal(id)?,
+        None => summary::structural::Goal::derive(
+            program.as_unit(),
+            program.runtime().functions.iter().find(|f| f.id == id)?,
+        )?,
+    };
     let span = op.source_span;
     let site = VirLocation::Instruction {
         function: cx.function.id,
         block: block.id,
         ordinal: index as u64,
     };
-    let journal = cx.summary_context;
     let mut observation = CallObservation {
         finding: VerifierFinding::runtime(program, site, span),
         case_ordinal,
@@ -66,24 +58,7 @@ pub(in crate::verifier::cfg) fn call(
     };
     let body = journal
         .registry
-        .filter(|r| !r.is_inductive(&target.symbol))
-        .and_then(|r| r.get(target))
-        .filter(|s| match insertion {
-            Some(predicate) => {
-                s.segment_exit() == Some(summary::SegmentExit::Inserted)
-                    && s.insertion
-                        .as_ref()
-                        .is_some_and(|proof| proof.predicate == predicate)
-            }
-            None if graft.is_some() => {
-                s.tree_exit() == Some(summary::TreeExit::Transferred)
-                    && s.graft.as_ref().map(|p| p.predicate) == graft
-            }
-            None if release.is_some() => {
-                summary::drain::authorized(s) && s.drain.as_ref().map(|p| p.predicate) == release
-            }
-            None => summary::extraction::authorized(s),
-        });
+        .and_then(|r| r.structural_body(program, cx.config, target, id));
     let mut obligations = vec![ResourceObligation::new(
         ResourceObligationKind::CallContractAvailable {
             contract: target.contract,
@@ -97,36 +72,30 @@ pub(in crate::verifier::cfg) fn call(
     )];
     let mut outcome = CallSummaryOutcome::NotClosed;
     let mut states = Vec::new();
-    if let Some(body) = body {
+    if let (Some(body), Some(predicate)) = (body, goal.predicate) {
         observation.dependency = Some(body.binding.clone());
         outcome = CallSummaryOutcome::Preconditions;
-        let mut split = None;
-        let (predicate, prepared) = if let Some(proof) = &body.graft {
-            (
-                proof.predicate,
-                graft::apply(state, arguments, results, proof, &mut Default::default()).map(
-                    |(call, at)| {
-                        split = Some(at);
-                        call
-                    },
-                ),
-            )
-        } else if let Some(proof) = &body.drain {
-            (
-                proof.predicate,
-                drain::consume(state, arguments, results, proof, &mut Default::default()),
-            )
-        } else if let Some(proof) = &body.insertion {
-            (
-                proof.predicate,
-                extraction::insert(state, program, site, proof, &mut Default::default()),
-            )
-        } else {
-            let interface = body.extraction.as_ref().unwrap();
-            (
-                interface.predicate,
-                extraction::begin(state, program, site, arguments, interface),
-            )
+        // Dispatch on the unique checked proof, never on an ABI shape.
+        let prepared = match (&body.extraction, &body.insertion, &body.graft, &body.drain) {
+            (Some(proof), None, None, None) => {
+                extraction::begin(state, program, site, arguments, proof)
+            }
+            (None, Some(proof), None, None) => {
+                extraction::insert(state, program, site, proof, &mut Default::default())
+            }
+            (None, None, Some(proof), None) => graft::apply(
+                state,
+                program,
+                id,
+                arguments,
+                results,
+                proof,
+                &mut Default::default(),
+            ),
+            (None, None, None, Some(proof)) => {
+                drain::consume(state, arguments, results, proof, &mut Default::default())
+            }
+            _ => Err(extraction::ExtractionFailure::Profile),
         };
         let ok = prepared.as_ref().map(|_| ()).map_err(|e| {
             if matches!(e, extraction::ExtractionFailure::Budget) {
@@ -159,145 +128,26 @@ pub(in crate::verifier::cfg) fn call(
                         span,
                     ));
                 }
-                let mut values = results
-                    .iter()
-                    .map(|r| call.state.value(r.id).copied())
-                    .collect::<Option<Vec<_>>>()?;
-                if call.item.is_some() {
-                    // The new root is already reserved in the installed package.
-                    // The actual ABI must return precisely the moved root token.
-                    let AbstractValue::Permission(root) = *call.before.value(arguments[1])? else {
-                        return None;
-                    };
-                    if values.get(1)
-                        != Some(&AbstractValue::Permission(
-                            root.with_availability(crate::PermissionAvailability::Consumed),
-                        ))
-                    {
-                        return None;
-                    }
-                    values[1] = AbstractValue::Permission(root);
-                }
-                let post = if split.is_some() {
-                    contract::check_mapped_postconditions(&call.state, &values, contract, mapping)
+                let instance = summary::transition::substitute(
+                    body,
+                    state,
+                    &call.state,
+                    arguments,
+                    results,
+                    call.evidence,
+                )?;
+                let values = &instance.world.results;
+                let post = if instance.indirect {
+                    contract::check_mapped_postconditions(&call.state, values, contract, mapping)
                 } else {
-                    contract::check_postconditions(&call.state, &values, contract)
+                    contract::check_postconditions(&call.state, values, contract)
                 };
                 if !obligations.iter().all(ResourceObligation::is_proven)
                     || !post.iter().all(|c| c.status.is_proven())
                 {
                     return None;
                 }
-                let mut resources = call
-                    .members
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &p)| substitution(state, AbstractValue::Pointer(p), i != 0))
-                    .collect::<Option<Vec<_>>>()?;
-                if let Some(at) = split {
-                    for (i, r) in resources[at..].iter_mut().enumerate() {
-                        r.formal = if i == 0 {
-                            ResourceName::Input {
-                                parameter: 2,
-                                payload_offsets: vec![],
-                            }
-                        } else {
-                            ResourceName::InductiveChild { parameter: 2 }
-                        };
-                    }
-                    let mut output = substitution(state, *state.value(arguments[4])?, false)?;
-                    output.formal = ResourceName::Input {
-                        parameter: 4,
-                        payload_offsets: vec![],
-                    };
-                    resources.push(output);
-                }
-                if let Some(item) = call.item {
-                    let mut member = substitution(state, AbstractValue::Pointer(item), false)?;
-                    member.formal = ResourceName::Input {
-                        parameter: 2,
-                        payload_offsets: vec![],
-                    };
-                    resources.push(member);
-                }
-                let mut events = Vec::new();
-                for (footprint, kind) in [
-                    (&body.effects.may_read, EffectKind::Read),
-                    (&body.effects.may_write, EffectKind::Write),
-                ] {
-                    let Knowledge::Known(ranges) = footprint else {
-                        return None;
-                    };
-                    for r in ranges {
-                        let SummaryRange::Exact(range) = r.range else {
-                            return None;
-                        };
-                        let output;
-                        let pointers = match &r.resource {
-                            ResourceName::Input {
-                                parameter: 0,
-                                payload_offsets,
-                            } if payload_offsets.is_empty() => &call.members[..1],
-                            ResourceName::Input {
-                                parameter: 2,
-                                payload_offsets,
-                            } if payload_offsets.is_empty() && call.item.is_some() => {
-                                call.item.as_slice()
-                            }
-                            ResourceName::Input {
-                                parameter: 2,
-                                payload_offsets,
-                            } if split.is_some() && payload_offsets.is_empty() => {
-                                std::slice::from_ref(call.members.get(split?)?)
-                            }
-                            ResourceName::Input {
-                                parameter: 4,
-                                payload_offsets,
-                            } if split.is_some() && payload_offsets.is_empty() => {
-                                let AbstractValue::Pointer(p) = *state.value(arguments[4])? else {
-                                    return None;
-                                };
-                                output = [p];
-                                &output[..]
-                            }
-                            ResourceName::InductiveChild { parameter: 0 } => {
-                                &call.members[1..split.unwrap_or(call.members.len())]
-                            }
-                            _ => return None,
-                        };
-                        for &p in pointers {
-                            events.push(EffectEvent {
-                                kind,
-                                pointer: Some(p),
-                                range: AbstractByteRange::Exact(range),
-                            });
-                        }
-                    }
-                }
-                if release.is_some() {
-                    for &p in &call.members {
-                        let AbstractProvenance::Known(id) = p.provenance() else {
-                            return None;
-                        };
-                        let size = state.allocation(id)?.size_bytes();
-                        events.push(EffectEvent {
-                            kind: EffectKind::Free,
-                            pointer: Some(p),
-                            range: AbstractByteRange::Exact(crate::ByteRange::new(0, size).ok()?),
-                        });
-                    }
-                }
-                let world = WorldInstantiation {
-                    alternative: 0,
-                    return_evidence: call.evidence,
-                    entry_links: vec![],
-                    exit_links: vec![],
-                    guard: vec![],
-                    resources,
-                    effects: body.effects.clone(),
-                    results: values,
-                };
-                observation.worlds.push(world);
+                observation.worlds.push(instance.world);
                 if observation
                     .weight()
                     .saturating_add(journal.journal.borrow().audit_weight)
@@ -305,7 +155,7 @@ pub(in crate::verifier::cfg) fn call(
                 {
                     return None;
                 }
-                for e in events {
+                for e in instance.events {
                     journal.record(e);
                 }
                 Some(())

@@ -653,6 +653,48 @@ fn nonadjacent_owner_transport_preserves_each_physical_free() {
 }
 
 #[test]
+fn linked_position_delivery_releases_both_original_roots_and_the_framed_tree() {
+    use nera::session::CompilerSession;
+    use parent_tree::{NURSERY, second_graft};
+    let p = CompilerSession::new(intrusive::db(&[("nursery", NURSERY)]), Default::default())
+        .unwrap()
+        .verify_provider("nursery")
+        .unwrap();
+    for (mask, order) in [653241987, 987324651, 987165324, 198765324]
+        .into_iter()
+        .enumerate()
+    {
+        let source = second_graft(mask);
+        let c = CompilerSession::modules(
+            intrusive::db(&[("garden", &source)]),
+            Default::default(),
+            "garden::main",
+        )
+        .unwrap();
+        let a = c.verify_caller("garden", &[p.root()]).unwrap();
+        let full = intrusive::garden(NURSERY, &source);
+        let linked = full.link_application(&a, &[], &[&p]).unwrap();
+        assert_eq!(linked.delivery_steps(), p.protocol_steps());
+        assert_program_resource_ledger(linked.validated_unit(), 9, Some(order));
+    }
+}
+
+#[test]
+fn private_handoffs_move_a_whole_branch_in_either_direction_before_cleanup() {
+    use parent_tree::{GARDEN, NURSERY, NURSERY_EXPLICIT, reverse_graft, shuttle};
+    let (lib, app) = shuttle();
+    for (src, client, order) in [
+        (reverse_graft(NURSERY), GARDEN, 326514),
+        (reverse_graft(NURSERY_EXPLICIT), GARDEN, 326514),
+        (lib, app.as_str(), 321654),
+    ] {
+        let verified = intrusive::garden(&src, client).verify("garden").unwrap();
+        assert!(verified.is_checked());
+        assert_program_resource_ledger(verified.validated_unit().unwrap(), 6, Some(order));
+    }
+}
+
+#[test]
 fn intrusive_tree_graft_moves_only_the_original_guarded_branch_between_live_inputs() {
     use parent_tree::{GARDEN, NURSERY, second_graft};
     for (src, count, order) in [
@@ -830,6 +872,91 @@ fn intrusive_relocate_preserves_the_original_member_through_public_reinsertion()
 }
 
 #[test]
+fn converged_insert_cleans_each_actual_original_once() {
+    use intrusive::{REHOME_MATCH, RELOCATE, rehome, shared_insert, singleton_destination};
+    for (lib, count, order) in [(RELOCATE, 6, 132456), (&singleton_destination(), 5, 13254)] {
+        let v = rehome(&shared_insert(lib), REHOME_MATCH)
+            .verify("rehome")
+            .unwrap();
+        assert!(v.is_checked());
+        assert_program_resource_ledger(v.validated_unit().unwrap(), count, Some(order));
+    }
+}
+
+#[test]
+fn ordered_segment_cuts_clean_the_actual_originals_not_the_equal_words() {
+    use intrusive::{REHOME_MATCH, RELOCATE, rehome};
+    for (test, limit, order) in [
+        ("item.key<key", 42, 142356),
+        ("key<item.key", 11, 132456),
+        ("item.key>key", 42, 134256),
+        ("item.key>=key", 11, 412536),
+    ] {
+        let lib = RELOCATE.replace("item.key==key", test);
+        let client = REHOME_MATCH.replace(",42)", &format!(",{limit})"));
+        let v = rehome(&lib, &client).verify("rehome").unwrap();
+        assert!(v.is_checked());
+        assert_program_resource_ledger(v.validated_unit().unwrap(), 6, Some(order));
+    }
+}
+
+#[test]
+fn two_loaded_words_can_deliver_different_originals_with_the_same_result() {
+    use intrusive::{REHOME_MATCH, db, two_words};
+    use nera::session::CompilerSession;
+    for (field, order) in [("key", 132456), ("rank", 142356)] {
+        let src = two_words(field);
+        let p = CompilerSession::new(db(&[("relocate", &src)]), Default::default())
+            .unwrap()
+            .verify_provider("relocate")
+            .unwrap();
+        let app = CompilerSession::modules(
+            db(&[("rehome", REHOME_MATCH)]),
+            Default::default(),
+            "rehome::main",
+        )
+        .unwrap()
+        .verify_caller("rehome", &[p.root()])
+        .unwrap();
+        let full = intrusive::rehome(&src, REHOME_MATCH);
+        let link = full.link_application(&app, &[], &[&p]).unwrap();
+        assert_program_resource_ledger(link.validated_unit(), 6, Some(order));
+    }
+}
+
+#[test]
+fn linked_segment_delivery_releases_the_moved_original_with_or_without_a_successor() {
+    use intrusive::{REHOME_MATCH, RELOCATE, db, singleton_destination};
+    use nera::session::CompilerSession;
+    let short = singleton_destination();
+    let issuer = |source: &str| {
+        CompilerSession::new(db(&[("relocate", source)]), Default::default())
+            .unwrap()
+            .verify_provider("relocate")
+            .unwrap()
+    };
+    let ordinary = issuer(RELOCATE);
+    let singleton = issuer(&short);
+    let app = CompilerSession::modules(
+        db(&[("rehome", REHOME_MATCH)]),
+        Default::default(),
+        "rehome::main",
+    )
+    .unwrap()
+    .verify_caller("rehome", &[ordinary.root()])
+    .unwrap();
+    for (source, signed, count, order) in [
+        (RELOCATE, &ordinary, 6, 132456),
+        (&short, &singleton, 5, 13254),
+    ] {
+        let full = intrusive::rehome(source, REHOME_MATCH);
+        let link = full.link_application(&app, &[], &[signed]).unwrap();
+        assert_eq!(link.checked_protocols().unwrap().conservation.len(), 2);
+        assert_program_resource_ledger(link.validated_unit(), count, Some(order));
+    }
+}
+
+#[test]
 fn intrusive_search_releases_only_actual_hits_before_the_remaining_spines() {
     use intrusive::{FOUND, FOUND_MATCH, SEARCH, again};
     for (lib, app, order) in [
@@ -905,6 +1032,19 @@ fn intrusive_enclosed_recursion_releases_the_original_nodes_on_each_public_path(
             assert_program_resource_ledger(unit, 7, Some(order));
         }
     }
+}
+
+#[test]
+fn connected_folds_preserve_the_open_frame_and_real_cleanup_order() {
+    assert_resource_ledger(include_str!("support/fold-components.nera"), 5, Some(43215));
+    let reversed = intrusive::SPLICE.replace(
+        "fold Pair(h,b);\n    fold Detached(a);",
+        "fold Detached(a);\n    fold Pair(h,b);",
+    );
+    let c = intrusive::exchange(&reversed, intrusive::EXCHANGE);
+    let v = c.verify("exchange").unwrap();
+    assert!(v.is_checked());
+    assert_program_resource_ledger(v.validated_unit().unwrap(), 6, Some(315264));
 }
 
 #[test]

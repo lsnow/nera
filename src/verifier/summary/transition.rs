@@ -2,7 +2,13 @@
 //! public view is read-only. Private delivery checking also uses the physical
 //! projection before issuance, with the original function's frozen returns.
 mod call;
+mod delivery;
 mod flow;
+mod positions;
+mod substitution;
+pub(crate) use positions::positions_abi;
+pub(crate) use substitution::matches_instance;
+pub(in crate::verifier) use substitution::substitute;
 #[cfg(test)]
 mod tests;
 
@@ -66,6 +72,11 @@ pub enum Partition {
     Selection {
         predicate: VirPredicateId,
         case: Case,
+    },
+    /// A separate input becomes a child of a returned original.
+    Attachment {
+        predicate: VirPredicateId,
+        occupied: bool,
     },
     Positions {
         predicate: VirPredicateId,
@@ -187,6 +198,70 @@ pub(crate) fn product_abi(
     })
 }
 
+/// The direct ABI returns one owner. Every other exposed owner must be
+/// carried by that return, never hidden by an absent physical result.
+pub(crate) fn direct_abi(
+    body: &FunctionSummary,
+    abi: &VirAbiSignature,
+    returns: &[FunctionReturnState],
+    budget: &mut crate::predicate_logic::LogicBudget,
+) -> Option<()> {
+    budget.charge(1 + returns.len()).ok()?;
+    let (inputs, outcomes) = project(body, abi, returns).ok()?;
+    if inputs.is_empty() || !inputs.values().all(|r| matches!(r, Role::Owner(_))) {
+        return None;
+    }
+    for o in outcomes {
+        budget
+            .charge(1 + o.destinations.len() + o.world.values.len())
+            .ok()?;
+        if !matches!(
+            o.partition,
+            Partition::Selection { .. } | Partition::Attachment { .. }
+        ) {
+            return None;
+        }
+        let mut owners = o
+            .destinations
+            .iter()
+            .filter_map(|(r, d)| matches!(d, Destination::Returned { .. }).then_some(*r));
+        let returned = owners.next()?;
+        if owners.next().is_some()
+            || !o.destinations.iter().all(|(&r, d)| {
+                r == returned || matches!(d, Destination::Carried { by } if *by == returned)
+            })
+        {
+            return None;
+        }
+    }
+    Some(())
+}
+
+/// Rebind the issued, all-world projection to the particular implementation
+/// used by this call. The caller must still check the actual physical cut.
+pub(crate) fn direct_world(
+    body: &FunctionSummary,
+    w: &audit::WorldInstantiation,
+) -> Option<Partition> {
+    let i = w.return_evidence;
+    let formal = body.world_shapes.get(i)?;
+    if w.alternative != 0
+        || formal.return_evidence != i
+        || formal.effects != w.effects
+        || !w.guard.is_empty()
+        || !w.entry_links.is_empty()
+        || !w.exit_links.is_empty()
+    {
+        return None;
+    }
+    let (_, partition) = delivery::partition(body, i)?;
+    matches!(
+        partition,
+        Partition::Selection { .. } | Partition::Attachment { .. }
+    )
+    .then_some(partition)
+}
+
 fn project<'a>(
     body: &'a FunctionSummary,
     abi: &VirAbiSignature,
@@ -198,14 +273,10 @@ fn project<'a>(
         || body.inductive_shape.is_some()
         || body.drain.is_some()
         || body.drain_shape.is_some()
-        || body.insertion.is_some()
-        || body.insertion_shape.is_some()
-        || body.extraction.is_some() != body.extraction_shape.is_some()
-        || body.graft.is_some() != body.graft_shape.is_some()
+        || !body.structural_bound()
         || !body.link_requirements.is_empty()
         || (body.recursion.is_some() && body.extraction.is_none())
-        || (body.extraction.is_some() && !extraction::authorized(body))
-        || (body.graft.is_some() && !body.graft_worlds())
+        || (body.has_delivery() && !body.structural_authorized())
         || !known(&body.effects)
     {
         return Err(Error::Unsupported);
@@ -231,58 +302,49 @@ fn project<'a>(
             {
                 return Err(Error::Coverage);
             }
-            let partition = match (&body.extraction, &body.graft) {
-                (Some(proof), None) => {
-                    let &(case, block) = proof.exits.get(i).ok_or(Error::Coverage)?;
-                    if block != exit.block() {
-                        return Err(Error::Coverage);
-                    }
-                    Partition::Selection {
-                        predicate: proof.predicate,
-                        case,
-                    }
+            let partition = if body.has_delivery() {
+                let (block, partition) = delivery::partition(body, i).ok_or(Error::Coverage)?;
+                let ordinal = returns[..i].iter().filter(|r| r.block() == block).count();
+                if block != exit.block() || ordinal != exit.case_ordinal() {
+                    return Err(Error::Coverage);
                 }
-                (None, Some(proof)) => {
-                    if proof.exits.get(i) != Some(&exit.block()) {
-                        return Err(Error::Coverage);
-                    }
-                    Partition::Positions {
-                        predicate: proof.predicate,
-                        positions: proof.positions,
-                        occupied: [i & 1 != 0, i & 2 != 0],
-                    }
-                }
-                (None, None) => Partition::Ordinary,
-                _ => return Err(Error::Unsupported),
+                partition
+            } else {
+                Partition::Ordinary
             };
+            let edge = delivery::carriage(body, i, partition, &inputs)?;
             let destinations =
-                flow::destinations(abi, &inputs, world, partition).ok_or(Error::Exit(i))?;
-            // The private two-position proof checks exactly this move on the
-            // occupied/empty partition, and no transport in the other three.
-            let relocation = match partition {
-                Partition::Positions {
-                    positions: [from, to],
-                    occupied: [true, false],
-                    ..
-                } => {
-                    let root = |index| {
-                        inputs
-                            .iter()
-                            .find_map(|(n, r)| (*r == Role::Owner(index)).then_some(*n))
-                            .ok_or(Error::Exit(i))
-                    };
-                    Some((
-                        Position {
-                            root: root(0)?,
-                            field: from,
-                        },
-                        Position {
-                            root: root(1)?,
-                            field: to,
-                        },
-                    ))
-                }
-                _ => None,
+                flow::destinations(abi, &inputs, world, edge.as_ref()).ok_or(Error::Exit(i))?;
+            // Project the move proved on this exact CFG route. Neither the
+            // summary nor its clients choose a strategy from the occupancy.
+            let relocation = if let Partition::Positions {
+                positions,
+                occupied,
+                ..
+            } = partition
+            {
+                let proof = body.graft.as_ref().ok_or(Error::Coverage)?;
+                let frontier = proof
+                    .frontiers
+                    .get(i)
+                    .filter(|f| f.matches(proof, i, occupied))
+                    .ok_or(Error::Coverage)?;
+                let position = |index| -> Result<Position<'_>, Error> {
+                    let root = inputs
+                        .iter()
+                        .find_map(|(n, r)| (*r == Role::Owner(index)).then_some(*n))
+                        .ok_or(Error::Exit(i))?;
+                    Ok(Position {
+                        root,
+                        field: *positions.get(index).ok_or(Error::Exit(i))?,
+                    })
+                };
+                frontier
+                    .relocation()
+                    .map(|m| Ok((position(m.from)?, position(m.to)?)))
+                    .transpose()?
+            } else {
+                None
             };
             // Even a conserving permutation of two equal-size payloads is
             // different evidence. Never accept a substitute for the producer's world.

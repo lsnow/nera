@@ -72,7 +72,8 @@ pub(super) fn profile(s: &FunctionSummary) -> bool {
         return false;
     };
     let count = p.exits.len();
-    if p != &shape.proof
+    if !s.structural_bound()
+        || p != &shape.proof
         || s.call_uses != shape.calls
         || s.inputs != shape.inputs
         || s.input_resources != shape.resources

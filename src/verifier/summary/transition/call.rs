@@ -158,7 +158,7 @@ fn bind<'a>(
             if !matches!(
                 (outcome.partition, outcome.destinations.get(&root)),
                 (
-                    Partition::Selection { .. },
+                    Partition::Selection { .. } | Partition::Attachment { .. },
                     Some(Destination::Carried { .. } | Destination::Returned { .. })
                 ) | (
                     Partition::Positions { .. },
@@ -175,6 +175,20 @@ fn bind<'a>(
         }
         let (&name, &size) = sizes.get_key_value(&s.formal)?;
         if size != s.size || actuals.insert(name, s.allocation).is_some() {
+            return None;
+        }
+    }
+    if let Partition::Attachment { occupied, .. } = outcome.partition {
+        let children = world
+            .resources
+            .iter()
+            .filter(|s| matches!(s.formal, ResourceName::InductiveChild { .. }))
+            .count();
+        if (children != 0) != occupied
+            || world.resources.iter().any(
+                |s| matches!(s.formal,ResourceName::InductiveChild { parameter } if parameter != 0),
+            )
+        {
             return None;
         }
     }
@@ -283,6 +297,82 @@ pub(super) fn collect<'a>(
         }
     }
     Ok(calls)
+}
+
+#[cfg(test)]
+#[test]
+fn repeated_formal_members_need_the_frozen_substitution_not_just_an_id_set() {
+    let v = super::tests::preview(
+        "nursery",
+        include_str!("../../../../spec/cases/modules/intrusive/nursery.nera"),
+        "garden",
+        include_str!("../../../../spec/cases/modules/intrusive/garden.nera"),
+    );
+    let rt = v.validated_unit().unwrap().runtime();
+    let f = rt
+        .functions
+        .iter()
+        .find(|f| f.name == "nursery::graft")
+        .unwrap();
+    let t = observe(&v, f.id).unwrap();
+    let a = &t.applications[0];
+    let VirLocation::Instruction {
+        function,
+        block,
+        ordinal,
+    } = a.site
+    else {
+        panic!()
+    };
+    let functions = v.verification().unwrap().functions();
+    let caller = &functions[&function];
+    let obs = caller
+        .summary()
+        .call_uses
+        .iter()
+        .map(|c| &c.observation)
+        .find(|o| o.dependency.as_ref() == Some(t.binding))
+        .unwrap();
+    let w = a.instance;
+    let outcome = &t.outcomes[w.return_evidence];
+    let mut changed = w.clone();
+    changed.resources.swap(1, 2);
+    assert_ne!(w, &changed);
+    // The read-only diagnostic projection compares sets, not traversal order.
+    assert_eq!(bind(outcome, obs, &changed).unwrap(), a.actuals);
+    let i = ordinal as usize;
+    let b = rt
+        .functions
+        .iter()
+        .find(|c| c.id == function)
+        .unwrap()
+        .blocks
+        .iter()
+        .find(|b| b.id == block)
+        .unwrap();
+    let crate::VirInstruction::Call {
+        arguments, results, ..
+    } = &b.instructions[i].instruction
+    else {
+        panic!()
+    };
+    let states = caller
+        .cfg()
+        .block(block)
+        .unwrap()
+        .instruction_conditional_states();
+    let matches = |instance| {
+        matches_instance(
+            functions[&f.id].summary(),
+            &states[i - 1].cases()[0],
+            &states[i].cases()[0],
+            arguments,
+            results,
+            instance,
+        )
+    };
+    assert!(matches(w));
+    assert!(!matches(&changed));
 }
 
 #[cfg(test)]

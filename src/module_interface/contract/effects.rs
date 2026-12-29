@@ -204,10 +204,33 @@ pub(crate) fn module_effects(
             let (exit, members) = match body.tree_exit() {
                 Some(TreeExit::Created) => (SealedExit::TreeCreated, BTreeMap::new()),
                 Some(TreeExit::PairCreated) => (SealedExit::TreePairCreated, BTreeMap::new()),
-                Some(TreeExit::Transferred) => (
-                    SealedExit::TreeTransferred,
-                    BTreeMap::from([(ResourceName::InductiveChild { parameter: 0 }, 0)]),
-                ),
+                Some(TreeExit::Transferred) => {
+                    let function = runtime
+                        .functions
+                        .iter()
+                        .find(|g| g.id == id)
+                        .ok_or(invalid("missing position transfer"))?;
+                    let moves = crate::verifier::summary::transition::positions_abi(
+                        verified, function, abi, budget,
+                    )
+                    .ok_or(invalid("incomplete position delivery"))?;
+                    // Preserve V4's single directed handoff, but only *after*
+                    // checking every private substitution and the result ABI.
+                    let [movement] = moves.as_slice() else {
+                        return Err(invalid("incompatible position delivery"));
+                    };
+                    if (movement.from, movement.to) != (0, 1) {
+                        return Err(invalid("incompatible position delivery"));
+                    }
+                    let parameter = abi.parameters()[movement.from].parameter_slots()[0] as usize;
+                    (
+                        SealedExit::TreeTransferred,
+                        BTreeMap::from([(
+                            ResourceName::InductiveChild { parameter },
+                            movement.from as u32,
+                        )]),
+                    )
+                }
                 Some(role) => (
                     if role == TreeExit::Returned {
                         SealedExit::TreeReturned
@@ -262,6 +285,31 @@ pub(crate) fn module_effects(
                 }
                 None => return Err(invalid("incomplete segment exit or effects")),
             };
+            if matches!(
+                exit,
+                SealedExit::SegmentExtracted | SealedExit::SegmentInserted
+            ) {
+                crate::verifier::summary::transition::direct_abi(
+                    body,
+                    abi,
+                    verified.cfg().returns(),
+                    budget,
+                )
+                .ok_or(invalid("incomplete direct owner delivery"))?;
+                // The private induction may compare unsigned words by order.
+                // This does not extend V4's equality-based selector.
+                if exit == SealedExit::SegmentExtracted
+                    && !body
+                        .extraction
+                        .as_ref()
+                        .is_some_and(|p| p.equality_selector())
+                {
+                    return Err(invalid("incompatible segment selector"));
+                }
+                if exit == SealedExit::SegmentInserted && !body.inserts_after_root() {
+                    return Err(invalid("incompatible segment placement"));
+                }
+            }
             exits.insert(key.clone(), exit);
             result.insert(
                 key,
@@ -321,7 +369,10 @@ pub(crate) fn module_effects(
             let output = (returns || product.is_some())
                 .then(|| layout(f.signature.return_type))
                 .transpose()?;
-            if equation.is_some()
+            // Even a group-preserving operation without a private leaf
+            // equation must prove actual storage and complete ABI returns.
+            if takes
+                && output.is_some()
                 && !crate::verifier::summary::transition::product_abi(
                     body,
                     abi,

@@ -82,6 +82,66 @@ impl Route<'_> {
         }
         Ok(())
     }
+    /// This ABI requires a unique frozen state on both sides. A join of two
+    /// pre-cases cannot supply one shared linear continuation.
+    pub fn direct(
+        &self,
+        caller: &crate::FunctionVerification,
+        call: &CallSummaryUse,
+        summary: &FunctionSummary,
+        budget: &mut LogicBudget,
+    ) -> Result<usize, F> {
+        use crate::verifier::inductive::extraction;
+        let VirLocation::Instruction { block, ordinal, .. } = self.site else {
+            return Err(F::Application);
+        };
+        let cfg = caller.cfg().block(block).ok_or(F::Application)?;
+        let i = ordinal as usize;
+        let states = cfg.instruction_conditional_states();
+        let pre = if i == 0 {
+            cfg.entry_conditional_state()
+        } else {
+            states.get(i - 1).ok_or(F::Application)?
+        };
+        let post = states.get(i).ok_or(F::Application)?;
+        let ([_], [after], [world]) = (
+            pre.cases(),
+            post.cases(),
+            call.observation.worlds.as_slice(),
+        ) else {
+            return Err(self.failure(None));
+        };
+        let fail = || self.failure(Some(world.return_evidence));
+        let partition = summary::transition::direct_world(summary, world).ok_or_else(fail)?;
+        if !summary::transition::matches_instance(
+            summary,
+            self.before,
+            after,
+            self.arguments,
+            self.results,
+            world,
+        ) {
+            return Err(fail());
+        }
+        let initial = budget.remaining();
+        extraction::check_delivery(
+            self.before,
+            after,
+            self.arguments,
+            self.results,
+            partition,
+            world,
+            budget,
+        )
+        .map_err(|e| {
+            if e == extraction::ExtractionFailure::Budget {
+                F::Budget
+            } else {
+                fail()
+            }
+        })?;
+        Ok(initial - budget.remaining())
+    }
     pub fn scalar(
         &self,
         linked: &LinkedApplication<'_>,

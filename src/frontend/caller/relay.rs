@@ -60,6 +60,24 @@ pub(super) fn verify(
         let X::Call { callee, arguments } = &expr.kind else {
             return Err(reject("expected direct call"));
         };
+        // Delegation only repeats explicit public predicate contracts.
+        // A by-value product or sealed recursive transfer has no such
+        // contract here. Never manufacture a relay from the callee's exit.
+        let structured = imports
+            .bindings
+            .get(callee)
+            .map(|(key, _)| key)
+            .or_else(|| {
+                let (key, index, _) = imports.actions.get(callee)?;
+                imports.protocols[*index].predicate.is_none().then_some(key)
+            });
+        if let Some(key) = structured {
+            d.reason = ModuleReason::DelegateMismatch;
+            d.primary = Some(expr.span);
+            d.target(key);
+            d.site(SiteRole::Contract, f.span, None);
+            return Err(reject("structured delivery requires a direct application"));
+        }
         let (key, protocol, action) = imports
             .actions
             .get(callee)
@@ -158,18 +176,6 @@ fn matches_contract(f: &AstFunction, protocol: usize, action: Action, imports: &
         mutable: true,
     };
     let (params, result) = match action {
-        Action::PackageCreate
-        | Action::PackageMove(_)
-        | Action::PackageSplit(_)
-        | Action::PackageMerge { .. }
-        | Action::SegmentRelease(_)
-        | Action::SegmentReturn
-        | Action::TreeReturn
-        | Action::TreePair(_)
-        | Action::TreeTransfer(_)
-        | Action::SegmentInsert
-        | Action::SegmentExtract
-        | Action::PackageRelease => return false,
         Action::Create => (vec![], owner),
         Action::Consume => (vec![owner], T::Unit),
         Action::Replace(dest) => (
@@ -185,6 +191,7 @@ fn matches_contract(f: &AstFunction, protocol: usize, action: Action, imports: &
                 element: Box::new(T::U64),
             }),
         ),
+        _ => return false,
     };
     if !f.parameters.iter().map(|p| &p.ty).eq(params.iter()) || result != f.return_type {
         return false;

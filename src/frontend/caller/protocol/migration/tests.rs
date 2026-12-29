@@ -4,6 +4,56 @@ use crate::{
     source::{SourceDatabase, SourceInput},
 };
 
+// The old exit classifier is an oracle in this module only. It cannot
+// construct a plan for the production resolver, replay or relay.
+fn historical(imports: &Imports, m: &ImportAssumption) -> BTreeMap<String, (Key, usize, Action)> {
+    imports
+        .pending
+        .iter()
+        .map(|(key, name)| {
+            let f = m
+                .summary
+                .module()
+                .functions
+                .iter()
+                .find(|f| &f.identity == key)
+                .unwrap();
+            let (i, action) = package_action(
+                f,
+                m,
+                &imports.protocols,
+                &imports.products,
+                &m.summary.contracts().functions[key],
+            )
+            .unwrap();
+            (name.clone(), (key.clone(), i, action))
+        })
+        .collect()
+}
+fn compare(imports: &Imports, old: &BTreeMap<String, (Key, usize, Action)>) {
+    assert_eq!(imports.actions.len() + imports.bindings.len(), old.len());
+    for (name, (key, i, action)) in old {
+        use ResultBinding::*;
+        let (inputs, result) = match *action {
+            Action::PackageSplit(product) => (vec![*i], Fields(product)),
+            Action::TreePair(product) => (vec![], Fields(product)),
+            Action::TreeTransfer(product) => (vec![*i, *i], Fields(product)),
+            Action::PackageMerge { second, dest } => (vec![*i, second], Single(dest)),
+            Action::PackageMove(dest) => (vec![*i], Single(dest)),
+            Action::PackageCreate if imports.bindings.contains_key(name) => (vec![], Single(*i)),
+            Action::PackageRelease if imports.bindings.contains_key(name) => (vec![*i], Word),
+            _ => {
+                assert_eq!(imports.actions[name], old[name]);
+                continue;
+            }
+        };
+        assert_eq!(
+            imports.bindings[name],
+            (key.clone(), BindingPlan { inputs, result })
+        );
+    }
+}
+
 fn fixture(
     lib: &str,
     text: &str,
@@ -36,11 +86,18 @@ fn fixture(
         &ast,
         caller.assumptions(),
         &mut ModuleDiagnostic::new(ModuleReason::Unsupported),
-        false,
     )
     .unwrap();
     let m = &caller.assumptions()[lib];
-    let (key, index, action) = imports.actions[op].clone();
+    let old = historical(&imports, m);
+    assert!(imports.actions.is_empty() && imports.bindings.is_empty());
+    assert_eq!(imports.pending.len(), old.len());
+    let plan = imports
+        .migrate(caller.assumptions(), &mut LogicBudget::default())
+        .unwrap();
+    compare(&imports, &old);
+    assert_eq!(plan, caller.protocols().unwrap().operations);
+    let (key, index, action) = old[op].clone();
     let f = m
         .summary
         .module()
@@ -52,13 +109,17 @@ fn fixture(
         .replay_protocols(&mut LogicBudget::default())
         .unwrap();
     let projected = &report.operations[&key];
-    assert!(imports.recipe(projected, f, m) == Some(Recipe::Linear(index, action)));
+    match imports.recipe(projected, f, m).unwrap() {
+        Recipe::Bind(plan) => assert_eq!(imports.bindings[op].1, plan),
+        x => assert!(x == Recipe::Linear(index, action)),
+    }
     check(&imports, f, m, projected);
     // An admitted action is only an equality oracle for the second dispatch.
     // Do not choose either side if they disagree.
-    imports.actions.get_mut(op).unwrap().2 = Action::PackageRelease;
+    imports.bindings.clear();
+    imports.actions = BTreeMap::from([(op.into(), (key.clone(), index, Action::PackageRelease))]);
     assert_eq!(
-        imports.migrate(caller.assumptions(), &mut LogicBudget::default(), true),
+        imports.migrate(caller.assumptions(), &mut LogicBudget::default()),
         Err(Failure::Disagreement(Box::new(key)))
     );
 }
@@ -95,29 +156,84 @@ fn by_value_imports_start_without_a_legacy_action_and_replay_the_same_public_pla
     let input = c.input("exchange").unwrap();
     let src = input.source();
     let ast = parser::parse(src, lex(src).tokens(), true).unwrap().ast;
-    let imports = |direct| {
-        Imports::resolve(
-            &ast,
-            a.assumptions(),
-            &mut ModuleDiagnostic::new(ModuleReason::Unsupported),
-            direct,
-        )
-        .unwrap()
-    };
-    let mut current = imports(true);
-    let old = imports(false);
+    let mut current = Imports::resolve(
+        &ast,
+        a.assumptions(),
+        &mut ModuleDiagnostic::new(ModuleReason::Unsupported),
+    )
+    .unwrap();
+    let old = historical(&current, &a.assumptions()["splice"]);
     assert!(current.actions.is_empty());
     assert_eq!(current.pending.len(), 6);
     let ops = current
-        .migrate(a.assumptions(), &mut LogicBudget::default(), true)
+        .migrate(a.assumptions(), &mut LogicBudget::default())
         .unwrap();
-    assert_eq!(current.actions, old.actions);
+    compare(&current, &old);
+    assert!(current.actions.is_empty() && current.pending.is_empty());
+    assert_eq!(current.bindings.len(), 6);
     assert_eq!(ops, a.protocols().unwrap().operations);
+    assert_eq!(
+        ops,
+        a.replay_protocols(&mut LogicBudget::default())
+            .unwrap()
+            .operations
+    );
     assert!(
-        imports(true)
-            .migrate(a.assumptions(), &mut LogicBudget::default(), false)
+        current
+            .migrate(a.assumptions(), &mut LogicBudget::default())
             .is_err()
     );
+}
+
+#[test]
+fn whole_group_bindings_require_exact_inputs_storage_and_result_slots() {
+    let splice = include_str!("../../../../../spec/cases/modules/intrusive/splice.nera");
+    let exchange = include_str!("../../../../../spec/cases/modules/intrusive/exchange.nera");
+    let chain = include_str!("../../../../../spec/cases/modules/intrusive/chain.nera");
+    let client = include_str!("../../../../../spec/cases/modules/intrusive/client.nera");
+    for (lib, source, app, text, name) in [
+        ("splice", splice, "exchange", exchange, "remove"),
+        ("splice", splice, "exchange", exchange, "insert"),
+        ("chain", chain, "client", client, "rotate"),
+    ] {
+        fixture(lib, source, app, text, name, |imports, f, m, op| {
+            for i in 0..10 {
+                let mut bad = op.clone();
+                let Flow::Deliver { inputs, outputs } = &mut bad.branches[0].flows[0] else {
+                    panic!()
+                };
+                match i {
+                    0 => inputs.clear(),
+                    1 => inputs.push(0),
+                    2 => {
+                        outputs.pop();
+                    }
+                    3 => outputs[0].root = Some(0),
+                    4 => outputs[0].slot = Slot::Member,
+                    5 => bad.buffers.reverse(),
+                    6 => {
+                        bad.buffers.pop();
+                    }
+                    7 => {
+                        bad.inputs.remove(&0);
+                    }
+                    8 => {
+                        let Resource::Package(k) = &outputs[0].resource else {
+                            panic!()
+                        };
+                        outputs[0].resource = Resource::Tree(k.clone());
+                    }
+                    _ => {
+                        let Resource::Package(k) = &bad.inputs[&0] else {
+                            panic!()
+                        };
+                        bad.inputs.insert(0, Resource::Detached(k.clone()));
+                    }
+                }
+                assert!(imports.recipe(&bad, f, m).is_none(), "{name} fault {i}");
+            }
+        });
+    }
 }
 
 #[test]

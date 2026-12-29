@@ -461,6 +461,14 @@ impl Context<'_> {
                             b.statements.push(s);
                             continue;
                         }
+                        if let Some((key, plan)) = self.imports.bindings.get(callee) {
+                            self.calls.push(ImportedCall {
+                                target: key.clone(),
+                                span: value.span,
+                            });
+                            self.bind_product(plan, arguments, binding, span, &mut b.statements)?;
+                            continue;
+                        }
                         if let Some((key, protocol, op)) = self.imports.actions.get(callee) {
                             self.calls.push(ImportedCall {
                                 target: key.clone(),
@@ -614,6 +622,45 @@ impl Context<'_> {
         }
         Ok(())
     }
+    fn bind_product(
+        &mut self,
+        plan: &protocol::migration::BindingPlan,
+        args: &[AstExpression],
+        binding: Option<String>,
+        span: ByteSpan,
+        out: &mut Vec<AstStatement>,
+    ) -> Result<()> {
+        use protocol::migration::ResultBinding;
+        let Some(n) = binding else {
+            return Err(reject("sealed operation signature mismatch"));
+        };
+        if plan.inputs.len() != args.len() {
+            return Err(reject("sealed operation signature mismatch"));
+        }
+        match plan.result {
+            ResultBinding::Single(dest) => {
+                self.product(&plan.inputs, args, &[(dest, n)], span, out)
+            }
+            ResultBinding::Fields(product) => {
+                let outputs = self.imports.products[product]
+                    .1
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, part))| (*part, format!("$part{i}${n}")))
+                    .collect::<Vec<_>>();
+                self.product(&plan.inputs, args, &outputs, span, out)?;
+                self.products.insert(n, product);
+                Ok(())
+            }
+            ResultBinding::Word => {
+                let [source] = plan.inputs.as_slice() else {
+                    return Err(reject("expected one released group"));
+                };
+                self.action(*source, Action::PackageRelease, args, Some(n), span, out)
+            }
+        }
+    }
+
     // The import projection has already fixed the joint domain and result
     // order. Consume each proof binding once. Additional/fewer proof tokens
     // do not model allocation/release by the callee.
@@ -784,21 +831,6 @@ impl Context<'_> {
                     span,
                     out,
                 )?;
-            }
-            (Action::TreeTransfer(product), [_, _], Some(n))
-            | (Action::TreePair(product), [], Some(n))
-            | (Action::PackageSplit(product), [_], Some(n)) => {
-                let outputs = self.imports.products[product]
-                    .1
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (_, part))| (*part, format!("$part{i}${n}")))
-                    .collect::<Vec<_>>();
-                self.product(&vec![protocol; args.len()], args, &outputs, span, out)?;
-                self.products.insert(n, product);
-            }
-            (Action::PackageMerge { second, dest }, [_, _], Some(n)) => {
-                self.product(&[protocol, second], args, &[(dest, n)], span, out)?;
             }
             (Action::PackageMove(_) | Action::PackageRelease, [arg], Some(n)) => {
                 let owner = name(arg).ok_or(reject("expected a named package"))?;
