@@ -171,6 +171,7 @@ impl TransferBuilder<'_> {
             if let Some(contract) = contract {
                 self.import_predicate_postconditions(contract, results, arguments, before);
             }
+            self.exits.push(outcome.exit);
             cases.push(self.state.clone());
         }
         self.cases = Some(cases);

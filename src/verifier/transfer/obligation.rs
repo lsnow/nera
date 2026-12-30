@@ -559,6 +559,7 @@ impl InstructionSequenceTransfer {
 /// Internal CFG transfer. Every alternative is a complete resource state;
 /// a single-state projection is never required merely to advance a call.
 pub(in crate::verifier) struct ConditionalInstructionTransfer {
+    pub exits: Vec<usize>,
     pub states: Vec<ResourceState>,
     pub queries: Option<Vec<crate::verifier::relation::audit::QueryObservation>>,
     pub obligations: Vec<ResourceObligation>,

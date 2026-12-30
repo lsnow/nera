@@ -192,15 +192,27 @@ fn inspect(
     let project = |e: &SummaryEffects| {
         project_with_members(e, abi.parameters(), abi.results(), &members).ok()
     };
-    let effects = project(&body.effects)?;
-    let Knowledge::Known(releases) = &body.effects.may_free else {
-        return None;
+    // After product_abi checked each world against its own physical heap,
+    // erase local fresh names *before* taking the public may-effect union.
+    let separate = crate::verifier::summary::transition::separate_births(body, abi);
+    let mut effects = if separate {
+        result.as_ref()?;
+        ObservedEffects {
+            may_read: BTreeSet::new(),
+            may_write: BTreeSet::new(),
+            may_free: BTreeSet::new(),
+        }
+    } else {
+        let Knowledge::Known(releases) = &body.effects.may_free else {
+            return None;
+        };
+        if result.is_some() && !releases.is_empty()
+            || result.is_none() && releases.iter().cloned().collect::<BTreeSet<_>>() != inputs
+        {
+            return None;
+        }
+        project(&body.effects)?
     };
-    if result.is_some() && !releases.is_empty()
-        || result.is_none() && releases.iter().cloned().collect::<BTreeSet<_>>() != inputs
-    {
-        return None;
-    }
     for world in alternatives.iter().flat_map(|a| &a.worlds) {
         // Compare *before* hiding members: an effect on one field cannot
         // cover an omitted effect on another field of the same parameter.
@@ -208,7 +220,14 @@ fn inspect(
                        one: &Knowledge<Vec<SummaryFootprint>>| {
             matches!((all,one),(Knowledge::Known(all),Knowledge::Known(one)) if one.iter().all(|event|all.contains(event)))
         };
-        if !covered(&body.effects.may_read, &world.effects.may_read)
+        if separate {
+            let local = project(&world.effects)?;
+            if !local.may_free.is_empty() {
+                return None;
+            }
+            effects.may_read.extend(local.may_read);
+            effects.may_write.extend(local.may_write);
+        } else if !covered(&body.effects.may_read, &world.effects.may_read)
             || !covered(&body.effects.may_write, &world.effects.may_write)
         {
             return None;

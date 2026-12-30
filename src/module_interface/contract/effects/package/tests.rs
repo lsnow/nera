@@ -66,11 +66,16 @@ fn split_and_merge_require_each_actual_slot_and_footprint_in_every_world() {
         };
         let s = preview.verification().unwrap().functions()[&id].summary();
         assert_eq!(check(s).unwrap().0, exit);
-        let returns = preview.verification().unwrap().functions()[&id]
-            .cfg()
-            .returns();
+        let cfg = preview.verification().unwrap().functions()[&id].cfg();
         let valid = |summary: &FunctionSummary| {
-            crate::verifier::summary::transition::product_abi(summary, abi, returns)
+            crate::verifier::summary::transition::product_abi(
+                summary,
+                preview.validated_unit().unwrap(),
+                id,
+                cfg,
+                &mut Default::default(),
+            )
+            .is_some()
         };
         assert!(valid(s));
         for change in 0..4 {

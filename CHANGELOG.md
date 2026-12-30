@@ -22,8 +22,19 @@ All notable changes to the public Nera preview are documented here.
   branches in either direction. V4 imports still require equality selection
   and first-to-second tree transfers. A forwarding call alone cannot reissue
   a structured delivery contract.
-- Updated HIR to v71, VIR to v75, public summaries to V4 and resource summaries
-  to v232. Providers must be reissued. The runtime ABI is unchanged.
+- Check each original owner's type and initialization when regrouping linked
+  packages. Creation, rearrangement and destruction now account for caller
+  storage separately from the objects it holds.
+- Preserve individual call results before control-flow joins. A list search
+  can cover several key intervals at one call site. Each hit must deliver the
+  correct member, even when several hits use the same return instruction.
+- Allow an intact search result to move through immutable local bindings
+  before unpacking. A key comparison may be computed before the tail check,
+  but it cannot select the tail. Verification checks the actual branch,
+  recursive result, link writes and returned permissions on every path.
+- Restored compatibility with Rust 1.88. Updated HIR to v71, VIR to v75,
+  public summaries to V4 and resource summaries to v246. Providers must be
+  reissued. The runtime ABI is unchanged.
 
 - Added optional `verifier::proof` APIs for checking typed derivations,
   physical resource transfers, single-use claims and inductive lemmas against

@@ -75,6 +75,7 @@ impl Iteration<'_> {
         };
         self.record(location, case, event)?;
         Some(Some(transfer::ConditionalInstructionTransfer {
+            exits: Vec::new(),
             states: vec![next],
             queries: Some(Vec::new()),
             obligations,
@@ -422,6 +423,7 @@ fn walk(
                 exit_state: exit.collapsed(),
                 entry_conditional_state: entry,
                 instruction_conditional_states: instructions,
+                split_calls: BTreeMap::new(),
                 exit_conditional_state: exit,
                 loop_block: cx.loop_blocks.contains(&id),
             },

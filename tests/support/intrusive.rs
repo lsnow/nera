@@ -20,6 +20,29 @@ pub fn same_match() -> String {
         .replace("insert(right,item)", "insert(rest,item)")
         .replace("take(rest,42)", "take(right,42)")
 }
+// Move the unopened answer twice before observing it, then twice more
+// only on the hit arm. Keep the ordinary post-unpack move as a control.
+pub fn forwarded_result(app: &str) -> String {
+    app.replacen("let answer=take(left,", "let original=take(left,", 1)
+        .replacen(
+            "let addr=",
+            "let mid=original; let answer=mid; let addr=",
+            1,
+        )
+        .replacen(
+            "let rest=detach_owner(answer,h);",
+            "let carried=answer; let sealed=carried; let rest=detach_owner(sealed,h);",
+            1,
+        )
+        .replacen("let item=answer;", "let item=sealed;", 1)
+}
+
+pub fn forwarded_choices() -> String {
+    forwarded_result(REHOME)
+        .replace("let h=&raw mut *left;", "let extra=empty(); let key=destroy(extra,null<List>(),null<List>()); let h=&raw mut *left;")
+        .replace("take(left,42)", "take(left,key)")
+}
+
 pub fn rehome_same() -> String {
     REHOME
         .replace("insert(right,item)", "insert(rest,item)")
@@ -151,6 +174,57 @@ pub fn matching_destination() -> String {
     let (create, rest) = factories.split_once("pub fn empty()").unwrap();
     let (_, operations) = rest.split_once("pub fn take(").unwrap();
     format!("{prefix}pub fn create(){create}pub fn empty(){create}pub fn take({operations}")
+}
+
+// The comparison is real even on the terminal child. Only a later
+// branch, reached on an interior item, may consume its answer.
+pub fn early_comparison(lib: &str) -> String {
+    assert!(lib.contains("if item.key==key {"));
+    lib.replacen(
+        "let right=item.next;",
+        "let found=item.key==key; let right=item.next;",
+        1,
+    )
+    .replacen("if item.key==key {", "if found {", 1)
+}
+
+// The returned owner is selected on five incoming paths. Neither the
+// block nor its SSA parameters distinguish a carried root from a miss.
+pub fn shared_take(lib: &str) -> String {
+    let (start, body) = lib.split_once("    if middle==end").unwrap();
+    let (_, rest) = body.split_once("\n}").unwrap();
+    format!(
+        "{start}    let mut output=root;
+    if middle!=end {{
+        let item=detach_owner(output,middle);
+        let right=item.next;
+        if right==end {{
+            attach_owner(output,item);
+        }} else {{
+            if item.key==key {{
+                let next=detach_owner(item,right);
+                output.next=right; next.prev=a;
+                item.prev=end; item.next=end;
+                attach_owner(output,next);
+                attach_owner(item,output);
+                output=item;
+            }} else {{
+                let answer=take(item,key);
+                let addr=&raw mut *answer;
+                if addr==middle {{
+                    attach_owner(output,answer);
+                }} else {{
+                    let rest=detach_owner(answer,middle);
+                    attach_owner(output,rest);
+                    attach_owner(answer,output);
+                    output=answer;
+                }}
+            }}
+        }}
+    }}
+    return output;
+}}{rest}"
+    )
 }
 
 // Prove both transport paths even though the final attach and return

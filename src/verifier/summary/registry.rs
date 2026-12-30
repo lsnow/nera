@@ -56,7 +56,7 @@ impl SummaryRegistry {
         let mut candidate = s.clone();
         candidate.state = SummaryState::Candidate;
         candidate.closed = false;
-        registry.close(&target.symbol, &mut candidate);
+        registry.close(&target.symbol, &mut candidate, leaf.cfg());
         (registry.get(target) == Some(s)).then_some(registry)
     }
     pub fn get(&self, target: &crate::VirCallTarget) -> Option<&FunctionSummary> {
@@ -122,10 +122,11 @@ impl SummaryRegistry {
 
     /// Atomic publication boundary: complete membership, final replay, external
     /// dependencies, safety and post-fixed-point coverage are all required.
-    pub fn publish_component(
+    pub fn publish_component<'a>(
         &mut self,
         summaries: &mut BTreeMap<String, FunctionSummary>,
         candidates: &BTreeMap<String, FunctionSummary>,
+        final_cfg: impl Fn(VirFunctionId) -> Option<&'a crate::verifier::FunctionCfgAnalysis>,
     ) -> bool {
         let mut members = summaries
             .values()
@@ -137,6 +138,10 @@ impl SummaryRegistry {
             || summaries.keys().ne(candidates.keys())
             || summaries.iter().any(|(name, s)| {
                 !self.ready(name, s)
+                    || (s.extraction.is_some()
+                        && final_cfg(s.binding.function)
+                            .and_then(|cfg| projection::segment_returns(s, cfg))
+                            .is_none())
                     || !s.recursion.as_ref().is_some_and(|r| {
                         r.outcome == SccOutcome::Closed
                             && r.final_recheck
@@ -198,7 +203,12 @@ impl SummaryRegistry {
         );
         true
     }
-    pub fn close(&mut self, name: &str, summary: &mut FunctionSummary) {
+    pub fn close(
+        &mut self,
+        name: &str,
+        summary: &mut FunctionSummary,
+        cfg: &crate::verifier::FunctionCfgAnalysis,
+    ) {
         for dependency in &mut summary.dependencies {
             if self
                 .entries
@@ -213,7 +223,29 @@ impl SummaryRegistry {
             .iter()
             .map(|d| d.state.clone())
             .collect();
-        if !self.ready(name, summary) {
+        if cfg.function() != summary.binding.function
+            || !self.ready(name, summary)
+            || (summary.insertion.is_some() && projection::segment_returns(summary, cfg).is_none())
+        {
+            return;
+        }
+        let unit = &self.binding.unit.implementation;
+        // A removed summary annotation must not suppress rechecking. The
+        // verified entry and the implementation determine the obligation.
+        let retires = cfg
+            .function_entry_state()
+            .inductive_predicate_holders()
+            .next()
+            .is_some()
+            && crate::vir::inductive_interface::consumes_segment(unit.as_unit(), cfg.function());
+        if retires
+            != summary
+                .inductive
+                .as_ref()
+                .is_some_and(|p| p.consumes_segment)
+            || (retires
+                && projection::retirement_returns(summary, unit, cfg.function(), cfg).is_none())
+        {
             return;
         }
         // Publication requires all body-call dependencies to have been applied.

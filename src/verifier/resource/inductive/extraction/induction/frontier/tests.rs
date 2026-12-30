@@ -38,6 +38,50 @@ pub(in crate::verifier::resource::inductive::extraction::induction) fn preview()
 }
 
 #[test]
+fn recovered_envelopes_follow_every_reservation_including_the_unexported_suffix() {
+    use Node::*;
+    let v = preview();
+    let runtime = v.validated_unit().unwrap().runtime();
+    let id = runtime
+        .functions
+        .iter()
+        .find(|f| f.name == "relocate::take")
+        .unwrap()
+        .id;
+    let cfg = v.verification().unwrap().functions()[&id].cfg();
+    let traces = &cfg.segment_traces;
+    let exits = &cfg.extraction.as_ref().unwrap().exits;
+    let expected: [&[Node]; 5] = [
+        &[Root],
+        &[Root, Child],
+        &[Child, Root, Rest],
+        &[Root, Child, Rest],
+        &[Selected, Root, Child],
+    ];
+    assert_eq!(traces.len(), expected.len());
+    for ((trace, (case, _)), path) in traces.iter().zip(exits).zip(expected) {
+        assert_eq!(trace.transport, path);
+        assert_eq!(trace.selection(), Some(*case));
+        for len in 0..=3 {
+            for mut n in 0..4usize.pow(len) {
+                let mut candidate = trace.clone();
+                candidate.transport = (0..len)
+                    .map(|_| {
+                        let role = [Root, Child, Rest, Selected][n % 4];
+                        n /= 4;
+                        role
+                    })
+                    .collect();
+                assert_eq!(
+                    candidate.selection() == Some(*case),
+                    candidate.transport == path
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn frozen_products_bind_each_carry_and_do_not_recover_a_spent_slot_from_links() {
     let v = preview();
     let unit = v.validated_unit().unwrap().resolve().unwrap();

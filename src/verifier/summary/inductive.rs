@@ -4,7 +4,7 @@
 use super::*;
 use crate::predicate_logic::{LogicType, WitnessInput};
 use crate::verifier::contract::inductive::Interface;
-use crate::verifier::{FunctionCfgAnalysis, ResourceState};
+use crate::verifier::{AbstractValue, FunctionCfgAnalysis, ResourceState};
 use crate::{VirAbiSignature, VirFunction, VirMemoryAccess, VirMemorySchema, VirPredicateId};
 #[cfg(test)]
 mod calls;
@@ -464,7 +464,11 @@ mod tests {
                 changed.state = SummaryState::Candidate;
                 changed.projected_state = SummaryState::Candidate;
                 let mut registry = SummaryRegistry::new(changed.binding.clone());
-                registry.close(&function.name, &mut changed);
+                registry.close(
+                    &function.name,
+                    &mut changed,
+                    report.functions()[&function.id].cfg(),
+                );
                 assert_eq!(changed.state, SummaryState::Candidate);
                 assert!(!changed.closed);
                 assert!(recursive::seed(&changed).is_none());
@@ -1172,6 +1176,25 @@ fn borrowed_callable(summary: &FunctionSummary, package: &InductiveSummary) -> b
             && matches!(world.values.as_slice(), [ValueMapping { value: SummaryValue::Word { .. }, .. }, ValueMapping { value: SummaryValue::Permission(q), .. }]
                 if q.as_ref() == input_permission.as_ref())
     })) && seen.len() == package.returns.len()
+}
+
+/// Called only after `authorizes_call`: the whole segment has the same
+/// disposition and effects on every return. Preserve different word ranges
+/// if the entire disjunction fits. Otherwise use the conservative hull.
+pub(in crate::verifier) fn split_retirement(
+    summary: &FunctionSummary,
+    hull: AbstractValue,
+) -> bool {
+    let Knowledge::Known(alts) = &summary.normal_returns else {
+        return false;
+    };
+    summary.inductive.as_ref().is_some_and(|p| p.consumes_segment)
+        && summary.return_count > 1
+        && summary.return_count <= summary.binding.config.max_guarded_cases_per_block
+        && alts.iter().all(|a| a.guard.is_empty())
+        && alts.iter().flat_map(|a| &a.worlds).any(|w| {
+            matches!(w.values[0].value, SummaryValue::Word { interval, .. } if hull != AbstractValue::U64(interval))
+        })
 }
 
 /// Conservative union of the verified scalar returns. Symbolic expressions

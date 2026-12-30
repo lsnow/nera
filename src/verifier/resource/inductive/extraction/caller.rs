@@ -87,7 +87,13 @@ pub fn replay_extraction_boundary(
         pointer: answer.id,
         permission: token.id,
     };
-    let (old, compare, miss, hit) = discriminate(block, call, answer, function)?;
+    let Discriminator {
+        old,
+        compare,
+        miss,
+        hit,
+        forwarded,
+    } = discriminate(block, call, answer, function)?;
     let input_steps = check_input(
         unit,
         block,
@@ -100,7 +106,7 @@ pub fn replay_extraction_boundary(
         (old, compare),
         budget,
     )?;
-    let mut arm = |target, hit| first_use(function, &blocks, target, answer, old, hit, budget);
+    let mut arm = |target, hit| first_use(function, &blocks, target, forwarded, old, hit, budget);
     Ok(ExtractionBoundary {
         body,
         call: site(call),
@@ -280,12 +286,20 @@ fn check_input(
     Ok(path.len())
 }
 
+pub(super) struct Discriminator<'a> {
+    pub old: VirValueId,
+    pub compare: VirLocation,
+    pub miss: &'a VirBlockTarget,
+    pub hit: &'a VirBlockTarget,
+    pub forwarded: PredicateBinding,
+}
+
 pub(super) fn discriminate(
     block: &VirBasicBlock,
     call: usize,
-    answer: PredicateBinding,
+    mut answer: PredicateBinding,
     function: VirFunctionId,
-) -> Result<(VirValueId, VirLocation, &VirBlockTarget, &VirBlockTarget), Error> {
+) -> Result<Discriminator<'_>, Error> {
     let ops = &block.instructions;
     let site = |i: usize| VirLocation::Instruction {
         function,
@@ -313,6 +327,13 @@ pub(super) fn discriminate(
                 value: VirConstant::Bool(_),
                 ..
             } => (),
+            // Until the discriminator, a move only changes the SSA carrier
+            // of the unopened result. No other live permission may substitute.
+            I::PermissionMove { source, result }
+                if raw.is_none() && source == answer.permission =>
+            {
+                answer.permission = result.id;
+            }
             I::RawAddress {
                 result,
                 base,
@@ -345,7 +366,13 @@ pub(super) fn discriminate(
         VirIntegerPredicate::NotEqual => (else_target, then_target),
         _ => return Err(edge),
     };
-    Ok((old, compare, miss, hit))
+    Ok(Discriminator {
+        old,
+        compare,
+        miss,
+        hit,
+        forwarded: answer,
+    })
 }
 
 fn branch_error(e: BranchError, invalid: Error) -> Error {
@@ -425,6 +452,11 @@ pub(super) fn first_use(
                         },
                         seen,
                     ));
+                }
+                // Only a miss eliminates by moving the root. On a hit the
+                // member still carries the root through every such move.
+                I::PermissionMove { source, result } if hit && source == answer.permission => {
+                    answer.permission = result.id;
                 }
                 I::PermissionMove { source, result } if !hit && source == answer.permission => {
                     return Ok((

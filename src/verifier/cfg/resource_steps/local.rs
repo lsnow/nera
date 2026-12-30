@@ -66,6 +66,7 @@ pub(super) fn walk(
     };
     let blocks = BTreeMap::from([(block.id, block)]);
     let journal = RefCell::new(summary::EffectJournal::default());
+    let contracts = instantiate_contracts(program).map_err(|_| E::Unsupported)?;
     let context = BlockEvaluationContext {
         function_entry: before,
         loop_blocks: &BTreeSet::new(),
@@ -82,7 +83,7 @@ pub(super) fn walk(
         program,
         function: f,
         blocks: &blocks,
-        contracts: Some(&instantiate_contracts(program).map_err(|_| E::Unsupported)?),
+        contracts: Some(&contracts),
         instruction_sites: &assign_instruction_sites(&blocks).map_err(|_| E::Unsupported)?,
         loan_limits: config.loan_limits(),
         config,

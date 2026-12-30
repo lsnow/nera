@@ -158,7 +158,7 @@ fn cleanup(
         binding,
     )
     .unwrap();
-    registry.close(&destroy.name, &mut candidate);
+    registry.close(&destroy.name, &mut candidate, verified.cfg());
     assert_eq!(&candidate, verified.summary());
     let contracts = instantiate_contracts(unit).unwrap();
     let journal = std::cell::RefCell::new(EffectJournal::default());
@@ -433,6 +433,121 @@ fn extracted_package_is_rebuilt_only_on_a_hit_and_real_owner_crosses_the_discrim
         assert_eq!(transfer(&s, &mut short).unwrap_err(), Error::Budget);
         assert!(transfer(&t.state, &mut Default::default()).is_err());
         assert_eq!(s, frozen);
+        cleanup(&unit, &report, &t);
+    }
+}
+
+#[test]
+fn forwarded_result_replays_the_exact_suspended_prefix_before_first_use() {
+    for hit in [false, true] {
+        let (setup, rest) = fixtures::SOURCE
+            .split_once("let answer=take(head,x);")
+            .unwrap();
+        let (miss, rest) = rest.split_once("let list=detach_owner(answer,h);").unwrap();
+        let (user, bodies) = rest.split_once("fn take(").unwrap();
+        let selector = if hit { "x" } else { "end" };
+        let src = format!(
+            "{setup}let envelope=take(head,{selector}); let mid=envelope; let answer=mid;
+            {miss}let carried=answer; let selected=carried; let list=detach_owner(selected,h);
+            {}fn take({bodies}",
+            user.replace("answer", "selected")
+        );
+        let output = crate::analyze(&crate::SourceFile::from_text("forward.nera", &src));
+        let unit = output.vir().unwrap().resolve().unwrap();
+        let (s, site, root, report) = input(&unit);
+        assert!(report.is_memory_checked_core0());
+        let cfg = report.functions()[&site.function()].cfg();
+        let transfer = |budget: &mut LogicBudget| {
+            transfer_segment_extraction(
+                &s,
+                &unit,
+                site,
+                root,
+                path(&s, root)[0].id,
+                REMOVED,
+                budget,
+            )
+        };
+        let mut budget = LogicBudget::default();
+        let t = transfer(&mut budget).unwrap();
+        let mut short = LogicBudget::default();
+        short.charge(budget.remaining() + 1).unwrap();
+        assert_eq!(transfer(&mut short).unwrap_err(), Error::Budget);
+        let mut moves = 0;
+        for (pos, (at, op)) in t.elimination.prefix().iter().enumerate() {
+            let VirLocation::Instruction { block, ordinal, .. } = *at else {
+                panic!()
+            };
+            let b = cfg.block(block).unwrap();
+            let states = b.instruction_states().unwrap();
+            let i = ordinal as usize;
+            let before = if i == 0 {
+                b.entry_state().unwrap()
+            } else {
+                &states[i - 1]
+            };
+            let after = &states[i];
+            assert_eq!(before.pending_result(), Some(root));
+            assert_eq!(after.pending_result(), Some(root));
+            assert!(
+                before.predicates.inductive.is_empty() && after.predicates.inductive.is_empty()
+            );
+            assert_eq!(before.delivery_continuation(root).is_some(), pos == 0);
+            assert!(after.delivery_continuation(root).is_none());
+            let mut trial = before.clone();
+            assert!(!trial.advance_result(site, op));
+            assert!(!trial.advance_result(
+                *at,
+                &t.elimination.prefix()[(pos + 1) % t.elimination.prefix().len()].1
+            ));
+            assert_eq!(&trial, before);
+            assert!(trial.advance_result(*at, op));
+            assert!(!trial.advance_result(*at, op));
+            if let I::PermissionMove { source, result } = op {
+                moves += 1;
+                let Some(AbstractValue::Permission(original)) = before.value(*source) else {
+                    panic!()
+                };
+                assert_eq!(original.availability(), PermissionAvailability::Available);
+                assert_eq!(after.value(result.id), before.value(*source));
+                assert_eq!(
+                    after.value(*source),
+                    Some(&AbstractValue::Permission(
+                        original.with_availability(PermissionAvailability::Consumed)
+                    ))
+                );
+                assert_eq!(after.allocations(), before.allocations());
+            }
+        }
+        assert_eq!(moves, if hit { 4 } else { 2 });
+        let VirLocation::Instruction { block, ordinal, .. } = t.sites.location else {
+            panic!()
+        };
+        let b = cfg.block(block).unwrap();
+        let states = b.instruction_states().unwrap();
+        let i = ordinal as usize;
+        let before = if i == 0 {
+            b.entry_state().unwrap()
+        } else {
+            &states[i - 1]
+        };
+        let op = &unit.runtime().functions[0]
+            .blocks
+            .iter()
+            .find(|b| b.id == block)
+            .unwrap()
+            .instructions[i]
+            .instruction;
+        assert_eq!(
+            before.unpack_result(t.sites.location, op).as_ref(),
+            Some(&states[i])
+        );
+        let mut missing = before.clone();
+        let Some(Obligation::Pending(_, next)) = &mut missing.predicates.extraction else {
+            panic!()
+        };
+        *next -= 1;
+        assert!(missing.unpack_result(t.sites.location, op).is_none());
         cleanup(&unit, &report, &t);
     }
 }

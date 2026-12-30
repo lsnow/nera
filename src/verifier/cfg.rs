@@ -200,6 +200,23 @@ impl CfgObligation {
     }
 }
 
+/// The ordinary instruction view sorts and coalesces states. Retain the
+/// transfer order separately only where the singleton view is insufficient.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CallReturns {
+    // Every checked continuation per input, in transfer order.
+    Direct(Vec<Vec<(usize, ResourceState)>>),
+    Single(Vec<usize>),
+    Split(Vec<(Vec<usize>, Vec<ResourceState>)>),
+    // Diagnostic only. Never retain a prefix of the physical transfer.
+    OverLimit {
+        direct: bool,
+        inputs: usize,
+        outcomes: usize,
+        limit: usize,
+    },
+}
+
 /// Fixed-point entry and post-instruction state for one basic block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CfgBlockAnalysis {
@@ -208,11 +225,133 @@ pub struct CfgBlockAnalysis {
     exit_state: Result<ResourceState, ResourceJoinError>,
     entry_conditional_state: ConditionalResourceState,
     instruction_conditional_states: Vec<ConditionalResourceState>,
+    // Indexed by instruction, input case and transfer outcome. Missing
+    // evidence (including excess splits) cannot fall back to a joined view.
+    split_calls: BTreeMap<usize, CallReturns>,
     exit_conditional_state: ConditionalResourceState,
     loop_block: bool,
 }
 
+/// One precise input and all of its installed returns, before CFG reduction.
+/// The link layer passes this view through; it cannot supply its own exit IDs.
+#[derive(Clone, Copy)]
+pub(crate) struct IndirectTransfer<'a> {
+    pub(in crate::verifier) before: &'a ResourceState,
+    pub(in crate::verifier) outcomes: &'a [ResourceState],
+    pub(in crate::verifier) exits: &'a [usize],
+}
+
 impl CfgBlockAnalysis {
+    fn incoming(&self, index: usize) -> Option<&ConditionalResourceState> {
+        if index == 0 {
+            Some(self.entry_conditional_state())
+        } else {
+            self.instruction_conditional_states.get(index - 1)
+        }
+    }
+
+    /// Structural calls prove the path by the actual sealed continuation,
+    /// not by a guard atom that may have gone out of scope. Do not admit
+    /// budget collapse, widening, or a partial table on this path.
+    pub(crate) fn direct_transfer(
+        &self,
+        index: usize,
+        case: usize,
+        before: &ResourceState,
+    ) -> Option<&[(usize, ResourceState)]> {
+        let CallReturns::Direct(rows) = self.split_calls.get(&index)? else {
+            return None;
+        };
+        let incoming = self.incoming(index)?;
+        if incoming
+            .precision_losses()
+            .iter()
+            .any(|loss| *loss != GuardedStatePrecisionLoss::GuardProjection)
+            || rows.len() != incoming.cases().len()
+            || incoming.cases().get(case)? != before
+        {
+            return None;
+        }
+        let row = rows.get(case)?;
+        (!row.is_empty()).then_some(row)
+    }
+
+    pub(crate) fn indirect_transfer(
+        &self,
+        index: usize,
+        case: usize,
+    ) -> Option<IndirectTransfer<'_>> {
+        let incoming = self.incoming(index)?;
+        if !incoming.is_precise() {
+            return None;
+        }
+        Some(IndirectTransfer {
+            before: incoming.cases().get(case)?,
+            outcomes: self.indirect_outcomes(index, case)?,
+            exits: self.indirect_exits(index, case)?,
+        })
+    }
+
+    /// If the raw evidence table overflowed at this instruction, report
+    /// (incoming cases, raw outcomes, limit). This is independent of the
+    /// number of cases retained by the ordinary post-instruction view.
+    #[must_use]
+    pub fn indirect_result_overflow(&self, index: usize) -> Option<(usize, usize, usize)> {
+        self.result_overflow(index, false)
+    }
+
+    /// As for indirect calls, count all raw structural outcomes, including
+    /// identical results of disjoint selector intervals.
+    #[must_use]
+    pub fn direct_result_overflow(&self, index: usize) -> Option<(usize, usize, usize)> {
+        self.result_overflow(index, true)
+    }
+
+    fn result_overflow(&self, index: usize, structural: bool) -> Option<(usize, usize, usize)> {
+        match self.split_calls.get(&index)? {
+            CallReturns::OverLimit {
+                direct,
+                inputs,
+                outcomes,
+                limit,
+            } if *direct == structural => Some((*inputs, *outcomes, *limit)),
+            _ => None,
+        }
+    }
+
+    /// Only for indirect calls. A normalized singleton is usable only when
+    /// the original transfer itself produced one result from one input.
+    pub(in crate::verifier) fn indirect_outcomes(
+        &self,
+        index: usize,
+        case: usize,
+    ) -> Option<&[ResourceState]> {
+        match self.split_calls.get(&index)? {
+            CallReturns::Direct(_) | CallReturns::OverLimit { .. } => None,
+            CallReturns::Split(cases) => Some(&cases.get(case)?.1),
+            CallReturns::Single(_) => {
+                let post = self.instruction_conditional_states.get(index)?;
+                (case == 0 && post.is_precise() && post.cases().len() == 1).then_some(post.cases())
+            }
+        }
+    }
+
+    /// Closed-body exits actually installed, in raw transfer order. An
+    /// impossible entry equation can remove an exit even with no guard.
+    pub(in crate::verifier) fn indirect_exits(
+        &self,
+        index: usize,
+        case: usize,
+    ) -> Option<&[usize]> {
+        let posts = self.indirect_outcomes(index, case)?;
+        let ids = match self.split_calls.get(&index)? {
+            CallReturns::Direct(_) | CallReturns::OverLimit { .. } => return None,
+            CallReturns::Single(ids) => ids,
+            CallReturns::Split(cases) => &cases.get(case)?.0,
+        };
+        (!ids.is_empty() && ids.len() == posts.len()).then_some(ids)
+    }
+
     /// Conservative single-state view; use the conditional view when packages cannot join.
     pub fn entry_state(&self) -> Result<&ResourceState, &ResourceJoinError> {
         self.entry_state.as_ref()
@@ -393,7 +532,9 @@ pub struct FunctionCfgAnalysis {
 }
 
 impl FunctionCfgAnalysis {
-    /// Whether the final cyclic CFG candidate passed frozen-state replay.
+    /// Whether the final CFG candidate passed frozen-state replay. This is
+    /// required for cycles, stored predicate contracts and callers of direct
+    /// structural deliveries, even without a loop.
     pub const fn closure_audited(&self) -> bool {
         self.closure_audited
     }
@@ -541,6 +682,15 @@ pub enum CfgAnalysisError {
         block: VirBlockId,
         error: ResourceJoinError,
     },
+    CaseCollapse {
+        block: VirBlockId,
+        index: usize,
+        inputs: usize,
+        outcomes: usize,
+        distinct: usize,
+        limit: usize,
+        error: ResourceJoinError,
+    },
     BlockVisitLimitExceeded {
         limit: u64,
     },
@@ -644,6 +794,19 @@ impl fmt::Display for CfgAnalysisError {
                 "instruction transfer failed in bb{}: {error}",
                 block.get()
             ),
+            Self::CaseCollapse {
+                block,
+                index,
+                inputs,
+                outcomes,
+                distinct,
+                limit,
+                error,
+            } => write!(
+                formatter,
+                "guarded case budget exceeded at bb{}[{index}]: {inputs} inputs, {outcomes} raw outcomes, {distinct} distinct cases (limit {limit}); resource join failed: {error}",
+                block.get()
+            ),
             Self::ResourceJoin { block, error } => write!(
                 formatter,
                 "resource join failed at bb{}: {error}",
@@ -685,7 +848,7 @@ impl Error for CfgAnalysisError {
         match self {
             Self::StateDefinition { error, .. } => Some(error),
             Self::InstructionTransfer { error, .. } => Some(error),
-            Self::ResourceJoin { error, .. } => Some(error),
+            Self::ResourceJoin { error, .. } | Self::CaseCollapse { error, .. } => Some(error),
             Self::ContractApplication(error) => Some(error),
             Self::PredicateEntry { error, .. } => Some(error),
             Self::LoopInvariantResourceStateUnsupported
@@ -1321,6 +1484,7 @@ fn analyze_function_cfg_attempt(
                 exit_state,
                 entry_conditional_state: evaluated.entry,
                 instruction_conditional_states: evaluated.instruction_states,
+                split_calls: evaluated.split_calls,
                 exit_conditional_state: evaluated.exit_state,
                 loop_block: loop_blocks.contains(&block_id),
             },
@@ -1336,12 +1500,28 @@ fn analyze_function_cfg_attempt(
                 exit_state: Ok(ResourceState::unreachable()),
                 entry_conditional_state: ConditionalResourceState::unreachable(),
                 instruction_conditional_states: Vec::new(),
+                split_calls: BTreeMap::new(),
                 exit_conditional_state: ConditionalResourceState::unreachable(),
                 loop_block: loop_blocks.contains(&block_id),
             });
     }
 
-    let closure_audited = !loop_blocks.is_empty()
+    // A nonempty owner path in a validated predicate contract binds an
+    // indirect ABI leaf. Check both sides, even if no evidence was retained.
+    // A plain aggregate move by itself does not export a sealed predicate.
+    let stored = |id| {
+        contracts.and_then(|cs| cs.get(id)).is_some_and(|c| {
+            c.predicates
+                .iter()
+                .any(|p| p.metadata.fields.iter().any(|path| !path.is_empty()))
+        })
+    };
+    let needs_audit = !loop_blocks.is_empty()
+        || stored(function.contract)
+        || function.blocks.iter().flat_map(|b| &b.instructions).any(|i| {
+            matches!(&i.instruction, VirInstruction::Call { target, .. } if stored(target.contract) || evaluation_context.direct_delivery(target))
+        });
+    let closure_audited = needs_audit
         && obligations_by_block
             .values()
             .flatten()
@@ -1416,6 +1596,7 @@ fn retain_summary_pending(
 
 #[derive(Clone)]
 struct ConditionalBlockEvaluation {
+    split_calls: BTreeMap<usize, CallReturns>,
     provenance_evidence: Vec<super::provenance::ProvenanceEvidence>,
     entry: ConditionalResourceState,
     instruction_states: Vec<ConditionalResourceState>,
@@ -1435,6 +1616,7 @@ struct ConditionalSuccessorState {
 }
 
 struct BlockStepEvaluation {
+    exits: Vec<usize>,
     provenance_evidence: Vec<super::provenance::ProvenanceEvidence>,
     outcomes: Vec<ResourceState>,
     successors: Vec<SuccessorState>,
@@ -1467,6 +1649,21 @@ struct BlockEvaluationContext<'analysis, 'unit> {
     config: CfgAnalysisConfig,
 }
 
+impl BlockEvaluationContext<'_, '_> {
+    fn direct_delivery(&self, target: &crate::VirCallTarget) -> bool {
+        use super::summary::structural::{PAIR, STEP};
+        let Some(registry) = self.summary_context.registry else {
+            return false;
+        };
+        self.program
+            .runtime()
+            .call_target_id(target)
+            .filter(|&id| id != self.function.id)
+            .and_then(|id| registry.structural_goal(id))
+            .is_some_and(|goal| matches!(goal.interface, STEP | PAIR))
+    }
+}
+
 fn evaluate_conditional_block(
     context: &BlockEvaluationContext<'_, '_>,
     block: &VirBasicBlock,
@@ -1476,6 +1673,7 @@ fn evaluate_conditional_block(
 ) -> Result<ConditionalBlockEvaluation, CfgAnalysisError> {
     let config = context.config;
     let mut instruction_states = Vec::new();
+    let mut split_calls = BTreeMap::new();
     let mut current = entry.clone();
     let mut successor_cases = BTreeMap::<(u8, VirBlockId), (Vec<ResourceState>, bool)>::new();
     let mut obligations = Vec::new();
@@ -1490,6 +1688,12 @@ fn evaluate_conditional_block(
             current = classify_boolean_returns(context, block, current, limits)?;
         }
         let mut next_cases = Vec::new();
+        let indirect = matches!(block.instructions.get(step).map(|i| &i.instruction),
+            Some(VirInstruction::Call {target, ..}) if target.abi.as_ref().is_some_and(|abi|
+                abi.parameters().iter().chain(abi.results()).any(|b| b.value().is_indirect_aggregate())));
+        let direct = matches!(block.instructions.get(step).map(|i| &i.instruction),
+            Some(VirInstruction::Call {target, ..}) if context.direct_delivery(target));
+        let mut ranges = Vec::new();
         for (case_ordinal, case) in current.cases().iter().enumerate() {
             let evaluated =
                 evaluate_block_step(context, block, case, case_ordinal, step, None, |_| {})?;
@@ -1512,6 +1716,10 @@ fn evaluate_conditional_block(
                     limit: config.max_relation_evidence,
                 });
             }
+            if indirect || direct {
+                let start = next_cases.len();
+                ranges.push((evaluated.exits, start..start + evaluated.outcomes.len()));
+            }
             next_cases.extend(evaluated.outcomes);
             for successor in evaluated.successors {
                 let (cases, projection_lost) = successor_cases
@@ -1527,17 +1735,61 @@ fn evaluate_conditional_block(
                 returns.push(returned);
             }
         }
+        let outcomes = next_cases.len();
+        if (direct || indirect) && outcomes > limits.max_cases {
+            split_calls.insert(
+                step,
+                CallReturns::OverLimit {
+                    direct,
+                    inputs: ranges.len(),
+                    outcomes,
+                    limit: limits.max_cases,
+                },
+            );
+        } else if direct {
+            // Require all raw rows or leave the entire site unpaired.
+            // A formal exit may occur more than once for one input.
+            if !ranges.is_empty()
+                && ranges
+                    .iter()
+                    .all(|(ids, range)| !ids.is_empty() && ids.len() == range.len())
+            {
+                let rows = ranges
+                    .into_iter()
+                    .map(|(ids, range)| {
+                        ids.into_iter()
+                            .zip(next_cases[range].iter().cloned())
+                            .collect()
+                    })
+                    .collect();
+                split_calls.insert(step, CallReturns::Direct(rows));
+            }
+        } else if indirect && !ranges.is_empty() {
+            let rows = if ranges.len() == 1 && outcomes == 1 {
+                CallReturns::Single(ranges.remove(0).0)
+            } else {
+                CallReturns::Split(
+                    ranges
+                        .into_iter()
+                        .map(|(ids, r)| (ids, next_cases[r].to_vec()))
+                        .collect(),
+                )
+            };
+            split_calls.insert(step, rows);
+        }
         if step < block.instructions.len() {
-            current = ConditionalResourceState::from_cases(
+            current = ConditionalResourceState::after_instruction(
                 next_cases,
                 current.precision_losses().clone(),
                 limits,
-                // Keep scalar return alternatives until a real branch or CFG
-                // merge can consume them. The same case/atom budgets still apply.
-                GuardedReduction::PreserveGuards,
             )
-            .map_err(|error| CfgAnalysisError::ResourceJoin {
+            .map_err(|(distinct, error)| CfgAnalysisError::CaseCollapse {
                 block: block.id,
+                index: step,
+                inputs: current.cases().len(),
+                outcomes,
+                distinct,
+                limit: limits.max_cases,
                 error,
             })?;
             instruction_states.push(current.clone());
@@ -1566,6 +1818,7 @@ fn evaluate_conditional_block(
         .collect::<Result<Vec<_>, _>>()?;
 
     Ok(ConditionalBlockEvaluation {
+        split_calls,
         provenance_evidence,
         entry: entry.clone(),
         instruction_states,
@@ -1666,6 +1919,7 @@ fn evaluate_block_step(
     }
     state.reduce_initialization_prefixes();
     let mut outcomes = Vec::with_capacity(block.instructions.len());
+    let mut exits = Vec::new();
     let mut obligations = Vec::new();
     let mut relation_evidence = Vec::new();
     let mut relation_queries = Vec::new();
@@ -1872,6 +2126,7 @@ fn evaluate_block_step(
                 }
             }
         }
+        exits = transferred.exits;
         for mut outcome in transferred.states {
             // Optional replay observes the instruction itself, between entry
             // actions and trailing actions. The observer cannot change transfer.
@@ -1883,6 +2138,7 @@ fn evaluate_block_step(
 
     if step < block.instructions.len() || !state.path_condition().is_reachable() {
         return Ok(BlockStepEvaluation {
+            exits,
             provenance_evidence,
             outcomes,
             successors: Vec::new(),
@@ -2120,10 +2376,8 @@ fn evaluate_block_step(
                         &abi.signature,
                         context.function_entry,
                     );
-                    if exported.is_ok() {
-                        predicate_exports
-                            .payloads
-                            .extend(interface.projected_allocations(&return_view, values, &inputs));
+                    if let Ok(payloads) = &exported {
+                        predicate_exports.payloads.extend(payloads.iter().copied());
                         for (_, slot) in &interface.metadata.bindings {
                             if let Some(AbstractValue::Permission(permission)) = values
                                 .get(*slot as usize)
@@ -2149,7 +2403,7 @@ fn evaluate_block_step(
                                 predicate: interface.metadata.predicate,
                                 ensures: true,
                             },
-                            exported,
+                            exported.map(|_| ()),
                             span,
                         ),
                     )?);
@@ -2212,6 +2466,7 @@ fn evaluate_block_step(
     }
 
     Ok(BlockStepEvaluation {
+        exits: Vec::new(),
         provenance_evidence,
         outcomes,
         successors,

@@ -25,6 +25,7 @@ pub(super) fn prove<K: Copy>(
     let mut routes = vec![];
     for (guard, mut frame, mut args) in premises {
         let mut probe = None;
+        let mut questions = step::Questions::default();
         let mut accesses = vec![];
         let mut stores = vec![];
         let mut path = vec![];
@@ -58,6 +59,15 @@ pub(super) fn prove<K: Copy>(
                     descent = Some(site);
                 }
                 frame.apply(layout, &op.instruction).ok_or(error)?;
+                if let I::Call { results, .. } = &op.instruction {
+                    let source = results.first().ok_or(error)?.id;
+                    let Some(Term::Address(result)) = frame.get(source) else {
+                        return Err(error);
+                    };
+                    questions
+                        .descend(source, result != step::Node::Child)
+                        .ok_or(error)?;
+                }
                 if let I::Compare {
                     left,
                     right,
@@ -97,6 +107,16 @@ pub(super) fn prove<K: Copy>(
                 let Some(Term::Field(node, field)) = frame.get(pointer) else {
                     return Err(error);
                 };
+                if let I::Load { result, access, .. } = op.instruction
+                    && access == layout.raw
+                {
+                    let present = match frame.get(result.id) {
+                        Some(Term::Null) => false,
+                        Some(Term::Address(_)) => true,
+                        _ => return Err(error),
+                    };
+                    questions.link(node, result.id, present).ok_or(error)?;
+                }
                 accesses.push((write, node, field));
             }
             visit(guard, &frame, block, layout)?;
@@ -110,24 +130,43 @@ pub(super) fn prove<K: Copy>(
                     condition,
                     then_target,
                     else_target,
-                } => match frame.get(*condition) {
-                    Some(Term::Guard(true)) => then_target,
-                    Some(Term::Guard(false)) => else_target,
-                    _ => return Err(edge),
-                },
+                } => {
+                    if frame
+                        .branch(block.id, *condition, &mut questions)
+                        .ok_or(edge)?
+                    {
+                        then_target
+                    } else {
+                        else_target
+                    }
+                }
                 T::Return { values } => {
                     let Some(Term::Address(returned)) = values.first().and_then(|v| frame.get(*v))
                     else {
                         return Err(edge);
                     };
-                    let join = frame.complete(layout, returned).ok_or(edge)?;
-                    if !frame.finish(values) {
+                    let cut = frame.complete(returned).ok_or(edge)?;
+                    if !frame.finish(layout, values) {
+                        // A bad incidence belongs to the original store, even
+                        // though its obligation was discharged at the exit.
+                        for (&(_, node, field), store) in
+                            accesses.iter().filter(|a| a.0).zip(&stores)
+                        {
+                            if !frame.valid_write(layout, node, field) {
+                                return Err(Error::Instruction(VirLocation::Instruction {
+                                    function: f.id,
+                                    block: store.block,
+                                    ordinal: store.index as u64,
+                                }));
+                            }
+                        }
                         return Err(edge);
                     }
                     routes.push(plan::Route {
-                        join,
+                        cut,
                         returned,
                         guard,
+                        questions,
                         probe,
                         exit: block.id,
                         blocks: path,

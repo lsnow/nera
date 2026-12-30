@@ -105,6 +105,16 @@ pub struct PredicateResourceShape {
     pub initialized: Vec<ByteRange>,
 }
 
+impl PredicateResourceShape {
+    fn holds(&self, allocation: &AbstractAllocation) -> bool {
+        allocation.size_bytes() == self.size_bytes
+            && self.initialized.iter().all(|range| {
+                allocation.initialization().classify(*range) == InitializationClass::Initialized
+                    && allocation.valid_value_bytes().contains(*range)
+            })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PredicateError {
     InductiveDefinition(crate::predicate_logic::inductive::DefinitionError),
@@ -1039,7 +1049,11 @@ impl ResourceState {
             return Err(PredicateError::HolderOccupied);
         }
         if let Some(old) = self.predicates.finite.get(&holder) {
-            if old.definition != *definition && !old.can_relink_to(definition) {
+            // A named linked open must be withdrawn by the checked product,
+            // even for one output. A missing cut cannot fall back to Fold.
+            if old.definition != *definition
+                || (old.opening_action.is_some() && old.definition.plain_link_group())
+            {
                 return Err(PredicateError::WrongDeclaration);
             }
             if old.dropping {
@@ -1112,13 +1126,9 @@ impl ResourceState {
             let allocation = self
                 .allocation(id)
                 .ok_or(PredicateError::UnprovedRepresentation)?;
-            if allocation.size_bytes() != shape.size_bytes
+            if !shape.holds(allocation)
                 || allocation.liveness() != LivenessState::Live
                 || (borrowed.is_none() && allocation.ownership() != OwnershipState::Owned)
-                || shape.initialized.iter().any(|r| {
-                    allocation.initialization().classify(*r) != InitializationClass::Initialized
-                        || !allocation.valid_value_bytes().contains(*r)
-                })
             {
                 return Err(PredicateError::UnprovedRepresentation);
             }
@@ -1192,13 +1202,11 @@ impl ResourceState {
             }
         }
         if let Some(old) = self.predicates.finite.get(&holder)
-            && (old.definition != *definition
-                || !old
-                    .resources
-                    .iter()
-                    .map(|r| r.allocation)
-                    .eq(resources.iter().map(|r| r.allocation)))
-            && !(old.can_relink_to(definition) && old.same_owner_group(&resources))
+            && !old
+                .resources
+                .iter()
+                .map(|r| r.allocation)
+                .eq(resources.iter().map(|r| r.allocation))
         {
             return Err(PredicateError::OutstandingCleanup);
         }

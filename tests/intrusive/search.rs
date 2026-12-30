@@ -164,6 +164,89 @@ fn search_conditional_result_keeps_the_selected_owner_and_the_other_live_list() 
 }
 
 #[test]
+fn forwarded_result_moves_never_select_the_disposition_or_create_an_owner() {
+    let p = issue(SEARCH).unwrap();
+    for (key, selected, steps, result) in [(42, 2, 384, 42), (0, 0, 332, 0)] {
+        let src = forwarded_result(FOUND).replace("left,42", &format!("left,{key}"));
+        let proof = application(&src)
+            .verify_caller("found", &[p.root()])
+            .unwrap();
+        assert_eq!(proof.calls().len(), 8);
+        let full = search(SEARCH, &src);
+        let link = full.link_application(&proof, &[], &[&p]).unwrap();
+        link.replay(&full).unwrap();
+        let rt = link.validated_unit().resolve().unwrap();
+        let entry = &link.preview().verification().unwrap().functions()[&rt.runtime().entry];
+        assert!(entry.cfg().closure_audited());
+        let [left, right, take, ..] = entry.summary().call_uses.as_slice() else {
+            panic!()
+        };
+        let input = owners(left, true);
+        assert_eq!(owners(take, false), input);
+        let [world] = take.observation.worlds.as_slice() else {
+            panic!()
+        };
+        let AbstractValue::Pointer(actual) = world.results[0] else {
+            panic!()
+        };
+        assert_eq!(
+            actual.provenance(),
+            AbstractProvenance::Known(input[selected])
+        );
+        let [exit] = entry.cfg().returns() else {
+            panic!()
+        };
+        for id in input.into_iter().chain(owners(right, true)) {
+            let a = exit.state().allocation(id).unwrap();
+            assert_eq!(
+                (a.liveness(), a.ownership()),
+                (LivenessState::Dead, OwnershipState::Unowned)
+            );
+        }
+        let run = nera::interpret(rt.runtime()).unwrap();
+        assert_eq!(run.steps(), steps);
+        assert_eq!(run.values(), [nera::VirRuntimeValue::U64(result)]);
+    }
+}
+
+#[test]
+fn forwarded_result_requires_the_current_token_on_both_arms() {
+    let p = issue(SEARCH).unwrap();
+    let src = forwarded_result(FOUND);
+    for (from, to) in [
+        ("let answer=mid;", "let answer=original;"),
+        ("let mid=original;", "let mid=right;"),
+        ("*answer;", "*mid;"),
+        ("destroy(answer,", "destroy(mid,"),
+        ("let carried=answer;", "let carried=right;"),
+        ("let sealed=carried;", "let sealed=answer;"),
+        ("detach_owner(sealed,h)", "detach_owner(carried,h)"),
+        ("detach_owner(sealed,h)", "detach_owner(sealed,addr)"),
+        ("let item=sealed;", "let item=carried;"),
+        ("let sealed=carried;", "free(carried); let sealed=carried;"),
+        (
+            "let carried=answer;",
+            "let stolen=right; let carried=answer;",
+        ),
+    ] {
+        let bad = src.replace(from, to);
+        assert_ne!(src, bad);
+        assert!(
+            application(&bad)
+                .verify_caller("found", &[p.root()])
+                .is_err(),
+            "{to}"
+        );
+        // Also check the concrete hit. The unused miss arm must still have
+        // a valid first use, not just an attractive concrete successor.
+        assert!(
+            !search(SEARCH, &bad).verify("found").unwrap().is_checked(),
+            "{to}"
+        );
+    }
+}
+
+#[test]
 fn search_repeated_removal_uses_current_membership_not_the_key_or_the_old_order() {
     for (src, key, second, answer) in [
         (SEARCH, 42, Case::ThereMiss, 43),

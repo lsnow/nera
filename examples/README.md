@@ -316,13 +316,24 @@ matching interior node, the order of the remaining list and insertion after
 the destination root. These are optional checks of the implementation, not
 assumptions used to verify the client.
 
-The [list variants](../tests/support/intrusive.rs) illustrate two distinctions:
+The [list variants](../tests/support/intrusive.rs) illustrate how the verifier
+identifies the selected node:
 
 - `two_words` reads both `key` and `rank`. Changing only the comparison can
   select a different original node even when the program still returns `42`.
+- `early_comparison` computes the match before checking the next link. Even
+  if the tail matches, the search must leave it in place.
+- `shared_take` returns through one local variable. The five paths still
+  have separate obligations for the returned owner and its attached list.
 - `shared_insert` puts the final attach and return after the conditional.
   With a successor, the inserted member must first take ownership of the old
   suffix. Without one, it becomes the tail. Both paths need separate proofs.
+
+The [selector examples](../tests/support/segment_choices.rs) use a key returned
+by a separate list destructor. With interior keys `11` and `42`, an unknown
+`u64` key gives five intervals: below `11`, exactly `11`, between the keys,
+exactly `42`, and above `42`. The verifier checks both hits and all three
+misses. At runtime only one search runs.
 
 Other provider/client pairs in the same directory illustrate the protocol:
 
@@ -361,6 +372,20 @@ but an unrelated fold cannot interrupt the exchange.
 ```sh
 cargo run --bin nera -- verify tests/support/fold-components.nera
 ```
+
+In [binder](../tests/support/binder.nera), `start` creates one header and two
+pages. All three store `14`. `flip` must return the same header and exchange
+the original pages. The [reader](../tests/support/reader.nera) calls `close`
+to release all three and return `42`. The sum alone cannot prove the swap.
+
+```sh
+d=tests/support
+cargo run --bin nera -- verify --module binder=$d/binder.nera --module reader=$d/reader.nera --entry reader::main
+```
+
+[Typed regrouping](../tests/support/fold-typed.nera) shows why a page cannot
+replace a header of the same size. The [branching variants](../tests/support/branched_binder.rs)
+exercise distinct sets of owners that reach a shared return instruction.
 
 See [finite package delivery](../docs/language-spec.md#finite-package-delivery)
 for the declaration rules and the distinction between issuance and closed

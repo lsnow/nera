@@ -213,6 +213,45 @@ fn standalone_provider_checks_source_field_names_without_strengthening_the_inter
 }
 
 #[test]
+fn demanded_branches_preserve_first_internal_only_for_the_real_comparison() {
+    for lib in [
+        early_comparison(RELOCATE),
+        early_comparison(&shared_take(RELOCATE)),
+    ] {
+        let v = rehome(&lib, REHOME_MATCH).verify("rehome").unwrap();
+        extraction(&v, "take", key(&v));
+        let ordered = lib.replace("item.key==key", "key<=item.key");
+        let v = rehome(&ordered, REHOME_MATCH).verify("rehome").unwrap();
+        assert_eq!(
+            verify(
+                &v,
+                id(&v, "take"),
+                &SequenceSpec::first_internal(key(&v)),
+                &mut LogicBudget::default()
+            ),
+            Err(SequenceError::Unsupported)
+        );
+    }
+    let lib = ENCLOSED
+        .replace(
+            "let right=item.next;",
+            "let hit=target==middle; let right=item.next;",
+        )
+        .replace("if middle==target {", "if hit {");
+    let s = CompilerSession::new(db(&[("enclosed", &lib)]), Default::default()).unwrap();
+    let p = s.verify_provider("enclosed").unwrap();
+    let report = s
+        .verify_provider_sequence(
+            &p,
+            "take",
+            SequenceSpec::first_internal(Selector::Address),
+            &mut LogicBudget::default(),
+        )
+        .unwrap();
+    assert_eq!(report.equations.len(), 5);
+}
+
+#[test]
 fn ordered_word_selection_does_not_prove_first_equal_even_on_a_coincident_hit() {
     for test in ["item.key<key", "item.key>=key"] {
         let lib = RELOCATE.replace("item.key==key", test);

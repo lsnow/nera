@@ -222,6 +222,13 @@ consecutive `fold` operations can exchange owners between packages while
 leaving an unrelated owner untouched. The order of these proof steps does
 not determine which owners the library must return.
 
+In [binder and reader](examples/README.md#finite-package-delivery), two pages
+store identical values. The library must still swap the original pages, keep
+its header and release all three objects without freeing the caller's storage.
+For [recursive list removal](examples/README.md#opaque-lists-across-modules),
+several keys can lead to the same return instruction. The verifier checks
+which node each path delivers before merging the results.
+
 The [dynamic region examples](examples/README.md#dynamic-regions) borrow
 multiple parts of the same allocation for writing. They cover adjacent or
 separated slices, blocks, matrix rows and columns, three-way scatter/gather,
@@ -455,7 +462,8 @@ and [composition](tools/xtask/src/stage9rii_matrix.txt) selections check exact
 Cargo targets and test names. Missing, duplicate or ignored tests fail the check. These
 samples do not replace `check-rust` or independently certify the verifier.
 Direct application linking now checks [resource conservation](src/verifier/resource/algebra.rs)
-for supported package splits, merges and subtree transfers. Separate Rust APIs
+for supported package operations, list removal and reinsertion, and subtree
+transfers. Separate Rust APIs
 also check local edits to multiple link groups. Neither a report nor a raw
 link grants access. See [examples and limits](examples/README.md#resource-conservation).
 

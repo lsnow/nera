@@ -190,8 +190,28 @@ impl TransferBuilder<'_> {
                             ]
                         };
                         if let Knowledge::Known(alternatives) = &summary.normal_returns {
+                            // A complete retirement has one checked physical post-state.
+                            // Preserve its alternative scalar answers, not just their hull:
+                            // they can choose different owners at a subsequent call. Never
+                            // use an answer to infer which retirement occurred or skip one.
+                            let split = summary::inductive::split_retirement(summary, values[0]);
                             for (alternative, body) in alternatives.iter().enumerate() {
                                 for world in &body.worlds {
+                                    let mut actual = values.clone();
+                                    if split {
+                                        let summary::SummaryValue::Word { interval, .. } =
+                                            world.values[0].value
+                                        else {
+                                            return Err(TransferError::InvalidDerivedRange);
+                                        };
+                                        actual[0] = AbstractValue::U64(interval);
+                                        let mut case = returned.clone();
+                                        *case
+                                            .value_mut(results[0].id)
+                                            .ok_or(TransferError::InvalidDerivedRange)? = actual[0];
+                                        self.cases.get_or_insert_with(Vec::new).push(case);
+                                        self.exits.push(world.return_evidence);
+                                    }
                                     worlds.push(WorldInstantiation {
                                         entry_links: Vec::new(),
                                         exit_links: Vec::new(),
@@ -222,7 +242,7 @@ impl TransferBuilder<'_> {
                                         }))
                                         .collect(),
                                         effects: world.effects.clone(),
-                                        results: values.clone(),
+                                        results: actual,
                                     });
                                 }
                             }

@@ -306,6 +306,562 @@ fn converged_insert_preserves_both_cuts_and_requires_reissue() {
     }
 }
 
+#[path = "../support/segment_choices.rs"]
+mod choices;
+
+#[test]
+fn segment_choices_pair_every_selected_cut_and_reinsert_the_right_receipt() {
+    use nera::verifier::summary::transition::{Frame, observe};
+    let original = provider("relocate", LIST);
+    let (_, app) = choices::pair(11, 42);
+    let local = caller("rehome", &app, "main");
+    let proof = local.verify_caller("rehome", &[original.root()]).unwrap();
+    for (last, base, exits, steps, value) in [
+        (11, 42, vec![4, 2, 3, 2, 2, 2], 365, 2),
+        (42, 11, vec![2, 4, 2, 3, 2, 2], 463, 42),
+        (100, 42, vec![4, 3, 3, 2, 2], 338, 0),
+        (42, 100, vec![3, 4, 3, 2, 2], 463, 42),
+    ] {
+        let (lib, _) = choices::pair(last, base);
+        let p = provider("relocate", &lib);
+        assert_eq!(proof.check_reuse(&local, &[p.root()]), Ok(ReuseKind::Exact));
+        let full = intrusive::rehome(&lib, &app);
+        assert!(matches!(
+            full.link_application(&proof, &[], &[&original]),
+            Err(LinkError::Input(_))
+        ));
+        let link = full.link_application(&proof, &[], &[&p]).unwrap();
+        let audit = link.checked_protocols().unwrap();
+        let replay = link
+            .replay_protocols(&full, &mut LogicBudget::default())
+            .unwrap();
+        let two_hits = exits.len() == 6;
+        assert_eq!(
+            (audit.sites, audit.unreachable, link.delivery_steps()),
+            (15, 3, 41)
+        );
+        assert_eq!(
+            (audit.observations, audit.logic_steps, replay.logic_steps),
+            if two_hits {
+                (17, 384, 99)
+            } else {
+                (15, 304, 95)
+            }
+        );
+        assert_eq!(
+            audit.conservation.values().copied().collect::<Vec<_>>(),
+            if two_hits {
+                [(2, 78), (6, 233)]
+            } else {
+                [(1, 39), (5, 196)]
+            }
+        );
+        let v = link.preview();
+        assert_eq!(
+            v.counts().unwrap().total(),
+            if two_hits { 1613 } else { 1582 }
+        );
+        let bodies = v.verification().unwrap().functions();
+        let main = &bodies[&transitions::id(v, "rehome::main")];
+        assert!(main.cfg().loop_blocks().is_empty() && main.cfg().closure_audited());
+        let first = main
+            .summary()
+            .call_uses
+            .iter()
+            .find(|c| c.symbol == "relocate::destroy")
+            .unwrap();
+        let answers = first
+            .observation
+            .worlds
+            .iter()
+            .map(|w| w.results[0])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            answers,
+            [base, last].map(|n| AbstractValue::U64(U64Interval::exact(n)))
+        );
+        let take = observe(v, transitions::id(v, "relocate::take")).unwrap();
+        let insert = observe(v, transitions::id(v, "relocate::insert")).unwrap();
+        let calls = &take.applications;
+        assert_eq!(
+            calls
+                .iter()
+                .map(|a| a.instance.return_evidence)
+                .collect::<Vec<_>>(),
+            exits
+        );
+        assert_eq!(calls[0].site, calls[1].site);
+        assert_eq!([calls[0].case_ordinal, calls[1].case_ordinal], [0, 1]);
+        assert_ne!(calls[0].instance.results, calls[1].instance.results);
+        assert!(
+            calls
+                .iter()
+                .chain(&insert.applications)
+                .all(|a| matches!(&a.frame,Frame::Compared{changed,..} if changed.is_empty()))
+        );
+        if two_hits {
+            let [a, b] = insert.applications.as_slice() else {
+                panic!()
+            };
+            assert_eq!(a.site, b.site);
+            assert_eq!([a.case_ordinal, b.case_ordinal], [0, 1]);
+            assert_eq!(a.instance.results, b.instance.results);
+            assert_ne!(a.instance.resources, b.instance.resources);
+        }
+        link.replay(&full).unwrap();
+        let run = interpret(link.validated_unit().resolve().unwrap().runtime()).unwrap();
+        assert_eq!(run.steps(), steps);
+        assert_eq!(run.values(), [VirRuntimeValue::U64(value)]);
+    }
+}
+
+#[test]
+fn forwarded_result_keeps_each_cut_and_receipt_through_real_reinsertion() {
+    use nera::verifier::summary::transition::observe;
+    let app = intrusive::forwarded_choices();
+    let local = caller("rehome", &app, "main");
+    let original = provider("relocate", LIST);
+    let proof = local.verify_caller("rehome", &[original.root()]).unwrap();
+    for (last, base, first, count, result) in [
+        (11, 42, [4, 2], 2, 2),
+        (42, 11, [2, 4], 2, 42),
+        (100, 42, [4, 3], 1, 0),
+    ] {
+        let (lib, _) = choices::pair(last, base);
+        let p = provider("relocate", &lib);
+        assert_eq!(proof.check_reuse(&local, &[p.root()]), Ok(ReuseKind::Exact));
+        let full = intrusive::rehome(&lib, &app);
+        let link = full.link_application(&proof, &[], &[&p]).unwrap();
+        link.replay(&full).unwrap();
+        let v = link.preview();
+        let take = observe(v, transitions::id(v, "relocate::take")).unwrap();
+        let insert = observe(v, transitions::id(v, "relocate::insert")).unwrap();
+        let [a, b, ..] = take.applications.as_slice() else {
+            panic!()
+        };
+        assert_eq!(a.site, b.site);
+        assert_eq!(
+            [a.instance.return_evidence, b.instance.return_evidence],
+            first
+        );
+        assert_eq!(insert.applications.len(), count);
+        if let [a, b] = insert.applications.as_slice() {
+            assert_eq!(a.instance.results, b.instance.results);
+            assert_ne!(a.instance.resources, b.instance.resources);
+        }
+        let x = interpret(link.validated_unit().resolve().unwrap().runtime()).unwrap();
+        assert_eq!(x.values(), [VirRuntimeValue::U64(result)]);
+    }
+}
+
+#[test]
+fn selector_cells_cover_one_input_with_two_distinct_hits_and_three_misses() {
+    use nera::verifier::summary::transition::{Frame, observe};
+    let original = provider("relocate", LIST);
+    let (_, app) = choices::interval(0);
+    let local = caller("rehome", &app, "main");
+    let proof = local.verify_caller("rehome", &[original.root()]).unwrap();
+    for (key, steps, result) in [(0, 341, 0), (11, 368, 2), (42, 466, 42), (u64::MAX, 341, 0)] {
+        let (lib, _) = choices::interval(key);
+        let p = provider("relocate", &lib);
+        assert_eq!(proof.check_reuse(&local, &[p.root()]), Ok(ReuseKind::Exact));
+        let full = intrusive::rehome(&lib, &app);
+        assert!(matches!(
+            full.link_application(&proof, &[], &[&original]),
+            Err(LinkError::Input(_))
+        ));
+        let link = full.link_application(&proof, &[], &[&p]).unwrap();
+        let q = link.checked_protocols().unwrap();
+        assert_eq!(
+            (q.sites, q.unreachable, q.observations, q.logic_steps),
+            (15, 1, 20, 569)
+        );
+        assert_eq!(
+            q.conservation.values().copied().collect::<Vec<_>>(),
+            [(2, 78), (10, 412)]
+        );
+        let v = link.preview();
+        let main = &v.verification().unwrap().functions()[&transitions::id(v, "rehome::main")];
+        assert!(main.cfg().closure_audited());
+        let input = &main
+            .summary()
+            .call_uses
+            .iter()
+            .filter(|c| c.symbol == "relocate::take")
+            .nth(1)
+            .unwrap()
+            .observation;
+        assert_eq!(
+            input.arguments[2].1,
+            Some(AbstractValue::U64(U64Interval::unknown()))
+        );
+        let take = observe(v, transitions::id(v, "relocate::take")).unwrap();
+        let first = &take.applications[..6];
+        assert!(first.iter().all(|a| a.site == first[0].site
+            && matches!(&a.frame,Frame::Compared{changed,..} if changed.is_empty())));
+        assert_eq!(
+            first
+                .iter()
+                .map(|a| (a.case_ordinal, a.instance.return_evidence))
+                .collect::<Vec<_>>(),
+            [(0, 4), (1, 3), (1, 2), (1, 3), (1, 4), (1, 3)]
+        );
+        assert_eq!(first[1].instance, first[3].instance);
+        assert_eq!(first[1].instance, first[5].instance);
+        assert_ne!(first[2].instance.results, first[4].instance.results);
+        let insert = observe(v, transitions::id(v, "relocate::insert")).unwrap();
+        let [a, b] = insert.applications.as_slice() else {
+            panic!()
+        };
+        assert_ne!(a.instance.resources, b.instance.resources);
+        assert_eq!(a.instance.results, b.instance.results);
+        link.replay(&full).unwrap();
+        assert_eq!(
+            link.replay_protocols(&full, &mut LogicBudget::default())
+                .unwrap()
+                .logic_steps,
+            105
+        );
+        let x = interpret(link.validated_unit().resolve().unwrap().runtime()).unwrap();
+        assert_eq!(x.steps(), steps);
+        assert_eq!(x.values(), [VirRuntimeValue::U64(result)]);
+    }
+}
+
+#[test]
+fn selector_cells_never_drop_a_miss_an_earlier_hit_or_a_budget_failure() {
+    let (lib, app) = choices::interval(42);
+    for bad in [
+        app.replace("return 0;", "assert false; return 0;"),
+        app.replace("return 2;", "assert false; return 2;"),
+        app.replace(
+            "let changed=insert(right,item);",
+            "assert key==42; let changed=insert(right,item);",
+        ),
+    ] {
+        assert!(
+            !intrusive::rehome(&lib, &bad)
+                .verify("rehome")
+                .unwrap()
+                .is_checked()
+        );
+    }
+    // Five cases suffice for the provider, but not seven scalar cells.
+    let (lib, app) = choices::three(11, 78);
+    let reduced = CompilerSession::modules(
+        db(&[("relocate", &lib), ("rehome", &app)]),
+        nera::session::SessionRequest {
+            analysis: CfgAnalysisConfig {
+                max_guarded_cases_per_block: 5,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        "rehome::main",
+    )
+    .unwrap()
+    .verify("rehome")
+    .unwrap();
+    assert!(!reduced.is_checked());
+    let main =
+        &reduced.verification().unwrap().functions()[&transitions::id(&reduced, "rehome::main")];
+    let call = main
+        .summary()
+        .call_uses
+        .iter()
+        .filter(|c| c.symbol == "relocate::take")
+        .nth(1)
+        .unwrap();
+    assert!(call.observation.worlds.is_empty());
+    assert!(call.observation.mapping_loss.is_some());
+    assert!(call.observation.dependency.is_some());
+}
+
+#[test]
+fn selector_cells_keep_repeated_deep_hits_distinct_and_stop_at_the_first_equal_key() {
+    use nera::verifier::summary::transition::observe;
+    for (first, third, expected, steps, result) in [
+        (0, u64::MAX, [2, 3, 4, 3, 4], 395, 2),
+        (11, 11, [3, 2, 3, 4, 3], 400, 0),
+    ] {
+        let (lib, app) = choices::three(first, third);
+        let p = provider("relocate", &lib);
+        let a = caller("rehome", &app, "main")
+            .verify_caller("rehome", &[p.root()])
+            .unwrap();
+        let full = intrusive::rehome(&lib, &app);
+        let link = full.link_application(&a, &[], &[&p]).unwrap();
+        let v = link.preview();
+        let take = observe(v, transitions::id(v, "relocate::take")).unwrap();
+        let row = &take.applications[1..6];
+        assert_eq!(
+            row.iter()
+                .map(|a| a.instance.return_evidence)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(
+            row.iter()
+                .all(|a| a.site == row[0].site && a.case_ordinal == 1)
+        );
+        if first == 0 {
+            assert_ne!(row[2].instance.results, row[4].instance.results);
+        }
+        let x = interpret(link.validated_unit().resolve().unwrap().runtime()).unwrap();
+        assert_eq!(x.steps(), steps);
+        assert_eq!(x.values(), [VirRuntimeValue::U64(result)]);
+    }
+}
+
+#[test]
+fn segment_choices_cannot_select_one_favorable_answer_or_invent_a_receipt() {
+    let (lib, app) = choices::pair(42, 11);
+    let reduced = CompilerSession::modules(
+        db(&[("relocate", &lib), ("rehome", &app)]),
+        nera::session::SessionRequest {
+            analysis: CfgAnalysisConfig {
+                max_guarded_cases_per_block: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        "rehome::main",
+    )
+    .unwrap()
+    .verify("rehome")
+    .unwrap();
+    assert!(!reduced.is_checked());
+    let p = provider("relocate", &lib);
+    for bad in [
+        app.replace(
+            "match take(left,key)",
+            "assert key==42; match take(left,key)",
+        ),
+        app.replace("insert(right,item)", "insert(right,rest)"),
+        app.replace("free(another);", "assert false; free(another);"),
+    ] {
+        assert!(
+            caller("rehome", &bad, "main")
+                .verify_caller("rehome", &[p.root()])
+                .is_err()
+        );
+        assert!(
+            !intrusive::rehome(&lib, &bad)
+                .verify("rehome")
+                .unwrap()
+                .is_checked()
+        );
+    }
+}
+
+#[test]
+fn demanded_branches_do_not_turn_an_evaluated_tail_comparison_into_a_hit() {
+    use nera::{
+        session::{LinkError, ReuseKind},
+        verifier::summary::transition::observe,
+    };
+    let (lib, app) = choices::interval(0);
+    let old = provider("relocate", &lib);
+    let local = caller("rehome", &app, "main");
+    let proof = local.verify_caller("rehome", &[old.root()]).unwrap();
+    for source in [lib.clone(), intrusive::shared_take(&lib)] {
+        let src = intrusive::early_comparison(&source);
+        let p = provider("relocate", &src);
+        assert_eq!(proof.check_reuse(&local, &[p.root()]), Ok(ReuseKind::Exact));
+        let full = intrusive::rehome(&src, &app);
+        assert!(matches!(
+            full.link_application(&proof, &[], &[&old]),
+            Err(LinkError::Input(_))
+        ));
+        let linked = full.link_application(&proof, &[], &[&p]).unwrap();
+        let v = linked.preview();
+        let t = observe(v, transitions::id(v, "relocate::take")).unwrap();
+        assert!(
+            t.applications[1..6]
+                .iter()
+                .map(|c| c.instance.return_evidence)
+                .eq([3, 2, 3, 4, 3])
+        );
+        let report = linked.checked_protocols().unwrap();
+        assert_eq!((report.observations, report.logic_steps), (20, 569));
+        assert_eq!(
+            linked
+                .replay_protocols(&full, &mut LogicBudget::default())
+                .unwrap()
+                .logic_steps,
+            105
+        );
+        linked.replay(&full).unwrap();
+        // Both ends store 0. The first and last are not candidates.
+        assert_eq!(
+            interpret(linked.validated_unit().resolve().unwrap().runtime())
+                .unwrap()
+                .values(),
+            [VirRuntimeValue::U64(0)]
+        );
+    }
+    let src = intrusive::early_comparison(&lib);
+    for (from, to) in [
+        ("if right==end", "if found"),
+        ("if found {", "if right!=end {"),
+        ("let found=item.key==key;", "let found=root.key==key;"),
+        ("let found=item.key==key;", "let found=item.key!=key;"),
+        (
+            "let answer=take(item,key);",
+            "let answer=take(item,item.key);",
+        ),
+    ] {
+        assert!(src.contains(from));
+        assert!(
+            sign("relocate", &src.replacen(from, to, 1)).is_err(),
+            "{to}"
+        );
+    }
+    let ordered = src.replace("item.key==key", "item.key<=key");
+    assert!(
+        intrusive::rehome(&ordered, &app)
+            .verify("rehome")
+            .unwrap()
+            .is_checked()
+    );
+    assert!(
+        format!("{:?}", sign("relocate", &ordered).unwrap_err())
+            .contains("incompatible segment selector")
+    );
+}
+
+#[test]
+fn deferred_cuts_keep_five_owner_chains_through_one_take_return() {
+    use nera::{
+        session::{LinkError, ReuseKind},
+        verifier::summary::transition::{Destination, observe},
+    };
+    let (lib, app) = choices::three(0, u64::MAX);
+    let old = provider("relocate", &lib);
+    let c = caller("rehome", &app, "main");
+    let a = c.verify_caller("rehome", &[old.root()]).unwrap();
+    let src = intrusive::shared_take(&lib);
+    let p = provider("relocate", &src);
+    assert_eq!(a.check_reuse(&c, &[p.root()]), Ok(ReuseKind::Exact));
+    let full = intrusive::rehome(&src, &app);
+    assert!(matches!(
+        full.link_application(&a, &[], &[&old]),
+        Err(LinkError::Input(_))
+    ));
+    let linked = full.link_application(&a, &[], &[&p]).unwrap();
+    let v = linked.preview();
+    let t = observe(v, transitions::id(v, "relocate::take")).unwrap();
+    assert_eq!(t.outcomes.len(), 5);
+    for (i, o) in t.outcomes.iter().enumerate() {
+        assert_eq!(o.exit.block(), t.outcomes[0].exit.block());
+        assert_eq!((o.exit.case_ordinal(), o.world.return_evidence), (i, i));
+        assert_eq!(
+            o.destinations
+                .values()
+                .any(|d| matches!(d, Destination::Carried { .. })),
+            matches!(i, 2 | 4)
+        );
+    }
+    let cells = &t.applications[1..6];
+    assert!(
+        cells
+            .iter()
+            .map(|c| c.instance.return_evidence)
+            .eq([2, 3, 4, 3, 4])
+    );
+    assert_ne!(cells[2].instance.results, cells[4].instance.results);
+    assert_eq!(linked.checked_protocols().unwrap().logic_steps, 735);
+    linked.replay(&full).unwrap();
+    assert_eq!(
+        interpret(linked.validated_unit().resolve().unwrap().runtime())
+            .unwrap()
+            .values(),
+        [VirRuntimeValue::U64(2)]
+    );
+    for (from, to) in [
+        ("output.next=right;", "output.next=middle;"),
+        ("item.prev=end;", "item.prev=a;"),
+        ("next.prev=a;", ""),
+        ("attach_owner(output,next);", ""),
+        (
+            "attach_owner(answer,output);",
+            "attach_owner(output,answer);",
+        ),
+    ] {
+        assert!(src.contains(from));
+        assert!(sign("relocate", &src.replacen(from, to, 1)).is_err());
+    }
+}
+
+#[test]
+fn recovered_envelopes_allow_reordered_stores_but_not_a_different_carrier_or_link() {
+    use nera::{
+        session::{LinkError, ReuseKind},
+        verifier::summary::{
+            ResourceName,
+            transition::{Destination, observe},
+        },
+    };
+    let (lib, app) = choices::three(0, u64::MAX);
+    let old = provider("relocate", &lib);
+    let c = caller("rehome", &app, "main");
+    let a = c.verify_caller("rehome", &[old.root()]).unwrap();
+    let writes = "root.next=right; next.prev=a;\n        item.prev=end; item.next=end;";
+    assert!(lib.contains(writes));
+    let src = intrusive::shared_insert(&lib.replace(
+        writes,
+        "item.next=end; next.prev=a; item.prev=end; root.next=right;",
+    ));
+    let p = provider("relocate", &src);
+    let full = intrusive::rehome(&src, &app);
+    assert_eq!(a.check_reuse(&c, &[p.root()]), Ok(ReuseKind::Exact));
+    assert!(matches!(
+        full.link_application(&a, &[], &[&old]),
+        Err(LinkError::Input(_))
+    ));
+    let linked = full.link_application(&a, &[], &[&p]).unwrap();
+    let v = linked.preview();
+    let t = observe(v, transitions::id(v, "relocate::take")).unwrap();
+    let root = ResourceName::Input {
+        parameter: 0,
+        payload_offsets: vec![],
+    };
+    let child = ResourceName::InductiveChild { parameter: 0 };
+    let mut carried = 0;
+    for o in &t.outcomes {
+        match o.destinations[&root] {
+            Destination::Returned { .. } => assert_eq!(o.destinations.len(), 1),
+            Destination::Carried { by } => {
+                assert_eq!(by, &child);
+                assert!(matches!(
+                    o.destinations[&child],
+                    Destination::Returned { .. }
+                ));
+                carried += 1;
+            }
+            _ => panic!(),
+        }
+    }
+    assert_eq!((t.outcomes.len(), carried), (5, 2));
+    assert_eq!(linked.checked_protocols().unwrap().observations, 25);
+    linked.replay(&full).unwrap();
+    assert_eq!(
+        interpret(linked.validated_unit().resolve().unwrap().runtime())
+            .unwrap()
+            .values(),
+        [VirRuntimeValue::U64(2)]
+    );
+    for (from, to) in [
+        ("next.prev=a;", "next.prev=middle;"),
+        ("item.next=end;", "item.next=right;"),
+        ("attach_owner(item,root);", "attach_owner(root,item);"),
+        ("attach_owner(answer,root);", "attach_owner(root,answer);"),
+    ] {
+        assert!(src.contains(from));
+        assert!(sign("relocate", &src.replacen(from, to, 1)).is_err());
+    }
+}
+
 #[test]
 fn direct_delivery_checks_all_five_private_cuts_and_both_attachment_frontiers() {
     use nera::verifier::summary::transition::observe;
@@ -445,9 +1001,86 @@ fn an_exact_tail_call_cannot_reissue_a_structured_delivery_as_a_relay() {
 }
 
 #[test]
+fn typed_delivery_binds_the_originals_in_both_buffer_orders_and_every_close_exit() {
+    let lib = include_str!("../support/binder.nera");
+    let reader = include_str!("../support/reader.nera");
+    let old = provider("binder", lib);
+    let customer = caller("reader", reader, "main");
+    let app = customer.verify_caller("reader", &[old.root()]).unwrap();
+    assert_eq!(app.calls().len(), 3);
+    // Even identical page contents do not permit the identity permutation.
+    let wrong = lib
+        .replace("result.x == s.y;", "result.x == s.x;")
+        .replace("result.y == s.x;", "result.y == s.y;");
+    assert!(sign("binder", &wrong).is_err());
+    let changed = lib.replace(
+        "let b=alloc<Page>(1); let c=alloc<Page>(1);",
+        "let c=alloc<Page>(1); let b=alloc<Page>(1);",
+    );
+    let new = provider("binder", &changed);
+    assert_eq!(
+        app.check_reuse(&customer, &[new.root()]),
+        Ok(ReuseKind::Exact)
+    );
+    let full = CompilerSession::modules(
+        db(&[("binder", &changed), ("reader", reader)]),
+        Default::default(),
+        "reader::main",
+    )
+    .unwrap();
+    assert!(matches!(
+        full.link_application(&app, &[], &[&old]),
+        Err(LinkError::Input(_))
+    ));
+    let linked = full.link_application(&app, &[], &[&new]).unwrap();
+    assert_eq!(linked.delivery_steps(), new.protocol_steps());
+    assert!(linked.delivery_steps() > 0);
+    linked.replay(&full).unwrap();
+    let x = interpret(linked.validated_unit().resolve().unwrap().runtime()).unwrap();
+    assert_eq!(x.values(), [VirRuntimeValue::U64(42)]);
+}
+
+#[test]
+fn equal_close_results_still_require_each_private_retirement_without_a_redistribution() {
+    let original = include_str!("../support/binder.nera");
+    let lib = original.replace("return answer;", "return 42;");
+    let reader = "module reader; use binder::Stack; use binder::start; use binder::close; fn main()->u64 {let a=start(); let b=start(); let x=close(a); let y=close(b); return y;}";
+    let signed = provider("binder", &lib);
+    let customer = caller("reader", reader, "main");
+    let app = customer.verify_caller("reader", &[signed.root()]).unwrap();
+    let full = CompilerSession::modules(
+        db(&[("binder", &lib), ("reader", reader)]),
+        Default::default(),
+        "reader::main",
+    )
+    .unwrap();
+    let link = full.link_application(&app, &[], &[&signed]).unwrap();
+    let report = link.checked_protocols().unwrap();
+    assert_eq!((report.sites, report.observations), (4, 4));
+    let costs = report
+        .conservation
+        .iter()
+        .map(|(key, n)| {
+            let InterfaceDeclarationIdentity::Named { name, .. } = key else {
+                panic!()
+            };
+            (name.as_str(), *n)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(costs, [("close", (2, 144)), ("start", (2, 46))]);
+    link.replay(&full).unwrap();
+    assert_eq!(
+        interpret(link.validated_unit().resolve().unwrap().runtime())
+            .unwrap()
+            .values(),
+        [VirRuntimeValue::U64(42)]
+    );
+}
+
+#[test]
 fn issued_equations_replay_on_the_closed_abi_not_the_provider_numbering() {
     let p = provider("splice", LIB);
-    assert_eq!(p.protocol_steps(), 31);
+    assert_eq!(p.protocol_steps(), 83);
     let c = caller("exchange", APP, "main");
     let a = c.verify_caller("exchange", &[p.root()]).unwrap();
     let old = a.replay_protocols(&mut LogicBudget::default()).unwrap();
@@ -474,13 +1107,13 @@ fn issued_equations_replay_on_the_closed_abi_not_the_provider_numbering() {
         Err(LinkError::Input(_))
     ));
     let linked = full.link_application(&a, &[], &[&fresh]).unwrap();
-    assert_eq!(linked.delivery_steps(), 31);
+    assert_eq!(linked.delivery_steps(), 83);
     let audit = linked.checked_protocols().unwrap();
     assert_eq!(
         (audit.sites, audit.unreachable, audit.observations),
         (8, 0, 8)
     );
-    assert_eq!(audit.conservation.values().map(|x| x.0).sum::<usize>(), 3);
+    assert_eq!(audit.conservation.values().map(|x| x.0).sum::<usize>(), 8);
     linked.replay(&full).unwrap();
     assert_eq!(
         interpret(linked.validated_unit().resolve().unwrap().runtime())
@@ -503,7 +1136,7 @@ fn a_reversed_joint_fold_is_not_a_reversed_delivery() {
     );
     assert_ne!(reverse, LIB);
     let fresh = provider("splice", &reverse);
-    assert_eq!(fresh.protocol_steps(), 31);
+    assert_eq!(fresh.protocol_steps(), 83);
     assert_eq!(
         application.check_reuse(&customer, &[fresh.root()]),
         Ok(ReuseKind::Exact)
@@ -526,7 +1159,7 @@ fn a_reversed_joint_fold_is_not_a_reversed_delivery() {
             report.logic_steps,
             linked.delivery_steps()
         ),
-        (8, 871, 31)
+        (8, 1016, 83)
     );
     linked.replay(&full).unwrap();
     assert_eq!(
@@ -620,7 +1253,7 @@ fn a_single_product_can_prove_a_different_permutation_but_not_by_value() {
     let correct = format!(
         "{lib}\ndelivery rotate {{ result.head == q.head; result.last == q.first; result.first == q.last; }}"
     );
-    assert_eq!(provider("chain", &correct).protocol_steps(), 11);
+    assert_eq!(provider("chain", &correct).protocol_steps(), 61);
     let wrong = format!(
         "{lib}\ndelivery rotate {{ result.head == q.head; result.last == q.last; result.first == q.first; }}"
     );

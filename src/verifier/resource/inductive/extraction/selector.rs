@@ -60,6 +60,18 @@ impl Probe {
         Some(Self { operand, predicate })
     }
 
+    fn word(self, input: &ResourceState, member: AbstractPointer) -> Option<U64Interval> {
+        let (Operand::Word(_, access, range), AbstractProvenance::Known(id)) =
+            (self.operand, member.provenance())
+        else {
+            return None;
+        };
+        let AbstractValue::U64(value) = input.allocation(id)?.scalar_content(range, access)? else {
+            return None;
+        };
+        Some(value)
+    }
+
     pub(super) fn accepts(
         self,
         input: &ResourceState,
@@ -72,15 +84,8 @@ impl Probe {
             {
                 current_address_equality(input, member, p)
             }
-            (Operand::Word(_, access, range), AbstractValue::U64(word)) => {
-                let AbstractProvenance::Known(id) = member.provenance() else {
-                    return None;
-                };
-                let AbstractValue::U64(value) =
-                    input.allocation(id)?.scalar_content(range, access)?
-                else {
-                    return None;
-                };
+            (Operand::Word(..), AbstractValue::U64(word)) => {
+                let value = self.word(input, member)?;
                 use crate::verifier::AbstractBool::*;
                 match crate::verifier::transfer::compare_intervals(self.predicate, value, word) {
                     True => Some(true),
@@ -93,6 +98,53 @@ impl Probe {
     }
 }
 
+// Propose scalar cells, never a cut or an owner. A decided hit stops the
+// scan for that cell. Each cell still goes through the ordinary transfer
+// and the independent first-match check; coverage is checked separately.
+impl Probe {
+    pub(super) fn cells(
+        self,
+        input: &ResourceState,
+        members: &[&InductiveInstance],
+        target: U64Interval,
+        limit: usize,
+        budget: &mut LogicBudget,
+    ) -> Result<Vec<U64Interval>, Error> {
+        charge(budget, members.len())?;
+        let mut cells = vec![(target, false)];
+        for node in members.iter().skip(1).take(members.len().saturating_sub(2)) {
+            if cells.iter().all(|(_, done)| *done) {
+                break;
+            }
+            let member = node.construction.step().ok_or(Error::Profile)?.pointer;
+            charge(budget, cells.len())?;
+            let mut next = Vec::new();
+            for (cell, done) in cells {
+                let test = |r| self.accepts(input, member, AbstractValue::U64(r));
+                if done {
+                    next.push((cell, true));
+                } else if let Some(hit) = test(cell) {
+                    next.push((cell, hit));
+                } else {
+                    let pivot = self
+                        .word(input, member)
+                        .and_then(|v| v.exact_value())
+                        .filter(|v| cell.contains(*v))
+                        .ok_or(Error::Profile)?;
+                    for part in cell.comparison_cells(pivot, self.predicate) {
+                        next.push((part, test(part).ok_or(Error::Profile)?));
+                    }
+                }
+                if next.len() > limit {
+                    return Err(Error::Budget);
+                }
+            }
+            cells = next;
+        }
+        Ok(cells.into_iter().map(|(r, _)| r).collect())
+    }
+}
+
 // This pass sees the actual load observations and traversed edges, not the
 // symbolic Frame. Forward only known SSA origins through block parameters.
 #[derive(Clone, Copy)]
@@ -100,7 +152,7 @@ enum Origin {
     Input,
     Cell(VirFieldId, VirMemoryAccess, u64),
     Member(Operand),
-    Comparison(Probe, bool),
+    Comparison(VirValueId, bool),
 }
 
 impl Trace {
@@ -109,16 +161,17 @@ impl Trace {
         blocks: &BTreeMap<VirBlockId, &crate::VirBasicBlock>,
         source: VirValueId,
         memory: &VirMemorySchema,
-        case: Case,
-        expected: Option<Probe>,
-    ) -> Option<()> {
+        route: &plan::Route<Case>,
+    ) -> Option<step::Questions> {
         use Origin::*;
-        if !self.selection(case) {
+        let (case, expected) = (route.guard, route.probe);
+        if self.recovered()? != (case, route.cut) {
             return None;
         }
         let mut known = BTreeMap::from([(source, Input)]);
         let mut accesses = self.accesses.iter();
-        let mut decision = None;
+        let mut evaluated = None;
+        let mut questions = step::Questions::default();
         for (i, &(id, _)) in self.visits.iter().enumerate() {
             let b = blocks.get(&id)?;
             for op in &b.instructions {
@@ -152,6 +205,9 @@ impl Trace {
                             || observed.range != SummaryRange::Exact(bytes)
                         {
                             return None;
+                        }
+                        if matches!(result.ty, VirType::Pointer { .. }) {
+                            questions.link(*owner, result.id, self.successor(*owner)?)?;
                         }
                         let probe = match (owner, result.ty) {
                             (Node::Root, VirType::Pointer { .. }) => Operand::Address,
@@ -191,7 +247,11 @@ impl Trace {
                             return None;
                         }
                         let positive = predicate != VirIntegerPredicate::NotEqual;
-                        known.insert(result.id, Comparison(probe, positive));
+                        evaluated = Some(probe);
+                        known.insert(result.id, Comparison(result.id, positive));
+                    }
+                    I::Call { ref results, .. } => {
+                        questions.descend(results.first()?.id, self.cut.as_ref()?.outcome()?)?;
                     }
                     _ => (),
                 }
@@ -207,11 +267,8 @@ impl Trace {
                     else_target,
                 } => {
                     let yes = next == then_target.block;
-                    if let Some(Comparison(by, positive)) = known.get(condition) {
-                        if Some(yes == *positive) != case.take_here() {
-                            return None;
-                        }
-                        decision = Some(*by);
+                    if let Some(Comparison(source, positive)) = known.get(condition) {
+                        questions.decide(*source, id, *condition, yes == *positive)?;
                     }
                     if yes { then_target } else { else_target }
                 }
@@ -225,7 +282,8 @@ impl Trace {
                 .filter_map(|(p, a)| Some((p.id, *known.get(a)?)))
                 .collect();
         }
-        (decision == expected && accesses.next().is_none()).then_some(())
+        (questions.case() == Some(case) && evaluated == expected && accesses.next().is_none())
+            .then_some(questions)
     }
 }
 

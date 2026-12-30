@@ -262,6 +262,60 @@ fn guard(
     }
 }
 
+/// Reconstruct the scalar domain of each installed outcome from the real
+/// input and raw post-states. No world, search result, or formal exit ID
+/// determines the cover. Adjacent cells may have identical owner results.
+pub(crate) fn covered_inputs<'a, 'b>(
+    body: &FunctionSummary,
+    before: &'a ResourceState,
+    args: &[VirValueId],
+    mut posts: impl ExactSizeIterator<Item = &'b ResourceState>,
+) -> Option<Vec<std::borrow::Cow<'a, ResourceState>>> {
+    use std::borrow::Cow;
+    if posts.len() == 0 || posts.len() > body.binding.config.max_guarded_cases_per_block {
+        return None;
+    }
+    if body.extraction.is_none() {
+        return (posts.len() == 1).then(|| vec![Cow::Borrowed(before)]);
+    }
+    let abi = &body
+        .binding
+        .unit
+        .implementation
+        .runtime()
+        .abis
+        .function(body.binding.function)?
+        .signature;
+    let &[slot] = abi.parameters().get(1)?.parameter_slots() else {
+        return None;
+    };
+    let key = *args.get(slot as usize)?;
+    let original = before.value(key)?;
+    if posts.len() == 1 {
+        return (posts.next()?.value(key)? == original).then(|| vec![Cow::Borrowed(before)]);
+    }
+    let AbstractValue::U64(domain) = original else {
+        return None;
+    };
+    let cells = posts
+        .map(|post| match *post.value(key)? {
+            AbstractValue::U64(cell) => Some(cell),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if !domain.partitioned_by(&cells) {
+        return None;
+    }
+    cells
+        .into_iter()
+        .map(|cell| {
+            let mut input = before.clone();
+            input.restrict_word_case(key, cell)?;
+            Some(Cow::Owned(input))
+        })
+        .collect()
+}
+
 pub(crate) fn matches_instance(
     body: &FunctionSummary,
     before: &ResourceState,

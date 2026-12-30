@@ -1,0 +1,37 @@
+// Same size and field layout, different owner types. A raw edge is not an owner.
+struct Header { value:u64, next:ptr<Page>, }
+struct Page { value:u64, next:ptr<Page>, }
+
+predicate Forward(h:ptr<Header>,x:ptr<Page>,y:ptr<Page>) {
+    owns(h); owns(x); owns(y);
+    initialized(h,0usize..1usize);
+    initialized(x,0usize..1usize); initialized(y,0usize..1usize);
+    h.next==x; x.next==y; y.next==null<Page>();
+}
+predicate Backward(h:ptr<Header>,x:ptr<Page>,y:ptr<Page>) {
+    owns(h); owns(x); owns(y);
+    initialized(h,0usize..1usize);
+    initialized(x,0usize..1usize); initialized(y,0usize..1usize);
+    h.next==y; y.next==x; x.next==null<Page>();
+}
+
+fn main()->u64 {
+    let a=alloc<Header>(1); let b=alloc<Page>(1); let c=alloc<Page>(1);
+    let d=alloc<Header>(1); let e=alloc<Page>(1); let f=alloc<Page>(1);
+    a.value=7; b.value=7; c.value=7; d.value=7; e.value=7; f.value=7;
+    a.next=&raw mut *b; b.next=&raw mut *c; c.next=null<Page>();
+    d.next=&raw mut *e; e.next=&raw mut *f; f.next=null<Page>();
+    fold Forward(a,b,c); fold Forward(d,e,f);
+    unfold Forward(a,b,c);
+    assert true;
+    fold Backward(a,c,b);
+    unfold Backward(a,c,b); unfold Forward(d,e,f);
+    b.next=&raw mut *f; e.next=&raw mut *c;
+    fold Forward(d,e,c); fold Forward(a,b,f);
+    unfold Forward(a,b,f); unfold Forward(d,e,c);
+    assert b.next==&raw mut *f; assert e.next==&raw mut *c;
+    let sum=a.value+b.value+c.value+d.value+e.value+f.value;
+    free(f); free(b); free(a); finish Forward(a,b,f);
+    free(c); free(e); free(d); finish Forward(d,e,c);
+    return sum;
+}

@@ -20,7 +20,8 @@ pub(in crate::verifier) mod physical;
 mod tests;
 pub use borrow::borrowed;
 pub use calls::calls;
-pub(crate) use calls::linked_calls;
+pub(in crate::verifier) use calls::capture;
+pub(crate) use calls::{Lifetime, linked_calls};
 pub use fields::hooks;
 pub(super) use fields::replacement;
 
@@ -119,6 +120,13 @@ pub struct ResourceDelta {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Boundary {
     Application(VirLocation),
+    /// A non-singleton call. `outcome` is the raw transfer ordinal for
+    /// this incoming case, not a normalized state or return block number.
+    ApplicationWorld {
+        site: VirLocation,
+        case: usize,
+        outcome: usize,
+    },
     /// A splice can have zero stores. The ordinal names the logical step.
     Local(usize),
     /// The actual Free, not the initial drop or the last unlink.

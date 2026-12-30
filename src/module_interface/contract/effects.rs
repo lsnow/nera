@@ -167,7 +167,8 @@ pub(crate) fn module_effects(
 ) -> Result<Effects> {
     let mut exits = BTreeMap::new();
     let projector = Projector::new(analysis, summary.profile().version)?;
-    let runtime = &analysis.frontend().vir().unwrap().as_unit().runtime;
+    let unit = analysis.frontend().vir().unwrap();
+    let runtime = &unit.as_unit().runtime;
     let mut result = BTreeMap::new();
     for f in projector.hir.functions() {
         let owner = projector.hir.module(f.module).unwrap();
@@ -285,17 +286,16 @@ pub(crate) fn module_effects(
                 }
                 None => return Err(invalid("incomplete segment exit or effects")),
             };
+            if exit == SealedExit::SegmentReleased {
+                crate::verifier::summary::retirement_returns(body, unit, id, verified.cfg())
+                    .ok_or(invalid("incomplete retirement return coverage"))?;
+            }
             if matches!(
                 exit,
                 SealedExit::SegmentExtracted | SealedExit::SegmentInserted
             ) {
-                crate::verifier::summary::transition::direct_abi(
-                    body,
-                    abi,
-                    verified.cfg().returns(),
-                    budget,
-                )
-                .ok_or(invalid("incomplete direct owner delivery"))?;
+                crate::verifier::summary::transition::direct_abi(body, abi, verified.cfg(), budget)
+                    .ok_or(invalid("incomplete direct owner delivery"))?;
                 // The private induction may compare unsigned words by order.
                 // This does not extend V4's equality-based selector.
                 if exit == SealedExit::SegmentExtracted
@@ -369,18 +369,16 @@ pub(crate) fn module_effects(
             let output = (returns || product.is_some())
                 .then(|| layout(f.signature.return_type))
                 .transpose()?;
-            // Even a group-preserving operation without a private leaf
-            // equation must prove actual storage and complete ABI returns.
-            if takes
-                && output.is_some()
-                && !crate::verifier::summary::transition::product_abi(
-                    body,
-                    abi,
-                    verified.cfg().returns(),
-                )
-            {
-                return Err(invalid("incomplete delivery storage or return coverage"));
-            }
+            // Even creation and destruction transfer a real caller-owned
+            // buffer. Check every frozen exit before interpreting leaf order.
+            crate::verifier::summary::transition::product_abi(
+                body,
+                unit,
+                id,
+                verified.cfg(),
+                budget,
+            )
+            .ok_or(invalid("incomplete delivery storage or return coverage"))?;
             let (exit, effects) =
                 package::prove(body, abi, &inputs, output, &parts, equation, budget)
                     .ok_or(invalid("incomplete package exit or effects"))?;

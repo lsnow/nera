@@ -804,6 +804,72 @@ fn intrusive_acceptance_releases_the_original_front_middle_or_back_between_senti
     }
 }
 
+#[path = "support/segment_choices.rs"]
+mod segment_choices;
+
+fn check_segment_ledger(lib: &str, app: &str, count: usize, order: u64) {
+    use nera::session::CompilerSession;
+    let p = CompilerSession::new(intrusive::db(&[("relocate", lib)]), Default::default())
+        .unwrap()
+        .verify_provider("relocate")
+        .unwrap();
+    let a = CompilerSession::modules(
+        intrusive::db(&[("rehome", app)]),
+        Default::default(),
+        "rehome::main",
+    )
+    .unwrap()
+    .verify_caller("rehome", &[p.root()])
+    .unwrap();
+    let full = intrusive::rehome(lib, app);
+    let link = full.link_application(&a, &[], &[&p]).unwrap();
+    assert_program_resource_ledger(link.validated_unit(), count, Some(order));
+}
+
+#[test]
+fn demanded_branches_release_the_tail_in_place_even_when_its_word_matches() {
+    for (key, order) in [(0, 78134256), (11, 78412536), (42, 78132456)] {
+        let (lib, app) = segment_choices::interval(key);
+        let src = intrusive::early_comparison(&intrusive::shared_take(&lib));
+        check_segment_ledger(&src, &app, 8, order);
+    }
+}
+
+#[test]
+fn deferred_cuts_clean_the_actual_member_after_a_shared_provider_return() {
+    let (lib, app) = segment_choices::three(0, u64::MAX);
+    let src = intrusive::shared_take(&lib);
+    let (start, rest) = src.split_once("pub fn empty()").unwrap();
+    for (key, order) in [(0, 894152637), (42, 891352467), (u64::MAX, 894132657)] {
+        let rest = rest.replace("tail.key=0;", &format!("tail.key={key};"));
+        check_segment_ledger(&format!("{start}pub fn empty(){rest}"), &app, 9, order);
+    }
+}
+
+#[test]
+fn selector_cells_release_different_owners_even_when_both_hits_use_the_same_exit() {
+    let (lib, app) = segment_choices::three(0, u64::MAX);
+    let (prefix, rest) = lib.split_once("pub fn empty()").unwrap();
+    for (key, order) in [(0, 894152637), (42, 891352467), (u64::MAX, 894132657)] {
+        let rest = rest.replace("tail.key=0;", &format!("tail.key={key};"));
+        check_segment_ledger(&format!("{prefix}pub fn empty(){rest}"), &app, 9, order);
+    }
+}
+
+#[test]
+fn segment_choices_release_the_actual_selected_member_and_every_other_chain() {
+    for (key, other, order) in [(11, 42, 78412536), (42, 11, 78132456), (100, 42, 78134256)] {
+        for (lib, app) in [
+            segment_choices::pair(key, other),
+            segment_choices::interval(key),
+        ] {
+            for app in [app, intrusive::forwarded_choices()] {
+                check_segment_ledger(&lib, &app, 8, order);
+            }
+        }
+    }
+}
+
 #[test]
 fn intrusive_relocate_preserves_the_original_member_through_public_reinsertion() {
     use intrusive::{
@@ -1031,6 +1097,119 @@ fn intrusive_enclosed_recursion_releases_the_original_nodes_on_each_public_path(
             );
             assert_program_resource_ledger(unit, 7, Some(order));
         }
+    }
+}
+
+#[path = "support/branched_binder.rs"]
+mod branched_binder;
+
+#[test]
+fn selected_lifetimes_release_only_the_three_members_of_the_executed_birth() {
+    use intrusive::db;
+    use nera::session::CompilerSession;
+    let app = include_str!("support/reader.nera");
+    for (lib, order) in [
+        (branched_binder::births(14), 321),
+        (branched_binder::births(15), 231),
+        (branched_binder::joined(14, false), 321),
+        (branched_binder::joined(15, false), 231),
+        (branched_binder::joined(14, true), 231),
+    ] {
+        let signed = CompilerSession::new(db(&[("binder", &lib)]), Default::default())
+            .unwrap()
+            .verify_provider("binder")
+            .unwrap();
+        let customer =
+            CompilerSession::modules(db(&[("reader", app)]), Default::default(), "reader::main")
+                .unwrap()
+                .verify_caller("reader", &[signed.root()])
+                .unwrap();
+        let full = CompilerSession::modules(
+            db(&[("reader", app), ("binder", &lib)]),
+            Default::default(),
+            "reader::main",
+        )
+        .unwrap();
+        let linked = full.link_application(&customer, &[], &[&signed]).unwrap();
+        assert_program_resource_ledger(linked.validated_unit(), 3, Some(order));
+    }
+}
+
+#[test]
+fn branched_refolds_keep_a_third_stack_live_across_either_real_return() {
+    use intrusive::db;
+    use nera::session::CompilerSession;
+    let app = branched_binder::READER;
+    for key in [14, 15] {
+        let lib = branched_binder::provider(key);
+        let signed = CompilerSession::new(db(&[("binder", &lib)]), Default::default())
+            .unwrap()
+            .verify_provider("binder")
+            .unwrap();
+        let customer =
+            CompilerSession::modules(db(&[("reader", app)]), Default::default(), "reader::main")
+                .unwrap()
+                .verify_caller("reader", &[signed.root()])
+                .unwrap();
+        let full = CompilerSession::modules(
+            db(&[("reader", app), ("binder", &lib)]),
+            Default::default(),
+            "reader::main",
+        )
+        .unwrap();
+        let linked = full.link_application(&customer, &[], &[&signed]).unwrap();
+        assert_program_resource_ledger(linked.validated_unit(), 9, Some(654231987));
+    }
+}
+
+#[test]
+fn linked_typed_buffers_release_the_real_pages_not_their_equal_values() {
+    use intrusive::db;
+    use nera::session::CompilerSession;
+    let lib = include_str!("support/binder.nera");
+    let reader = include_str!("support/reader.nera");
+    let reversed = lib.replace(
+        "let b=alloc<Page>(1); let c=alloc<Page>(1);",
+        "let c=alloc<Page>(1); let b=alloc<Page>(1);",
+    );
+    let issue = |text: &str| {
+        CompilerSession::new(db(&[("binder", text)]), Default::default())
+            .unwrap()
+            .verify_provider("binder")
+            .unwrap()
+    };
+    let first = issue(lib);
+    let second = issue(&reversed);
+    let app = CompilerSession::modules(
+        db(&[("reader", reader)]),
+        Default::default(),
+        "reader::main",
+    )
+    .unwrap()
+    .verify_caller("reader", &[first.root()])
+    .unwrap();
+    for (source, signed, order) in [(lib, &first, 231), (&reversed, &second, 321)] {
+        let full = CompilerSession::modules(
+            db(&[("binder", source), ("reader", reader)]),
+            Default::default(),
+            "reader::main",
+        )
+        .unwrap();
+        let link = full.link_application(&app, &[], &[signed]).unwrap();
+        assert_program_resource_ledger(link.validated_unit(), 3, Some(order));
+    }
+}
+
+#[test]
+fn typed_refolds_preserve_same_size_headers_and_their_actual_pages() {
+    let source = include_str!("support/fold-typed.nera");
+    let reversed = source.replace(
+        "fold Forward(d,e,c); fold Forward(a,b,f);",
+        "fold Forward(a,b,f); fold Forward(d,e,c);",
+    );
+    assert_ne!(source, reversed);
+    for text in [source, &reversed] {
+        assert_resource_ledger(text, 6, Some(621354));
     }
 }
 

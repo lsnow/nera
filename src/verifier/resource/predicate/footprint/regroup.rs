@@ -68,6 +68,14 @@ impl ResourceState {
             }
         }
         let input = self.direct_product(memory, sources, &bindings, false, b)?;
+        // Only a refold of the same single group may describe partially
+        // initialized storage. Regrouping requires full initialization of
+        // every original. The fold itself cannot write any allocation.
+        if sources.len() != 1 || *sources != destinations {
+            for &id in input.owners.keys() {
+                whole::check_node_initialized(self, id).map_err(|_| E::Source(id))?;
+            }
+        }
         let mut rebuilt = self.transition_candidate();
         for h in sources {
             rebuilt.predicates.finite.remove(h);
@@ -171,8 +179,13 @@ impl ResourceState {
                         PermissionAvailability::Available,
                     ) != Ok(id)
                     || whole::check_exclusive(self, id, Some(arg), r.pointer).is_err()
-                    || whole::check_node_initialized(self, id).is_err()
                 {
+                    return Err(E::Source(id));
+                }
+                // In particular a partial refold may not silently lose an
+                // initialized field. No fold writes allocation contents.
+                let allocation = self.allocation(id).ok_or(E::Source(id))?;
+                if !p.definition.resources[index].holds(allocation) {
                     return Err(E::Source(id));
                 }
                 let AbstractByteRange::Exact(bytes) = r.permission.range() else {
@@ -204,7 +217,11 @@ impl ResourceState {
 
     fn check_complete(&self, out: &mut ResourceFootprint, b: &mut LogicBudget) -> Result<(), E> {
         for (&id, a) in self.allocations() {
-            if a.ownership() != OwnershipState::Unowned && !out.owners.contains_key(&id) {
+            // This standalone proof still promises fully initialized leaves,
+            // including when the concrete program only refolds one group.
+            if out.owners.contains_key(&id) {
+                whole::check_node_initialized(self, id).map_err(|_| E::Source(id))?;
+            } else if a.ownership() != OwnershipState::Unowned {
                 return Err(E::Source(id));
             }
         }

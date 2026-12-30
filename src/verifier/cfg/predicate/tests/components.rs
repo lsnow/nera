@@ -3,8 +3,14 @@ use super::*;
 
 const SOURCE: &str = include_str!("../../../../../tests/support/fold-components.nera");
 
+const TYPED: &str = include_str!("../../../../../tests/support/fold-typed.nera");
+
 fn unit() -> VirUnit {
-    let src = crate::SourceFile::from_text("components.nera", SOURCE);
+    from_source(SOURCE)
+}
+
+fn from_source(source: &str) -> VirUnit {
+    let src = crate::SourceFile::from_text("components.nera", source);
     let out = crate::analyze(&src);
     out.vir().unwrap().as_unit().clone()
 }
@@ -22,6 +28,129 @@ fn group(unit: &VirUnit, start: usize, n: usize) -> Vec<Fold> {
         .get();
     assert!(actions.iter().all(|a| a.location == actions[0].location));
     decode_folds(unit, &actions, module).unwrap()
+}
+
+#[test]
+fn typed_components_preserve_each_carrier_and_reject_wrong_declarations() {
+    let u = from_source(TYPED);
+    let actions = u.specs.predicate_actions();
+    for (start, n) in [(3, 1), (6, 2)] {
+        let input = before(&u, actions[start].location);
+        let folds = group(&u, start, n);
+        let run = |fs: &[Fold], b: &mut LogicBudget| input.fold_product(&u.memory, fs, b);
+        let mut b = LogicBudget::default();
+        let result = run(&folds, &mut b).unwrap();
+        let mut exact = LogicBudget::default();
+        exact.charge(b.remaining()).unwrap();
+        assert_eq!(run(&folds, &mut exact), Ok(result.clone()));
+        assert_eq!(exact.remaining(), 0);
+        let mut short = LogicBudget::default();
+        short.charge(b.remaining() + 1).unwrap();
+        let mut state = input.clone();
+        assert_eq!(
+            state.try_replace(|s| s.fold_product(&u.memory, &folds, &mut short)),
+            Err(PredicateError::Budget)
+        );
+        assert_eq!(state, input);
+        // Even a one-output proof must consume the current named opening.
+        // An ordinary Fold is no substitute for a missing component.
+        let a = &actions[start];
+        let decl = &u.specs.predicates()[a.predicate.get() as usize];
+        assert!(finite_transfer(&u, a, decl, folds[0].1.module(), &input).is_err());
+        for k in 0..n {
+            for fault in 0..4 {
+                let mut bad = folds.clone();
+                let args = &mut bad[k].2;
+                match fault {
+                    0 => args.swap(0, 1),
+                    1 => args.swap(1, 2), // right type, wrong post-write links
+                    2 => args[1].permission = args[2].permission,
+                    _ => args[1].pointer = args[0].pointer,
+                }
+                assert!(run(&bad, &mut LogicBudget::default()).is_err());
+            }
+        }
+        if n == 1 {
+            // Fully initialized concrete storage is not permission to change
+            // the declared byte requirement of a transported Page.
+            let weaker = from_source(&TYPED.replacen(
+                "initialized(x,0usize..1usize)",
+                "initialized(x.next,0usize..1usize)",
+                1,
+            ));
+            let prior = before(&weaker, weaker.specs.predicate_actions()[start].location);
+            assert_eq!(
+                prior.fold_product(
+                    &weaker.memory,
+                    &group(&weaker, start, n),
+                    &mut LogicBudget::default()
+                ),
+                Err(PredicateError::WrongDeclaration)
+            );
+        } else {
+            let mut reversed = folds.clone();
+            reversed.reverse();
+            assert_eq!(
+                run(&reversed, &mut LogicBudget::default()),
+                Ok(result.clone())
+            );
+            input
+                .regroup(&u.memory, &folds, &result, 0, &mut LogicBudget::default())
+                .unwrap();
+            // Same ID, memory layout and actual links. A different checked
+            // body cannot be substituted, even consistently on both outputs.
+            let other = from_source(&TYPED.replace("h.next==x; x.next==y;", "x.next==y;"));
+            let altered = group(&other, start, n);
+            for changed in 1..=n {
+                let mut bad = folds.clone();
+                for i in 0..changed {
+                    bad[i].1 = altered[i].1.clone();
+                }
+                assert_eq!(
+                    run(&bad, &mut LogicBudget::default()),
+                    Err(PredicateError::WrongDeclaration)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn single_named_refold_cannot_certify_uninitialized_neighbors_or_use_a_fallback() {
+    let source = "struct Cell { value:u64, next:ptr<Cell>, }
+    predicate Link(x:ptr<Cell>) { owns(x); initialized(x.next,0usize..1usize); x.next==null<Cell>(); }
+    fn main()->u64 { let x=alloc<Cell>(1); x.next=null<Cell>(); fold Link(x);
+    unfold Link(x); assert true; fold Link(x); assert true;
+    unfold Link(x); free(x); finish Link(x); return 42; }";
+    let u = from_source(source);
+    let a = &u.specs.predicate_actions()[2];
+    let input = before(&u, a.location);
+    let folds = group(&u, 2, 1);
+    let (holder, def, args) = &folds[0];
+    let mut state = input.clone();
+    let checks = apply_unit(&u, a.location, &mut state).unwrap();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].obligation.status(), ObligationStatus::Proven);
+    assert_eq!(
+        state,
+        input
+            .fold_product(&u.memory, &folds, &mut LogicBudget::default())
+            .unwrap()
+    );
+    assert_eq!(input.allocations(), state.allocations());
+    assert!(
+        input
+            .regroup(&u.memory, &folds, &state, 0, &mut LogicBudget::default())
+            .is_err()
+    );
+    let effect = PredicateEffect::Fold {
+        holder: *holder,
+        bindings: args.clone(),
+    };
+    assert_eq!(
+        transfer_predicate(&input, def, def.module(), &effect).unwrap_err(),
+        PredicateError::WrongDeclaration
+    );
 }
 
 #[test]

@@ -145,7 +145,8 @@ impl Path {
         let AbstractValue::Pointer(actual) = *self.state.value(*address)? else {
             return None;
         };
-        let result = self.original(self.boundary.result);
+        let mut cursor = self.boundary.result?;
+        let result = self.original(cursor);
         if id(actual.provenance())? != result
             || actual.offset_bytes() != U64Interval::exact(0)
             || self.permission(*permission)? != self.expected_token(result)?
@@ -153,7 +154,6 @@ impl Path {
             return None;
         }
         let mut hidden = BTreeSet::new();
-        let mut cursor = self.boundary.result;
         while let Slot::Attached(child) = *self.boundary.output.get(&cursor)? {
             let node = self.original(child);
             if node == result

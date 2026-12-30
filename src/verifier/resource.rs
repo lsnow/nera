@@ -388,6 +388,57 @@ mod tests {
     }
 
     #[test]
+    fn selector_cells_cover_each_word_and_resolve_all_comparison_directions() {
+        use crate::verifier::transfer::compare_intervals;
+        use VirIntegerPredicate::*;
+        let points = [0, 1, 2, 42, u64::MAX - 1, u64::MAX];
+        for lo in points {
+            for hi in points.into_iter().filter(|&hi| hi >= lo) {
+                let domain = U64Interval::new(lo, hi).unwrap();
+                assert!(!domain.partitioned_by(&[]));
+                for p in points {
+                    for op in [
+                        Equal,
+                        NotEqual,
+                        LessThan,
+                        LessOrEqual,
+                        GreaterThan,
+                        GreaterOrEqual,
+                    ] {
+                        let cells = domain.comparison_cells(p, op);
+                        assert!(domain.partitioned_by(&cells));
+                        assert!(!domain.partitioned_by(&cells[1..]));
+                        assert!(
+                            !domain.partitioned_by(&[cells.as_slice(), cells.as_slice()].concat())
+                        );
+                        for cell in cells {
+                            let actual = compare_intervals(op, U64Interval::exact(p), cell);
+                            for x in [cell.lower(), cell.upper()] {
+                                let expected = match op {
+                                    Equal => p == x,
+                                    NotEqual => p != x,
+                                    LessThan => p < x,
+                                    LessOrEqual => p <= x,
+                                    GreaterThan => p > x,
+                                    GreaterOrEqual => p >= x,
+                                };
+                                assert_eq!(
+                                    actual,
+                                    if expected {
+                                        AbstractBool::True
+                                    } else {
+                                        AbstractBool::False
+                                    }
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn interval_widening_accelerates_only_outward_moving_bounds() {
         let current = U64Interval::new(4, 8).unwrap();
         assert_eq!(current.widen(current), current);

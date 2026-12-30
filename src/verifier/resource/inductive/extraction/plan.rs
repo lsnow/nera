@@ -17,8 +17,8 @@ pub(in crate::verifier) struct Store {
 }
 
 impl Store {
-    // Called only after Frame::apply checked the actual write, its live
-    // permission, the field and the corresponding product equation.
+    // Capture only a typed, authorized write. Frame::finish checks its
+    // equation against the recovered cut before a route may be published.
     pub(super) fn capture(frame: &Frame, b: &VirBasicBlock, index: usize) -> Option<Self> {
         let I::Write {
             pointer,
@@ -64,7 +64,9 @@ impl Store {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Route<K> {
     pub guard: K,
-    pub join: Option<Cut>,
+    pub questions: step::Questions,
+    // Local split or join. An IH may expose a member without a local cut.
+    pub cut: Option<Cut>,
     pub returned: Node,
     pub probe: Option<selector::Probe>,
     pub exit: VirBlockId,
@@ -126,8 +128,7 @@ impl<K: Copy + Eq> Plan<K> {
         let mut writes = vec![];
         let blocks: BTreeMap<_, _> = self.body.blocks.iter().map(|b| (b.id, b)).collect();
         for (r, t) in self.routes.iter().zip(traces) {
-            if r.join.is_some() == t.joined.is_empty()
-                || Some(r.returned) != t.returned
+            if Some(r.returned) != t.returned
                 || r.stores != t.stores
                 || r.accesses.iter().ne(t.accesses.iter().map(|(a, _)| a))
                 || r.blocks.len() != t.visits.len()
@@ -234,6 +235,12 @@ impl<K: Copy + Eq> Plan<K> {
     }
 
     #[cfg(test)]
+    pub(in crate::verifier) fn exchange_questions(&mut self, i: usize, j: usize) {
+        let [a, b] = self.routes.get_disjoint_mut([i, j]).unwrap();
+        std::mem::swap(&mut a.questions, &mut b.questions);
+    }
+
+    #[cfg(test)]
     pub(in crate::verifier) fn corrupt_path(&mut self, fault: usize) {
         let route = self.routes.last_mut().unwrap();
         match fault {
@@ -285,22 +292,63 @@ impl<K: Copy + Eq> Plan<K> {
 }
 
 impl Plan<bool> {
+    pub(super) fn covers_suffix(&self, exits: &[(bool, VirBlockId)]) -> bool {
+        step::Questions::covers(self.routes.iter().map(|r| &r.questions))
+            && self
+                .routes
+                .iter()
+                .map(|r| (r.guard, r.exit))
+                .eq(exits.iter().copied())
+            && self
+                .routes
+                .iter()
+                .all(|r| r.questions.present(Node::Root) == Some(r.guard))
+    }
+
+    pub(in crate::verifier) fn observed_suffix(&self, traces: &[Trace]) -> bool {
+        if !self.observed(traces) {
+            return false;
+        }
+        let blocks: BTreeMap<_, _> = self.body.blocks.iter().map(|b| (b.id, b)).collect();
+        self.routes.iter().zip(traces).all(|(r, t)| {
+            let mut row = step::Questions::default();
+            // The inverse step can only read the original root's forward
+            // link. Pair every Load with its actual access, including repeats.
+            let reads = t
+                .visits
+                .iter()
+                .flat_map(|(id, _)| &blocks[id].instructions)
+                .filter_map(|op| match op.instruction {
+                    I::Load { result, .. } => Some(result.id),
+                    _ => None,
+                });
+            for (source, ((_, owner, _), _)) in
+                reads.zip(t.accesses.iter().filter(|((write, _, _), _)| !write))
+            {
+                if *owner != Node::Root || row.link(*owner, source, t.occupied()).is_none() {
+                    return false;
+                }
+            }
+            row == r.questions && row.present(Node::Root) == Some(r.guard)
+        })
+    }
+
     #[cfg(test)]
     pub(in crate::verifier) fn corrupt_join(&mut self, index: usize, t: &mut Trace, fault: usize) {
         let r = &mut self.routes[index];
         match fault {
-            0 => r.join.as_mut().unwrap().left = 0,
-            1 => r.join.as_mut().unwrap().middle += 1,
-            2 => r.join.as_mut().unwrap().right += 1,
+            0 => r.cut.as_mut().unwrap().left = 0,
+            1 => r.cut.as_mut().unwrap().middle += 1,
+            2 => r.cut.as_mut().unwrap().right += 1,
             3 => {
-                t.joined.swap(0, 1);
+                t.transport.swap(0, 1);
                 r.returned = Node::Child;
                 t.returned = Some(r.returned);
             }
             4 => {
-                t.joined.pop();
+                t.transport.pop();
             }
-            5 => t.joined.push(Node::Child),
+            5 => t.transport.push(Node::Child),
             6 => {
                 r.stores[0].address = None;
                 t.stores = r.stores.clone();
@@ -313,15 +361,18 @@ impl Plan<bool> {
                 };
                 t.stores = r.stores.clone();
             }
+            8 => r.questions.corrupt(0),
+            9 => self.routes.iter_mut().for_each(|r| r.questions.corrupt(0)),
             _ => unreachable!(),
         }
     }
 
     pub(in crate::verifier) fn placement(&self, evidence: usize, suffix: bool) -> Option<Cut> {
         let r = self.routes.get(evidence)?;
-        let cut = r.join?;
+        let cut = r.cut?;
         let product = step::Boundary::insertion(suffix, cut)?;
-        (r.guard == suffix && r.probe.is_none() && product.result == r.returned).then_some(cut)
+        (r.guard == suffix && r.probe.is_none() && product.result == Some(r.returned))
+            .then_some(cut)
     }
 
     // The opaque suffix denotes all remaining original members, not one
@@ -335,7 +386,7 @@ impl Plan<bool> {
     pub(crate) fn after_root(&self) -> bool {
         self.routes
             .iter()
-            .all(|r| r.join.is_some_and(|cut| cut.left == 1))
+            .all(|r| r.cut.is_some_and(|cut| cut.left == 1))
     }
 }
 
@@ -346,6 +397,78 @@ pub(super) struct Selection<'a> {
 }
 
 impl Plan<Case> {
+    pub(in crate::verifier) fn covers_cases(&self, exits: &[(Case, VirBlockId)]) -> bool {
+        Case::covers(exits.iter().map(|p| p.0))
+            && self.probe().is_some()
+            && self
+                .routes
+                .iter()
+                .map(|r| (r.guard, r.exit))
+                .eq(exits.iter().copied())
+    }
+
+    #[cfg(test)]
+    pub(in crate::verifier) fn corrupt_question(&mut self, fault: usize) -> bool {
+        for route in &mut self.routes {
+            if fault >= 6 || route.guard == Case::ThereHit {
+                route.questions.corrupt(fault % 6);
+            }
+            assert_eq!(route.questions.case(), Some(route.guard));
+        }
+        step::Questions::covers(self.routes.iter().map(|r| &r.questions))
+    }
+
+    #[cfg(test)]
+    pub(in crate::verifier) fn corrupt_split(&mut self, fault: usize) {
+        let (i, cut) = self
+            .routes
+            .iter()
+            .enumerate()
+            .find_map(|(i, r)| Some((i, r.cut?)))
+            .unwrap();
+        let mut bad = cut;
+        match fault {
+            0 => self.routes[i].cut = None,
+            1..=4 => {
+                let other = self
+                    .routes
+                    .iter_mut()
+                    .filter(|r| r.cut.is_none())
+                    .nth(fault - 1)
+                    .unwrap();
+                other.cut = Some(cut);
+            }
+            _ => {
+                let k = fault - 5;
+                let value = [0, 2, usize::MAX][k % 3];
+                match k / 3 {
+                    0 => bad.left = value,
+                    1 => bad.middle = value,
+                    2 => bad.right = value,
+                    _ => unreachable!(),
+                }
+                self.routes[i].cut = Some(bad);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::verifier) fn corrupt_incidence(&mut self, trace: &mut Trace, fault: usize) {
+        let route = self
+            .routes
+            .iter_mut()
+            .find(|r| !r.stores.is_empty())
+            .unwrap();
+        assert_eq!(route.stores, trace.stores);
+        let store = &mut route.stores[fault / 2];
+        if fault.is_multiple_of(2) {
+            store.owner = Node::Selected;
+        } else {
+            store.address = Some(Node::Selected);
+        }
+        trace.stores.clone_from(&route.stores);
+    }
+
     #[cfg(test)]
     pub(in crate::verifier) fn corrupt_return(
         &mut self,
@@ -365,6 +488,15 @@ impl Plan<Case> {
         }
     }
 
+    pub(super) fn frontier(&self, case: Case) -> Option<step::Boundary> {
+        let (_, route) = self.route(case).ok()?;
+        if route.questions.case()? != case {
+            return None;
+        }
+        let boundary = step::Boundary::frontier(&route.questions, route.cut)?;
+        (boundary.result == Some(route.returned)).then_some(boundary)
+    }
+
     pub(in crate::verifier) fn equality_selector(&self) -> bool {
         self.probe()
             .is_some_and(|p| p.predicate == VirIntegerPredicate::Equal)
@@ -378,16 +510,27 @@ impl Plan<Case> {
             .iter()
             .enumerate()
             .filter_map(|(i, r)| {
-                (r.guard.has_child() && (r.returned != Node::Root) == detached).then_some(i)
+                (r.questions.present(Node::Root) == Some(true)
+                    && (r.returned != Node::Root) == detached)
+                    .then_some(i)
             })
             .collect();
         (!evidence.is_empty()).then_some(evidence)
     }
 
     pub(super) fn probe(&self) -> Option<selector::Probe> {
+        if !step::Questions::covers(self.routes.iter().map(|r| &r.questions)) {
+            return None;
+        }
         let mut active = None;
         for route in &self.routes {
-            if route.probe.is_some() != route.guard.take_here().is_some() {
+            if route.questions.case() != Some(route.guard)
+                || route.cut.is_some() != (route.questions.selected() == Some(true))
+                || route
+                    .cut
+                    .is_some_and(|cut| !step::Boundary::valid_split(&route.questions, cut))
+                || (route.questions.selected().is_some() && route.probe.is_none())
+            {
                 return None;
             }
             if let Some(by) = route.probe
@@ -415,13 +558,20 @@ impl Plan<Case> {
         else {
             return false;
         };
-        self.observed(traces)
-            && self.probe().is_some()
-            && self.routes.iter().zip(traces).all(|(route, trace)| {
-                trace
-                    .decision(&blocks, source.id, memory, route.guard, route.probe)
-                    .is_some()
-            })
+        if !self.observed(traces) || self.probe().is_none() {
+            return false;
+        }
+        let mut actual = Vec::new();
+        for (route, trace) in self.routes.iter().zip(traces) {
+            let Some(row) = trace.decision(&blocks, source.id, memory, route) else {
+                return false;
+            };
+            if row != route.questions {
+                return false;
+            }
+            actual.push(row);
+        }
+        step::Questions::covers(&actual)
     }
 
     #[cfg(test)]
@@ -463,31 +613,36 @@ impl Plan<Case> {
         budget: &mut LogicBudget,
     ) -> Result<Selection<'_>, Error> {
         let invalid = Error::Profile;
-        if length == 0 || !Case::covers(self.routes.iter().map(|r| r.guard)) {
+        if length == 0
+            || self.probe().is_none()
+            || !Case::covers(self.routes.iter().map(|r| r.guard))
+        {
             return Err(invalid);
         }
         let mut pending = Vec::new();
         let (mut route, stores, selected) = loop {
             let depth = pending.len();
             let width = length.checked_sub(depth).ok_or(invalid)?;
-            let enabled = self
-                .routes
-                .iter()
-                .filter(|r| r.guard.enabled(width > 1, width > 2));
-            let test = if enabled.clone().any(|r| r.probe.is_some()) {
+            let enabled = self.routes.iter().filter(|r| {
+                r.questions.present(Node::Root) == Some(width > 1)
+                    && r.questions.present(Node::Child) == (width > 1).then_some(width > 2)
+            });
+            let test = if enabled.clone().any(|r| r.questions.selected().is_some()) {
                 charge(budget, 1)?;
                 Some(matches(depth + 1)?)
             } else {
                 None
             };
-            let mut routes = enabled.filter(|r| r.guard.take_here() == test);
+            let mut routes = enabled.filter(|r| r.questions.selected() == test);
             let first = routes.next().ok_or(invalid)?;
             if let Some(second) = routes.next() {
                 // These are two continuations of the same strict child call,
                 // not two possible choices for the caller. Save both.
                 if routes.next().is_some()
                     || width <= 1
-                    || !matches!((first.guard.child_result(), second.guard.child_result()), (Some(a),Some(b)) if a != b)
+                    || !matches!((first.questions.child_result(), second.questions.child_result()), (Some(a),Some(b)) if a != b)
+                    || first.cut.is_some()
+                    || second.cut.is_some()
                     || !first.stores.is_empty()
                     || !second.stores.is_empty()
                 {
@@ -496,24 +651,33 @@ impl Plan<Case> {
                 pending.push([first, second]);
                 continue;
             }
-            let selected = match first.returned {
-                Node::Root if first.stores.is_empty() => None,
-                Node::Child if !first.stores.is_empty() => Some(depth + 1),
+            let selected = match (first.returned, first.cut) {
+                (Node::Root, None) if first.stores.is_empty() => None,
+                (Node::Child, Some(cut)) if !first.stores.is_empty() => {
+                    // The final exposed component stands for the entire
+                    // remaining suffix, not one concrete allocation.
+                    if cut.left >= width.saturating_sub(1) {
+                        return Err(invalid);
+                    }
+                    Some(depth + cut.left)
+                }
                 _ => return Err(invalid),
             };
-            if first.guard.child_result().is_some() || test.unwrap_or(false) != selected.is_some() {
+            if first.questions.child_result().is_some()
+                || test.unwrap_or(false) != selected.is_some()
+            {
                 return Err(invalid);
             }
             break (first, first.stores.as_slice(), selected);
         };
         for continuations in pending.into_iter().rev() {
-            if !route.guard.has_child() {
+            if route.questions.present(Node::Root) != Some(true) {
                 return Err(invalid);
             }
             let detached = route.returned != Node::Root;
             route = continuations
                 .into_iter()
-                .find(|r| r.guard.child_result() == Some(detached))
+                .find(|r| r.questions.child_result() == Some(detached))
                 .ok_or(invalid)?;
             if route.returned != if detached { Node::Selected } else { Node::Root } {
                 return Err(invalid);

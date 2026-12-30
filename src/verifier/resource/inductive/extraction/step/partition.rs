@@ -1,67 +1,129 @@
-//! Guard dependencies for one exposed segment step. The selector is only
-//! defined for an interior member. Skip denotes a descent, not a numeric
-//! inequality. The checked comparison supplies the decision at each step.
-use super::Case;
+//! Record a question when it is used. The body, not a table indexed by
+//! exit names, fixes the producer, consumer and order of observations.
+use super::{Case, Node, VirBlockId, VirValueId};
 use crate::predicate_logic::delivery::cover;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Test {
-    Child,
-    Suffix,
-    Skip,
-    ReturnedMember,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Question {
+    Link(Node, VirValueId),
+    Decision {
+        source: VirValueId,
+        block: VirBlockId,
+        condition: VirValueId,
+    },
+    Descent(VirValueId),
 }
-use Test::*;
+use Question::*;
 
-type Facts = &'static [(Test, bool)];
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::verifier::resource::inductive::extraction) struct Questions(Vec<(Question, bool)>);
 
-impl Case {
-    // Diagnostic names are not coverage. Each one must supply a legal
-    // clause, and the complete family has to prove disjoint totality.
-    fn facts(self) -> Facts {
-        match self {
-            Self::Singleton => &[(Child, false)],
-            Self::LastChild => &[(Child, true), (Suffix, false)],
-            Self::Here => &[(Child, true), (Suffix, true), (Skip, false)],
-            Self::ThereMiss => &[
-                (Child, true),
-                (Suffix, true),
-                (Skip, true),
-                (ReturnedMember, false),
-            ],
-            Self::ThereHit => &[
-                (Child, true),
-                (Suffix, true),
-                (Skip, true),
-                (ReturnedMember, true),
-            ],
+impl Questions {
+    pub fn link(&mut self, node: Node, source: VirValueId, present: bool) -> Option<()> {
+        if let Some(old) = self.present(node) {
+            return (present == old).then_some(());
+        }
+        if node != Node::Root && !(node == Node::Child && self.present(Node::Root) == Some(true)) {
+            return None;
+        }
+        self.0.push((Link(node, source), present));
+        Some(())
+    }
+    pub fn decide(
+        &mut self,
+        source: VirValueId,
+        block: VirBlockId,
+        condition: VirValueId,
+        answer: bool,
+    ) -> Option<()> {
+        if let Some(old) = self.selected() {
+            return (answer == old).then_some(());
+        }
+        if self.present(Node::Child) != Some(true) {
+            return None;
+        }
+        self.0.push((
+            Decision {
+                source,
+                block,
+                condition,
+            },
+            answer,
+        ));
+        Some(())
+    }
+    pub fn descend(&mut self, source: VirValueId, detached: bool) -> Option<()> {
+        if self.selected() != Some(false) || self.child_result().is_some() {
+            return None;
+        }
+        self.0.push((Descent(source), detached));
+        Some(())
+    }
+    pub fn present(&self, owner: Node) -> Option<bool> {
+        self.0
+            .iter()
+            .find_map(|&(q, v)| matches!(q, Link(n,_) if n==owner).then_some(v))
+    }
+    pub fn selected(&self) -> Option<bool> {
+        self.0
+            .iter()
+            .find_map(|&(q, v)| matches!(q, Decision { .. }).then_some(v))
+    }
+    pub fn child_result(&self) -> Option<bool> {
+        self.0
+            .iter()
+            .find_map(|&(q, v)| matches!(q, Descent(_)).then_some(v))
+    }
+    pub fn case(&self) -> Option<Case> {
+        let choice = self.selected();
+        let child = self.child_result();
+        if (choice == Some(false)) != child.is_some() {
+            return None;
+        }
+        Case::observed(
+            self.present(Node::Root)?,
+            self.present(Node::Child),
+            choice == Some(true),
+            child,
+        )
+    }
+    #[cfg(test)]
+    pub fn corrupt(&mut self, fault: usize) {
+        for (q, _) in &mut self.0 {
+            let bad = VirValueId::new(u32::MAX);
+            match (q, fault) {
+                (Link(Node::Root, id), 0)
+                | (Link(Node::Child, id), 1)
+                | (Decision { source: id, .. }, 2)
+                | (Decision { condition: id, .. }, 3)
+                | (Descent(id), 5) => *id = bad,
+                (Decision { block, .. }, 4) => *block = VirBlockId::new(u32::MAX),
+                _ => (),
+            }
         }
     }
 
-    const AXES: [(Test, Option<(Test, bool)>); 4] = [
-        (Child, None),
-        (Suffix, Some((Child, true))),
-        (Skip, Some((Suffix, true))),
-        (ReturnedMember, Some((Skip, true))),
-    ];
+    pub fn covers<'a>(rows: impl IntoIterator<Item = &'a Self>) -> bool {
+        cover::branches(rows.into_iter().map(|r| r.0.iter().copied()))
+    }
+}
 
-    pub(in crate::verifier::resource::inductive::extraction) fn propose() -> Option<Vec<Self>> {
-        cover::propose_enabled(&Self::AXES, crate::predicate_logic::MAX_SUBSTITUTION_NODES)?
-            .into_iter()
-            .map(|row| Self::decode(&row))
-            .collect()
+impl Case {
+    pub(in crate::verifier::resource::inductive::extraction) fn propose() -> Vec<Self> {
+        Self::LABELS.to_vec()
     }
 
-    fn decode(facts: &[(Test, bool)]) -> Option<Self> {
-        let i = cover::select(Self::LABELS.map(Self::facts), facts)?;
-        Some(Self::LABELS[i])
-    }
-
+    // Only label integrity. The executed questions must separately prove
+    // coverage, both in the symbolic walk and in the physical replay.
     pub(in crate::verifier) fn covers(cases: impl IntoIterator<Item = Self>) -> bool {
-        cover::complete(
-            &Self::AXES,
-            cases.into_iter().map(|c| c.facts().iter().copied()),
-        )
+        let mut unused = Self::LABELS.to_vec();
+        for c in cases {
+            let Some(i) = unused.iter().position(|&k| k == c) else {
+                return false;
+            };
+            unused.swap_remove(i);
+        }
+        unused.is_empty()
     }
 
     // A dictionary for the public diagnostic names, not route order.
@@ -73,30 +135,18 @@ impl Case {
         Self::ThereHit,
     ];
 
-    fn fact(self, key: Test) -> Option<bool> {
-        self.facts()
-            .iter()
-            .find_map(|&(k, v)| (k == key).then_some(v))
-    }
-
+    // Candidate inputs to symbolic execution, not evidence for the plan.
     pub(in crate::verifier) fn has_child(self) -> bool {
-        self.fact(Child) == Some(true)
+        self != Self::Singleton
     }
     pub(super) fn has_suffix(self) -> bool {
-        self.fact(Suffix) == Some(true)
-    }
-    pub(in crate::verifier::resource::inductive::extraction) fn enabled(
-        self,
-        child: bool,
-        suffix: bool,
-    ) -> bool {
-        self.fact(Child) == Some(child) && self.fact(Suffix) == child.then_some(suffix)
+        self.has_child() && self != Self::LastChild
     }
     pub(in crate::verifier::resource::inductive::extraction) fn take_here(self) -> Option<bool> {
-        self.fact(Skip).map(|skip| !skip)
+        self.has_suffix().then_some(self == Self::Here)
     }
-    pub(in crate::verifier) fn child_result(self) -> Option<bool> {
-        self.fact(ReturnedMember)
+    pub(super) fn child_result(self) -> Option<bool> {
+        (self.take_here() == Some(false)).then_some(self == Self::ThereHit)
     }
     #[cfg(test)]
     fn detached(self) -> bool {
@@ -116,22 +166,35 @@ impl Case {
         (!evidence.is_empty()).then_some(evidence)
     }
 
+    // Encode independently recovered facts. Missing is not false.
+    pub(in crate::verifier::resource::inductive::extraction) fn observed(
+        child: bool,
+        suffix: Option<bool>,
+        local: bool,
+        descent: Option<bool>,
+    ) -> Option<Self> {
+        match (child, suffix, local, descent) {
+            (false, None, false, None) => Some(Self::Singleton),
+            (true, Some(false), false, None) => Some(Self::LastChild),
+            (true, Some(true), true, None) => Some(Self::Here),
+            (true, Some(true), false, Some(hit)) => {
+                Some(if hit { Self::ThereHit } else { Self::ThereMiss })
+            }
+            _ => None,
+        }
+    }
+
     pub(in crate::verifier) fn at(length: usize, selected: Option<usize>) -> Option<Self> {
         if length == 0 || selected.is_some_and(|i| i == 0 || i >= length - 1) {
             return None;
         }
-        let mut facts = vec![(Child, length > 1)];
-        if length > 1 {
-            facts.push((Suffix, length > 2));
-        }
-        if length > 2 {
-            let skip = selected != Some(1);
-            facts.push((Skip, skip));
-            if skip {
-                facts.push((ReturnedMember, selected.is_some()));
-            }
-        }
-        Self::decode(&facts)
+        let local = selected == Some(1);
+        Self::observed(
+            length > 1,
+            (length > 1).then_some(length > 2),
+            local,
+            (length > 2 && !local).then_some(selected.is_some()),
+        )
     }
 }
 
@@ -141,7 +204,7 @@ mod tests {
     #[test]
     fn strict_child_cases_pay_for_each_parent_outcome_once() {
         use Case::*;
-        let cases = Case::propose().unwrap();
+        let cases = Case::propose();
         assert_eq!(cases, [Singleton, LastChild, Here, ThereMiss, ThereHit]);
         let mut cases: [Case; 5] = cases.try_into().unwrap();
         cases.rotate_right(1);

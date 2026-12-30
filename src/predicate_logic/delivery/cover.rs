@@ -58,6 +58,46 @@ pub(crate) fn complete<K: Copy + Ord>(
     remaining == 0
 }
 
+/// Check an adaptive binary partition from *observed* question paths.
+/// The next question may differ between branches but not between witnesses
+/// with the same prefix. Both answers must be present. A leaf consumes its
+/// entire prefix: neither duplicates nor extensions can use it again.
+/// Callers must independently bind each question and answer to its source.
+pub(crate) fn branches<K: Copy + Eq>(
+    paths: impl IntoIterator<Item = impl IntoIterator<Item = (K, bool)>>,
+) -> bool {
+    enum Node<K> {
+        Empty,
+        Leaf,
+        Fork(K, usize), // adjacent negative and positive children
+    }
+    let mut nodes = vec![Node::Empty];
+    for path in paths {
+        let mut at = 0;
+        for (depth, (key, answer)) in path.into_iter().enumerate() {
+            if depth >= MAX_LOGIC_PARAMETERS {
+                return false;
+            }
+            let base = match nodes[at] {
+                Node::Empty if nodes.len() < 2 * MAX_SUBSTITUTION_NODES - 1 => {
+                    let first = nodes.len();
+                    nodes[at] = Node::Fork(key, first);
+                    nodes.extend([Node::Empty, Node::Empty]);
+                    first
+                }
+                Node::Fork(actual, first) if actual == key => first,
+                _ => return false,
+            };
+            at = base + usize::from(answer);
+        }
+        if !matches!(nodes[at], Node::Empty) {
+            return false;
+        }
+        nodes[at] = Node::Leaf;
+    }
+    nodes.iter().all(|n| !matches!(n, Node::Empty))
+}
+
 /// Independent positions are keyed by the whole coordinate, not a field
 /// alone. The ordering of the input rows does not establish coverage.
 pub(crate) fn product<K: Copy + Ord, const N: usize>(
@@ -73,6 +113,7 @@ pub(crate) fn product<K: Copy + Ord, const N: usize>(
 /// Enumerate only enabled observations, false before true. An absent
 /// prerequisite disables the dependent test even when it asks for false.
 /// `complete` checks arbitrary submitted rows without invoking this search.
+#[cfg(test)]
 pub(crate) fn propose_enabled<K: Copy + Ord>(
     axes: &[(K, Option<(K, bool)>)],
     limit: usize,
@@ -140,6 +181,35 @@ pub(crate) fn select<T: Eq>(rows: impl IntoIterator<Item = T>, actual: T) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn demanded_branches_agree_only_until_the_first_different_answer() {
+        let rows = [
+            [(0, false), (1, false)],
+            [(0, false), (1, true)],
+            [(0, true), (2, false)],
+            [(0, true), (2, true)],
+        ];
+        assert!(branches(rows.into_iter().rev()));
+        for i in 0..4 {
+            let mut mismatch = rows;
+            mismatch[i][1].0 = 3;
+            assert!(!branches(mismatch));
+            let mut missing = rows.to_vec();
+            missing.remove(i);
+            assert!(!branches(missing));
+        }
+        let leaf = [(0, true)];
+        let a = &rows[0][..];
+        let b = &rows[1][..];
+        let check = |paths: &[&[(_, bool)]]| branches(paths.iter().map(|p| p.iter().copied()));
+        assert!(check(&[a, b, &leaf]));
+        assert!(!check(&[a, b, &leaf, &leaf]));
+        assert!(!check(&[a, b, &leaf, &rows[3]]));
+        assert!(!check(&[a, b, &rows[3], &leaf]));
+        assert!(branches([[] as [(u8, bool); 0]]));
+        assert!(!branches(Vec::<Vec<(u8, bool)>>::new()));
+    }
 
     #[test]
     fn proposing_conditional_rows_never_expands_an_inactive_false_test() {

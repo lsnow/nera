@@ -6,6 +6,9 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::verifier::resource::inductive::extraction) struct Elimination {
     sites: OutputSites,
+    // The checked path before the first opening, in execution order. These
+    // are instructions, not the states produced by the look-ahead replay.
+    prefix: Vec<(VirLocation, I)>,
     op: Box<crate::SpannedVirInstruction>,
 }
 
@@ -13,8 +16,40 @@ impl Elimination {
     pub(super) fn bind(sites: &OutputSites, op: &crate::SpannedVirInstruction) -> Self {
         Self {
             sites: sites.clone(),
+            prefix: Vec::new(),
             op: Box::new(op.clone()),
         }
+    }
+
+    pub(super) fn replay_prefix(
+        &mut self,
+        input: &ResourceState,
+        memory: &VirMemorySchema,
+        block: &VirBasicBlock,
+        range: std::ops::Range<usize>,
+    ) -> Result<ResourceState, Error> {
+        let code = block
+            .instructions
+            .get(range.clone())
+            .ok_or(Error::Profile)?;
+        let state = unpack::execute(input, memory, code)?;
+        self.prefix.extend(range.zip(code).map(|(i, op)| {
+            (
+                VirLocation::Instruction {
+                    function: self.sites.location.function(),
+                    block: block.id,
+                    ordinal: i as u64,
+                },
+                op.instruction.clone(),
+            )
+        }));
+        Ok(state)
+    }
+
+    pub(in crate::verifier::resource::inductive::extraction) fn prefix(
+        &self,
+    ) -> &[(VirLocation, I)] {
+        &self.prefix
     }
 
     // The constructor proof supplies the two original carriers. On a miss

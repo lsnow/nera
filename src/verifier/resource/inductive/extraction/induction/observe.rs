@@ -1,17 +1,19 @@
 //! Evidence sampled from the actual CFG transfer, not the symbolic walker.
 //! This is private comparison data; it cannot install a heap or an IH.
 use super::*;
+use crate::predicate_logic::delivery::word::{self, Cells, Side};
 use crate::verifier::{PathCondition, summary::audit::ResourceSubstitution};
 use step::Node;
+mod selection;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::verifier) struct Trace {
     // Nonempty direct suffix, then (only for selection on that suffix)
     // whether its own successor is nonempty. None is not a false test.
     occupied: bool,
-    // Inverse step only: follow the exported allocation's actual reserved
-    // tokens, independently of the symbolic transport and of link order.
-    pub(in crate::verifier::resource::inductive::extraction) joined: Vec<Node>,
+    // From the actual result, in reservation order. The first reservation
+    // can be an ABI envelope rather than an in-memory link.
+    pub(in crate::verifier::resource::inductive::extraction) transport: Vec<Node>,
     links: [VirFieldId; 2],
     next: Option<bool>,
     pub visits: Vec<(VirBlockId, usize)>,
@@ -34,33 +36,102 @@ pub(in crate::verifier) struct Cut {
 }
 
 impl Trace {
-    pub(in crate::verifier) fn selection(&self, case: Case) -> bool {
-        let returned = match &self.cut {
-            Some(c) if c.detached => Node::Selected,
-            Some(_) => Node::Root,
-            None if self.next == Some(true) => Node::Child,
-            None => Node::Root,
-        };
-        self.joined.is_empty()
-            && self.next.is_some() == self.occupied
-            && case.enabled(self.occupied, self.next.unwrap_or(false))
-            && self.cut.as_ref().map(|c| c.detached) == case.child_result()
-            && self.returned == Some(returned)
+    pub(in crate::verifier::resource::inductive::extraction) fn successor(
+        &self,
+        node: Node,
+    ) -> Option<bool> {
+        match node {
+            Node::Root => Some(self.occupied),
+            Node::Child => self.next,
+            _ => None,
+        }
     }
 
-    pub(in crate::verifier) fn detached(&self) -> Option<bool> {
-        Some(self.returned? != Node::Root)
+    pub(in crate::verifier) fn occupied(&self) -> bool {
+        self.occupied
     }
+
+    // Project only exposed originals. Opaque suffixes stay inside their
+    // enclosing owner. Never derive an edge from the order of ABI roles.
+    pub(in crate::verifier) fn envelope(
+        &self,
+        abi: &crate::VirAbiSignature,
+    ) -> Option<Vec<ResourceName>> {
+        let input = |parameter| ResourceName::Input {
+            parameter,
+            payload_offsets: vec![],
+        };
+        if self.transport.first().copied()? != self.returned? {
+            return None;
+        }
+        let mut exposed = BTreeMap::new();
+        match abi.parameters() {
+            [_, other] if other.interface().transfer == VirInterfaceTransfer::Move => {
+                let [[root, _], [item, _]] = owners(abi)?;
+                exposed.insert(Node::Root, input(root));
+                exposed.insert(Node::Child, input(item));
+            }
+            [_, other] if other.interface().transfer == VirInterfaceTransfer::Copy => {
+                let [[root, _]] = owners(abi)?;
+                if self
+                    .cut
+                    .as_ref()
+                    .is_some_and(|cut| cut.child.formal != input(root))
+                {
+                    return None;
+                }
+                exposed.insert(Node::Root, input(root));
+                let returned = self.returned?;
+                if returned != Node::Root {
+                    exposed.insert(returned, ResourceName::InductiveChild { parameter: root });
+                }
+            }
+            _ => return None,
+        }
+        let out = self
+            .transport
+            .iter()
+            .filter_map(|n| exposed.remove(n))
+            .collect();
+        exposed.is_empty().then_some(out)
+    }
+
+    // Bind only the observed original. In particular the two different
+    // local proof variables may have the same projected child name.
+    pub(in crate::verifier) fn bind_return(
+        &self,
+        abi: &crate::VirAbiSignature,
+        names: &mut BTreeMap<AbstractAllocationId, ResourceName>,
+        actual: AbstractAllocationId,
+    ) -> Option<()> {
+        let envelope = self.envelope(abi)?;
+        let name = envelope.first()?;
+        let expected = match self.returned? {
+            Node::Root => return (names.get(&actual) == Some(name)).then_some(()),
+            Node::Child => CHILD,
+            Node::Selected => self.cut.as_ref()?.exposed.allocation,
+            Node::Rest => return None,
+        };
+        if actual != expected
+            || !matches!(name, ResourceName::InductiveChild { .. })
+            || names.contains_key(&actual)
+        {
+            return None;
+        }
+        names.insert(actual, name.clone());
+        Some(())
+    }
+
     pub(in crate::verifier) fn placement(
         &self,
         suffix: bool,
     ) -> Option<crate::predicate_logic::delivery::word::Cut> {
-        use crate::predicate_logic::delivery::word::{Cut, Side};
+        use word::Cut;
         if self.cut.is_some()
             || self.next.is_some()
             || self.occupied != suffix
             || self.returned != Some(Node::Root)
-            || self.joined.first() != self.returned.as_ref()
+            || self.transport.first() != self.returned.as_ref()
         {
             return None;
         }
@@ -68,17 +139,23 @@ impl Trace {
         if suffix {
             spine.push(Node::Rest);
         }
-        let cut = Cut::recover(&spine, &[Node::Child], &self.joined)?;
+        let cut = Cut::recover(&spine, &[Node::Child], &self.transport)?;
         let expected = step::Boundary::insertion(suffix, cut)?;
+        if self.accesses.iter().any(|&((write, owner, field), _)| {
+            !write && (owner != Node::Root || field != self.links[0])
+        }) {
+            return None;
+        }
+        self.check_stores(expected.before, expected.after)?;
+        Some(cut)
+    }
+
+    fn check_stores(&self, before: Cells<Node>, mut remaining: Cells<Node>) -> Option<()> {
         let [forward, backward] = self.links;
-        let mut remaining = expected.after;
-        remaining.retain(|cell, value| expected.before.get(cell) != Some(value));
+        remaining.retain(|cell, value| before.get(cell) != Some(value));
         let mut stores = self.stores.iter();
         for &((write, owner, field), _) in &self.accesses {
             if !write {
-                if owner != Node::Root || field != forward {
-                    return None;
-                }
                 continue;
             }
             let side = if field == forward {
@@ -93,7 +170,7 @@ impl Trace {
                 return None;
             }
         }
-        (stores.next().is_none() && remaining.is_empty()).then_some(cut)
+        (stores.next().is_none() && remaining.is_empty()).then_some(())
     }
 }
 
@@ -137,7 +214,7 @@ impl Path {
         };
         Some(Trace {
             occupied,
-            joined: vec![],
+            transport: vec![],
             links: [self.layout.forward, self.layout.backward],
             next,
             visits: vec![],
@@ -182,33 +259,38 @@ impl Path {
                 return None;
             }
         };
-        if self.case.is_none() {
-            let mut cursor = actual;
-            trace.joined.push(role);
-            while let Some(&token) = self.slots.get(&cursor) {
-                let next = id(token.provenance())?;
-                let node = if next == self.member {
-                    Node::Child
-                } else if next == REST {
-                    Node::Rest
-                } else {
-                    return None;
-                };
-                if trace.joined.contains(&node)
-                    || token != self.expected_token(next)?
-                    || !self.linked(cursor, next)?
-                {
-                    return None;
-                }
-                trace.joined.push(node);
-                cursor = next;
-            }
-            if trace.joined.len() != self.state.allocations.len()
-                || trace.joined.len() != self.slots.len() + 1
+        let mut cursor = actual;
+        let mut transport = vec![role];
+        while let Some(&token) = self.slots.get(&cursor) {
+            let next = id(token.provenance())?;
+            let node = if next == self.root {
+                Node::Root
+            } else if next == self.member {
+                Node::Child
+            } else if next == REST {
+                Node::Rest
+            } else {
+                return None;
+            };
+            // The envelope is not a next pointer. Every incidence within
+            // the remainder must still agree in both directions.
+            let envelope = cursor == actual && next == self.root;
+            if transport.contains(&node)
+                || token != self.expected_token(next)?
+                || (!envelope && !self.linked(cursor, next)?)
             {
                 return None;
             }
+            transport.push(node);
+            cursor = next;
         }
+        if transport.len() != self.state.allocations.len()
+            || transport.len() != self.slots.len() + 1
+            || !trace.transport.is_empty()
+        {
+            return None;
+        }
+        trace.transport = transport;
         trace.returned = Some(role);
         Some(())
     }

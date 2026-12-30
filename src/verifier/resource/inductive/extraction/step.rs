@@ -6,6 +6,7 @@ mod partition;
 mod product;
 #[cfg(test)]
 mod tests;
+pub(super) use partition::Questions;
 pub(super) use product::Boundary;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,10 +39,13 @@ pub(super) enum Term {
     Owner(Node),
     Field(Node, VirFieldId),
     Guard(bool),
+    // A computed comparison has no assumed truth until a real branch
+    // consumes this SSA origin. In particular it may die on the last item.
+    Comparison(VirValueId, bool),
 }
 use Term::*;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Slot {
     Empty,
     Attached(Node),
@@ -79,7 +83,7 @@ pub(super) struct Frame {
 
 impl Frame {
     pub(super) fn new(case: Case) -> Self {
-        let boundary = Boundary::selection(case);
+        let boundary = Boundary::premise(case);
         Self {
             case: Some(case),
             values: BTreeMap::new(),
@@ -155,7 +159,6 @@ impl Frame {
             {
                 Some(a == b)
             }
-            (Address(Child), Target) | (Target, Address(Child)) => self.case?.take_here(),
             _ => None,
         }
     }
@@ -174,16 +177,21 @@ impl Frame {
             Opaque => None,
         }
     }
-    fn write(&mut self, layout: &Layout, node: Node, field: VirFieldId, value: Term) -> Option<()> {
-        // Selection already has an output equation. Insertion's stores
-        // are obligations until the actual final permission path is known.
-        if !self.boundary.output.is_empty() && self.boundary.write(layout, node, field)? != value {
+    // Both directions defer link equations until the actual owner chain
+    // is known. A second write to the same incidence is never a repair.
+    fn write(&mut self, node: Node, field: VirFieldId, value: Term) -> Option<()> {
+        let std::collections::btree_map::Entry::Vacant(cell) = self.writes.entry((node, field))
+        else {
             return None;
-        }
+        };
+        cell.insert(value);
+        Some(())
+    }
+
+    pub(super) fn valid_write(&self, layout: &Layout, node: Node, field: VirFieldId) -> bool {
         self.writes
-            .insert((node, field), value)
-            .is_none()
-            .then_some(())
+            .get(&(node, field))
+            .is_some_and(|&value| self.boundary.write(layout, node, field) == Some(value))
     }
     #[cfg(test)]
     fn legacy_write(
@@ -233,7 +241,9 @@ impl Frame {
         {
             return None;
         }
-        let result = self.boundary.descend(&mut self.slots)?;
+        let result = self
+            .boundary
+            .descend(&mut self.slots, self.case?.child_result()?)?;
         self.called = true;
         self.define(*address, Address(result))?;
         self.define(*owner, Owner(result))
@@ -297,13 +307,9 @@ impl Frame {
                 if !matches!(pair, (ChildKey(_), Target) | (Target, ChildKey(_))) {
                     return None;
                 }
-                // This is the outcome of the implementation's comparison,
-                // not an equality fact about the two words. The two IH
-                // continuations both use the non-selecting outcome.
-                let take = self.case?.take_here()?;
                 self.define(
                     result,
-                    Guard(take != (predicate == VirIntegerPredicate::NotEqual)),
+                    Comparison(result.id, predicate != VirIntegerPredicate::NotEqual),
                 )
             }
             I::FieldAddress {
@@ -344,7 +350,7 @@ impl Frame {
                     return None;
                 };
                 (self.owner(permission)? == node).then_some(())?;
-                self.write(layout, node, field, self.get(value)?)
+                self.write(node, field, self.get(value)?)
             }
             I::PointerCompare {
                 result,
@@ -352,7 +358,14 @@ impl Frame {
                 left,
                 right,
             } => {
-                let same = self.equal(self.get(left)?, self.get(right)?)?;
+                let pair = (self.get(left)?, self.get(right)?);
+                if matches!(pair, (Address(Child), Target) | (Target, Address(Child))) {
+                    return self.define(
+                        result,
+                        Comparison(result.id, predicate != VirIntegerPredicate::NotEqual),
+                    );
+                }
+                let same = self.equal(pair.0, pair.1)?;
                 self.define(
                     result,
                     Guard(match predicate {
@@ -390,40 +403,58 @@ impl Frame {
             _ => None,
         }
     }
-    pub(super) fn complete(
-        &mut self,
-        layout: &Layout,
-        returned: Node,
-    ) -> Option<Option<crate::predicate_logic::delivery::word::Cut>> {
-        if self.case.is_some() {
-            return Some(None);
+    pub(super) fn branch(
+        &self,
+        block: VirBlockId,
+        condition: VirValueId,
+        questions: &mut Questions,
+    ) -> Option<bool> {
+        match self.get(condition)? {
+            Guard(truth) => Some(truth),
+            Comparison(source, positive) => {
+                let selected = self.case?.take_here()?;
+                questions.decide(source, block, condition, selected)?;
+                Some(selected == positive)
+            }
+            _ => None,
         }
-        let cut = self.boundary.placement(returned, &self.slots)?;
-        let joined = Boundary::insertion(self.boundary.input.contains_key(&Rest), cut)?;
-        if joined.input != self.boundary.input
-            || self.writes.len() != joined.writes.len()
-            || self
-                .writes
-                .iter()
-                .any(|(&(node, field), &value)| joined.write(layout, node, field) != Some(value))
-        {
-            return None;
-        }
-        self.boundary = joined;
-        Some(Some(cut))
     }
 
-    pub(super) fn finish(&mut self, values: &[VirValueId]) -> bool {
+    pub(super) fn complete(
+        &mut self,
+        returned: Node,
+    ) -> Option<Option<crate::predicate_logic::delivery::word::Cut>> {
+        let (resolved, cut) = if let Some(case) = self.case {
+            self.boundary.resolve(case, returned, &self.slots)?
+        } else {
+            let (resolved, cut) = self.boundary.placement(returned, &self.slots)?;
+            (resolved, Some(cut))
+        };
+        if resolved.input != self.boundary.input || resolved.recursive() != self.called {
+            return None;
+        }
+        self.boundary = resolved;
+        Some(cut)
+    }
+
+    pub(super) fn finish(&mut self, layout: &Layout, values: &[VirValueId]) -> bool {
         let [pointer, permission] = values else {
             return false;
         };
-        let result = self.boundary.result;
-        self.get(*pointer) == Some(Address(result))
+        let Some(result) = self.boundary.result else {
+            return false;
+        };
+        !self.boundary.output.is_empty()
+            && self.slots == self.boundary.output
+            && self.called == self.boundary.recursive()
+            && self.writes.len() == self.boundary.writes.len()
+            && self
+                .writes
+                .keys()
+                .all(|&(node, field)| self.valid_write(layout, node, field))
+            && self.get(*pointer) == Some(Address(result))
             && self.take(*permission) == Some(result)
             && self.no_owners()
-            && self.called == self.boundary.recursive()
-            && self.slots == self.boundary.output
-            && self.writes.len() == self.boundary.writes.len()
     }
     #[cfg(test)]
     fn legacy_finish(&mut self, values: &[VirValueId]) -> bool {

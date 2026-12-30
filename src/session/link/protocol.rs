@@ -77,15 +77,15 @@ impl LinkedApplication<'_> {
         Ok(start - b.remaining())
     }
 
-    /// Direct split/merge and joint tree transfer additionally require the
-    /// physical carrier ledger. Scalar projections require private substitution.
+    /// By-value package redistribution (including 1:1) and joint tree
+    /// transfer require the physical ledger. Birth and retirement separately
+    /// check the actual difference of domains for each return world.
     pub(super) fn check_migrated(&self, b: &mut LogicBudget) -> Result<Option<LinkedReport>, F> {
         let caller = self.app.protocols().ok_or(F::Caller)?;
         if caller.relations.is_empty()
-            && !caller
-                .operations
-                .values()
-                .any(|op| op.computation.is_some() || transport(op) || direct_product(op))
+            && !caller.operations.values().any(|op| {
+                op.computation.is_some() || transport(op) || direct_product(op) || lifetime(op)
+            })
         {
             return Ok(None);
         }
@@ -254,10 +254,17 @@ impl LinkedApplication<'_> {
                 if production && transport(op) {
                     physical.insert((*key, *id));
                 }
+                if production && lifetime(op) {
+                    let cost = route.lifetime(self, body, call, &functions[id], budget)?;
+                    let counts = conservation.entry((*key).clone()).or_insert((0, 0));
+                    counts.0 += 1;
+                    counts.1 += cost;
+                }
                 if production && direct_product(op) {
                     let cost = route.direct(body, call, summary, budget)?;
                     let counts = conservation.entry((*key).clone()).or_insert((0, 0));
-                    counts.0 += 1;
+                    // direct checked the entire raw row, including repeated exits.
+                    counts.0 += call.observation.worlds.len();
                     counts.1 += cost;
                 }
                 observations += 1;
@@ -299,6 +306,24 @@ fn direct_product(op: &Operation) -> bool {
         && op.branches.iter().flat_map(|arm| &arm.flows).any(joint)
 }
 
+fn lifetime(op: &Operation) -> bool {
+    let [arm] = op.branches.as_slice() else {
+        return false;
+    };
+    arm.case == protocol::Case::Normal
+        && match arm.flows.as_slice() {
+            [protocol::Flow::Release(i)] => matches!(op.inputs.get(i), Some(Resource::Package(_))),
+            [protocol::Flow::Deliver { inputs, outputs }] => {
+                inputs.is_empty()
+                    && !outputs.is_empty()
+                    && outputs
+                        .iter()
+                        .all(|o| matches!(o.resource, Resource::Package(_)))
+            }
+            _ => false,
+        }
+}
+
 fn transport(op: &Operation) -> bool {
     let [arm] = op.branches.as_slice() else {
         return false;
@@ -308,10 +333,14 @@ fn transport(op: &Operation) -> bool {
     };
     arm.case == protocol::Case::Normal
         && !inputs.is_empty()
-        && (inputs.len() > 1 || outputs.len() > 1)
-        && outputs
+        && !outputs.is_empty()
+        && (outputs
             .iter()
-            .all(|o| matches!(o.resource, Resource::Package(_) | Resource::Tree(_)))
+            .all(|o| matches!(o.resource, Resource::Package(_)))
+            || ((inputs.len() > 1 || outputs.len() > 1)
+                && outputs
+                    .iter()
+                    .all(|o| matches!(o.resource, Resource::Tree(_)))))
 }
 
 // Physical slot numbers stay on this side of the boundary. The validated

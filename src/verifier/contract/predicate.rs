@@ -206,17 +206,52 @@ impl Interface {
         inputs: &[VirValueId],
         abi: &crate::VirAbiSignature,
         entry: &ResourceState,
-    ) -> Result<(), PredicateError> {
-        state.with_predicate_input_snapshots(
+    ) -> Result<Vec<AbstractAllocationId>, PredicateError> {
+        let mut buffers = std::collections::BTreeSet::new();
+        for (&(p, q), projection) in self.metadata.bindings.iter().zip(&self.projections) {
+            if projection.is_none() {
+                continue;
+            }
+            let binding = abi
+                .results()
+                .iter()
+                .find(|b| {
+                    b.parameter_slots().first() == Some(&p)
+                        && b.result_slots() == [q]
+                        && b.value().is_indirect_aggregate()
+                })
+                .ok_or(PredicateError::InvalidBinding)?;
+            let &[_, source] = binding.parameter_slots() else {
+                return Err(PredicateError::InvalidBinding);
+            };
+            // Compare the real return SSA with the original storage token.
+            // Only the pointer is read in the temporary entry view below.
+            let token = inputs.get(source as usize).and_then(|id| entry.value(*id));
+            if !matches!(token, Some(AbstractValue::Permission(_)))
+                || token != results.get(q as usize).and_then(|id| state.value(*id))
+            {
+                return Err(PredicateError::MissingAuthority);
+            }
+            buffers.insert(p);
+        }
+        let mut payloads = Vec::new();
+        state.with_predicate_post_snapshots(
             entry,
             inputs,
             &self.metadata.arguments,
+            &buffers,
             |state, inputs, arguments| {
                 let mut interface = self.clone();
                 interface.metadata.arguments = arguments.clone();
-                interface.export_post_with_inputs(state, results, inputs, abi)
+                interface.export_post_with_inputs(state, results, inputs, abi)?;
+                payloads = interface.projected_allocations(state, results, inputs);
+                if payloads.len() != self.projections.iter().flatten().count() {
+                    return Err(PredicateError::InvalidBinding);
+                }
+                Ok(())
             },
-        )
+        )?;
+        Ok(payloads)
     }
 
     fn export_post_with_inputs(

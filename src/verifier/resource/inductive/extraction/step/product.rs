@@ -11,6 +11,36 @@ struct Product {
 }
 
 impl Product {
+    fn segment(occupied: bool, open_tail: bool) -> Self {
+        let mut word = vec![Root];
+        if occupied {
+            word.push(Child);
+        }
+        if open_tail {
+            word.push(Rest);
+        }
+        Self {
+            word,
+            separate: None,
+            open_tail,
+        }
+    }
+
+    // This is the strict child's premise, not the parent result. On an IH
+    // hit the old tail is no longer addressable, even if its head was the
+    // selected member. Its replacement remains opaque inside the child.
+    fn suffix(&self, hit: bool) -> Self {
+        let mut word = self.word[1..].to_vec();
+        if hit {
+            word.truncate(1);
+        }
+        Self {
+            word,
+            separate: hit.then_some(Selected),
+            open_tail: self.open_tail,
+        }
+    }
+
     fn cells(&self) -> Cells<Node> {
         let mut cells = Cells::new();
         expose(&mut cells, &self.word, true, self.open_tail).unwrap();
@@ -34,19 +64,13 @@ impl Product {
     }
 }
 
-struct ChildCall {
-    input: Slots,
-    output: Slots,
-    result: Node,
-}
-
 pub(in crate::verifier::resource::inductive::extraction) struct Boundary {
     pub(in crate::verifier::resource::inductive::extraction) input: Slots,
     pub(in crate::verifier::resource::inductive::extraction) output: Slots,
-    pub(in crate::verifier::resource::inductive::extraction) result: Node,
+    pub(in crate::verifier::resource::inductive::extraction) result: Option<Node>,
     pub(in crate::verifier::resource::inductive::extraction) before: Cells<Node>,
     pub(in crate::verifier::resource::inductive::extraction) after: Cells<Node>,
-    child: Option<ChildCall>,
+    child: Option<bool>,
     pub(super) writes: Cells<Node>,
 }
 
@@ -61,7 +85,7 @@ impl Boundary {
         Self {
             input: before.slots(false),
             output: after.slots(true),
-            result: after.separate.unwrap_or(after.word[0]),
+            result: Some(after.separate.unwrap_or(after.word[0])),
             child: None,
             before: old,
             after: new,
@@ -69,93 +93,151 @@ impl Boundary {
         }
     }
 
+    pub(in crate::verifier::resource::inductive::extraction) fn child_detached(
+        &self,
+    ) -> Option<bool> {
+        self.child
+    }
+
     pub(super) fn recursive(&self) -> bool {
         self.child.is_some()
     }
 
-    pub(super) fn descend(&self, slots: &mut Slots) -> Option<Node> {
-        let call = self.child.as_ref()?;
-        if *slots != call.input {
+    // Open the IH only at the actual call, after taking the direct child.
+    // Its parent is framed and its opaque continuation is still attached.
+    pub(super) fn descend(&mut self, slots: &mut Slots, hit: bool) -> Option<Node> {
+        let mut expected = self.input.clone();
+        if self.child.is_some()
+            || expected.insert(Root, Empty) != Some(Attached(Child))
+            || expected.get(&Child) != Some(&Attached(Rest))
+            || expected.get(&Rest) != Some(&Opaque)
+            || *slots != expected
+        {
             return None;
         }
-        slots.clone_from(&call.output);
-        Some(call.result)
+        let input = self.segment_input()?;
+        let child = input.suffix(hit);
+        let result = child.separate.unwrap_or(child.word[0]);
+        *slots = child.slots(true);
+        slots.insert(Root, Empty);
+        self.child = Some(result != Child);
+        Some(result)
     }
 
-    pub(in crate::verifier::resource::inductive::extraction) fn selection(case: Case) -> Self {
-        let mut word = vec![Root];
-        if case.has_child() {
-            word.push(Child);
-        }
-        let open_tail = case.has_suffix();
-        if open_tail {
-            word.push(Rest);
-        }
-        let input = Product {
+    fn segment_input(&self) -> Option<Product> {
+        let word = Self::order(Root, &self.input)?;
+        let open_tail = self.input.get(word.last()?)? == &Opaque;
+        Some(Product {
             word,
             separate: None,
             open_tail,
-        };
-        match case.take_here() {
-            Some(true) => {
-                let cut = Cut {
-                    left: 1,
-                    middle: 1,
-                    right: 1,
-                };
-                let mut word = cut.split().instantiate(&[&input.word]).unwrap();
-                let separate = word.pop();
-                Self::between(
-                    input,
-                    Product {
-                        word,
-                        separate,
-                        open_tail,
-                    },
-                )
-            }
-            Some(false) => {
-                // Apply the IH to the strict suffix, framing only the parent.
-                // A miss preserves the entire suffix. On a hit its tail is
-                // existential again and the old Rest is no longer addressable.
-                let mut cut = input.slots(false);
-                cut.insert(Root, Empty);
-                let mut child = Product {
-                    word: input.word[1..].to_vec(),
-                    separate: None,
-                    open_tail,
-                };
-                if case.child_result() == Some(true) {
-                    child.word.truncate(1);
-                    child.separate = Some(Selected);
-                }
-                let mut output = child.slots(true);
-                output.insert(Root, Empty);
-                let call = ChildCall {
-                    input: cut,
-                    output,
-                    result: child.separate.unwrap_or(child.word[0]),
-                };
-                child.word.insert(0, Root);
-                Self {
-                    input: input.slots(false),
-                    output: child.slots(true),
-                    result: child.separate.unwrap_or(Root),
-                    child: Some(call),
-                    before: input.cells(),
-                    after: child.cells(),
-                    writes: Cells::new(),
-                }
-            }
-            _ => {
-                let after = Product {
-                    word: input.word.clone(),
-                    separate: None,
-                    open_tail,
-                };
-                Self::between(input, after)
-            }
+        })
+    }
+
+    // No IH, parent output, local cut or write equation at entry.
+    pub(super) fn premise(case: Case) -> Self {
+        Self::open(&Product::segment(case.has_child(), case.has_suffix()))
+    }
+
+    pub(in crate::verifier::resource::inductive::extraction) fn frontier(
+        row: &Questions,
+        cut: Option<Cut>,
+    ) -> Option<Self> {
+        let case = row.case()?;
+        let input = Product::segment(row.present(Root)?, row.present(Child) == Some(true));
+        Self::extraction(input, row.child_result(), case, cut)
+    }
+
+    // The read operand is the direct child. Keep both contexts: neither
+    // the outer root nor the unopened last operand can be removed.
+    pub(in crate::verifier::resource::inductive::extraction) fn valid_split(
+        row: &Questions,
+        cut: Cut,
+    ) -> bool {
+        Self::valid_gap(
+            &Product::segment(
+                row.present(Root) == Some(true),
+                row.present(Child) == Some(true),
+            ),
+            cut,
+        )
+    }
+
+    fn valid_gap(input: &Product, cut: Cut) -> bool {
+        cut.left != 0
+            && cut.right != 0
+            && cut.middle == 1
+            && input.word.get(cut.left) == Some(&Child)
+            && cut
+                .left
+                .checked_add(cut.middle)
+                .and_then(|n| n.checked_add(cut.right))
+                == Some(input.word.len())
+    }
+
+    // Reconstruct the equation from a submitted cut, not a predicted gap.
+    fn extraction(
+        input: Product,
+        child: Option<bool>,
+        case: Case,
+        cut: Option<Cut>,
+    ) -> Option<Self> {
+        let mut boundary = Self::open(&input);
+        boundary.child = child;
+        if Case::observed(
+            input.word.contains(&Child),
+            input.word.contains(&Child).then_some(input.open_tail),
+            cut.is_some(),
+            child,
+        )? != case
+        {
+            return None;
         }
+        if let Some(hit) = child {
+            let mut residual = input.suffix(hit);
+            residual.word.insert(0, Root);
+            boundary.output = residual.slots(true);
+            boundary.after = residual.cells();
+            boundary.result = Some(residual.separate.unwrap_or(Root));
+            return Some(boundary);
+        }
+        let Some(cut) = cut else {
+            boundary.output.clone_from(&boundary.input);
+            boundary.after.clone_from(&boundary.before);
+            boundary.result = input.word.first().copied();
+            return Some(boundary);
+        };
+        if !Self::valid_gap(&input, cut) {
+            return None;
+        }
+        let mut word = cut.split().instantiate(&[&input.word])?;
+        let separate = Some(word.pop()?);
+        let open_tail = input.open_tail;
+        Some(Self::between(
+            input,
+            Product {
+                word,
+                separate,
+                open_tail,
+            },
+        ))
+    }
+
+    pub(super) fn resolve(
+        &self,
+        case: Case,
+        returned: Node,
+        slots: &Slots,
+    ) -> Option<(Self, Option<Cut>)> {
+        let input = self.segment_input()?;
+        let order = Self::order(returned, slots)?;
+        let cut = if self.recursive() || returned == Root {
+            None
+        } else {
+            Some(Cut::recover(&order[1..], &[returned], &input.word)?)
+        };
+        let result = Self::extraction(input, self.child, case, cut)?;
+        (result.result == Some(returned) && result.output == *slots).then_some((result, cut))
     }
 
     fn independent(suffix: bool) -> Product {
@@ -173,20 +255,22 @@ impl Boundary {
     // Only an input premise. Until the actual transports are known there
     // is no proposed placement, no output chain and no authorized write set.
     pub(super) fn pending(suffix: bool) -> Self {
-        let before = Self::independent(suffix);
+        Self::open(&Self::independent(suffix))
+    }
+
+    fn open(before: &Product) -> Self {
         Self {
             input: before.slots(false),
             before: before.cells(),
             output: Slots::new(),
             after: Cells::new(),
-            result: Root,
+            result: None,
             child: None,
             writes: Cells::new(),
         }
     }
 
-    pub(super) fn placement(&self, returned: Node, slots: &Slots) -> Option<Cut> {
-        let suffix = self.input.contains_key(&Rest);
+    fn order(returned: Node, slots: &Slots) -> Option<Vec<Node>> {
         let mut word = Vec::new();
         let mut next = returned;
         loop {
@@ -196,15 +280,21 @@ impl Boundary {
             word.push(next);
             match slots.get(&next)? {
                 Attached(n) => next = *n,
-                Opaque if suffix && next == Rest => break,
-                Empty if !suffix => break,
-                _ => return None,
+                Opaque | Empty => break,
             }
         }
         if word.len() != slots.len() {
             return None;
         }
-        Cut::recover(&Self::independent(suffix).word, &[Child], &word)
+        Some(word)
+    }
+
+    pub(super) fn placement(&self, returned: Node, slots: &Slots) -> Option<(Self, Cut)> {
+        let suffix = self.input.contains_key(&Rest);
+        let word = Self::order(returned, slots)?;
+        let cut = Cut::recover(&Self::independent(suffix).word, &[Child], &word)?;
+        let result = Self::insertion(suffix, cut)?;
+        (result.output == *slots).then_some((result, cut))
     }
 
     pub(in crate::verifier::resource::inductive::extraction) fn insertion(

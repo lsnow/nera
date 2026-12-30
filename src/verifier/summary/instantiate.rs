@@ -12,6 +12,8 @@ use crate::{VirMemorySchema, VirNominalPath, VirPointerDomain, VirPointerPaths, 
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) struct Instantiation {
+    /// The actual selected exit, independent of its diagnostic projection.
+    pub exit: usize,
     pub audit: audit::WorldInstantiation,
     pub state: ResourceState,
     pub values: Vec<AbstractValue>,
@@ -122,6 +124,21 @@ fn instantiate_world(
     instantiate_world_mode(summary, world, cx, restricted, true)
 }
 
+// Fresh binders are local to a return world, even when several alternatives
+// share a call site. This coordinate does not prove that a heap object exists.
+pub(in crate::verifier) fn fresh_id(
+    site: u64,
+    evidence: usize,
+    index: usize,
+) -> Option<AbstractAllocationId> {
+    let world = u16::try_from(evidence).ok()?;
+    let item = u16::try_from(index).ok()?;
+    Some(AbstractAllocationId::SummaryInstance {
+        call_site: site,
+        resource: (u32::from(world) << 16) | u32::from(item),
+    })
+}
+
 fn instantiate_world_mode(
     summary: &FunctionSummary,
     world: &ReturnWorld,
@@ -157,17 +174,8 @@ fn instantiate_world_mode(
             if resource.storage != ResourceStorage::Heap {
                 return Ok(None);
             }
-            let id = AbstractAllocationId::SummaryInstance {
-                call_site: site,
-                // Return-world binders must not collide when different arms
-                // allocate differently shaped objects at the same call site.
-                resource: u32::try_from(world.return_evidence)
-                    .ok()
-                    .filter(|world| *world < 65536)
-                    .zip(u32::try_from(index).ok().filter(|index| *index < 65536))
-                    .and_then(|(world, index)| world.checked_mul(65536)?.checked_add(index))
-                    .ok_or(TransferError::InvalidDerivedRange)?,
-            };
+            let id = fresh_id(site, world.return_evidence, index)
+                .ok_or(TransferError::InvalidDerivedRange)?;
             let Some(region) = resource.region else {
                 return Ok(None);
             };
@@ -757,6 +765,7 @@ fn instantiate_world_mode(
         state = complete;
     }
     Ok(Some(WorldResult::Applied(Box::new(Instantiation {
+        exit: world.return_evidence,
         audit: audit::WorldInstantiation {
             entry_links: summary.link_requirements.clone(),
             exit_links: world.links.clone(),

@@ -243,14 +243,7 @@ fn replay(
     budget: &mut LogicBudget,
     visit: impl FnMut(Case, &Frame, &crate::VirBasicBlock, &Layout) -> Result<(), Error>,
 ) -> Result<(ExtractionReplay, Plan<Case>), Error> {
-    check_cases(
-        unit,
-        function,
-        definition,
-        Case::propose().ok_or(Error::Profile)?,
-        budget,
-        visit,
-    )
+    check_cases(unit, function, definition, Case::propose(), budget, visit)
 }
 
 // Explicit internal guidance supplies labels only. It cannot supply entry

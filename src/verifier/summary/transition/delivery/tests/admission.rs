@@ -19,6 +19,7 @@ fn clients() -> [VerificationPreview; 2] {
 #[test]
 fn structural_obligations_survive_erasing_the_proof_and_all_its_shape_copies() {
     for v in clients() {
+        let publish = publisher(&v);
         let unit = v.validated_unit().unwrap().resolve().unwrap();
         let mut checked = 0;
         for f in unit.runtime().functions {
@@ -126,7 +127,11 @@ fn structural_registry_rejects_a_trial_wrong_target_and_other_implementation() {
     candidate.closed = false;
     candidate.state = SummaryState::Candidate;
     candidate.projected_state = SummaryState::Candidate;
-    r.close(&target.symbol, &mut candidate);
+    r.close(
+        &target.symbol,
+        &mut candidate,
+        v.verification().unwrap().functions()[&id].cfg(),
+    );
     assert!(lookup(&r));
     let mut changed = target.clone();
     changed.contract = rt
@@ -187,7 +192,7 @@ fn failed_structural_body_keeps_diagnostics_without_an_owner_only_candidate() {
     assert!(
         matches!(&s.state,SummaryState::Unknown(losses) if losses.contains(&SummaryLoss::ResourceProjection))
     );
-    assert!(!publish(&f.name, s, s));
+    assert!(!publisher(&v)(&f.name, s, s));
     let call = functions[&rt.entry]
         .summary()
         .call_uses

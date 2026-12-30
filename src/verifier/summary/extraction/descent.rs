@@ -80,7 +80,7 @@ pub(super) fn check(s: &FunctionSummary, e: &ExtractionSummary) -> Option<()> {
     })?;
     let origin = unit.as_unit().source_map.origin_at(e.descent)?.id;
     let finding = o.finding?;
-    if !Case::covers(e.exits.iter().map(|p| p.0))
+    if !e.plan.covers_cases(&e.exits)
         || traces.len() != e.exits.len()
         || function != f.id
         || call.symbol != f.name
@@ -105,25 +105,24 @@ pub(super) fn check(s: &FunctionSummary, e: &ExtractionSummary) -> Option<()> {
     }
     let mut outcomes = BTreeMap::new();
     for (trace, (parent, _)) in traces.iter().zip(&e.exits) {
-        if !trace.selection(*parent) {
+        if trace.selection()? != *parent {
             return None;
         }
         let position = trace.visits.iter().position(|&(id, _)| id == block);
-        let Some(hit) = parent.child_result() else {
-            if position.is_some() || trace.cut.is_some() {
+        let Some(cut) = &trace.cut else {
+            if position.is_some() {
                 return None;
             }
             continue;
         };
         let i = position?;
-        let cut = trace.cut.as_ref()?;
+        let hit = cut.outcome()?;
         if trace.visits[i].1 != outcomes.len()
             || (outcomes.is_empty() && o.case_ordinal != trace.visits[i].1)
             || forwarded(&blocks, &trace.visits[..=i], *selector)? != source
             || cut.site != e.descent
             || cut.guard != o.guard
             || cut.arguments != o.arguments
-            || cut.detached != hit
             || cut.results.len() != results.len()
             || cut.child.allocation == cut.exposed.allocation
             || outcomes.insert(hit, cut).is_some()
@@ -135,11 +134,13 @@ pub(super) fn check(s: &FunctionSummary, e: &ExtractionSummary) -> Option<()> {
     // exit exactly one of the two observed continuations must apply. Do not
     // use the parent's child_evidence generator as the admission test.
     let mut worlds = o.worlds.iter();
-    for (evidence, (child, _)) in e.exits.iter().enumerate() {
-        if !child.has_child() {
+    for (evidence, trace) in traces.iter().enumerate() {
+        if !trace.occupied() {
             continue;
         }
-        let cut = outcomes.get(&traces.get(evidence)?.detached()?)?;
+        let envelope = trace.envelope(abi)?;
+        let hit = matches!(envelope.first()?, ResourceName::InductiveChild { .. });
+        let cut = outcomes.get(&hit)?;
         let world = worlds.next()?;
         if world.return_evidence != evidence
             || world.alternative != 0

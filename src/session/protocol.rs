@@ -95,8 +95,11 @@ pub struct Report {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkedReport {
     pub caller: Report,
-    /// Per-operation (paired applications, charged units) in the mandatory
-    /// link pass. Optional comparison does not repeat the physical ledger.
+    /// Per-operation (physical checks, charged units) in the mandatory link
+    /// pass. Redistribution counts each incoming case / installed result pair,
+    /// even when several results have the same formal exit;
+    /// creation and retirement check all exits together per incoming case.
+    /// Optional comparison does not repeat the physical ledger.
     pub conservation: BTreeMap<Key, (usize, usize)>,
     /// All static imported instructions, including unreachable branches.
     pub sites: usize,

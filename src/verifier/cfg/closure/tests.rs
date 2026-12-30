@@ -24,12 +24,23 @@ fn recheck(
     assert!(result.all_obligations_proven());
     assert!(result.closure_audited());
     mutate(&mut result);
+    replay(&program, function, config, &result, None)
+}
+
+fn replay(
+    program: &ResolvedVirUnit<'_>,
+    function: &VirFunction,
+    config: CfgAnalysisConfig,
+    result: &FunctionCfgAnalysis,
+    registry: Option<&crate::verifier::summary::SummaryRegistry>,
+) -> Result<(), CfgAnalysisError> {
+    let contracts = registry.map(|_| instantiate_contracts(program).unwrap());
     let blocks = function.blocks.iter().map(|b| (b.id, b)).collect();
     let sites = assign_instruction_sites(&blocks)?;
-    let sources = super::super::super::relation::audit::SourceIndex::new(&program, function);
+    let sources = super::super::super::relation::audit::SourceIndex::new(program, function);
     let journal = std::cell::RefCell::new(result.summary_events.clone());
     let anchors =
-        loops::Induction::new(&program, function, config, &BTreeSet::new(), None)?.anchors();
+        loops::Induction::new(program, function, config, &BTreeSet::new(), registry)?.anchors();
     let context = BlockEvaluationContext {
         function_entry: &result.function_entry_state,
         loop_blocks: &result.loop_blocks,
@@ -38,14 +49,14 @@ fn recheck(
             site: None,
             case_ordinal: 0,
             audit_limit: config.max_summary_evidence,
-            registry: None,
+            registry,
             journal: &journal,
             limit: config.max_relation_evidence,
         },
-        program: &program,
+        program,
         function,
         blocks: &blocks,
-        contracts: None,
+        contracts: contracts.as_ref(),
         relation_sources: &sources,
         instruction_sites: &sites,
         loan_limits: config.loan_limits(),
@@ -68,6 +79,349 @@ fn recheck(
         &obligations,
         &returns,
     )
+}
+
+#[test]
+fn joined_products_replay_raw_boundaries_even_when_the_normalized_view_is_unchanged() {
+    use crate::verifier::summary::{SummaryRegistry, SummaryState, transition::branched};
+    use crate::{
+        session::CompilerSession,
+        source::{SourceDatabase, SourceInput},
+    };
+    let lib = branched::provider(14);
+    let files = [("binder", lib.as_str()), ("reader", branched::READER)]
+        .map(|(n, s)| SourceInput::new(n, SourceFile::from_text(format!("{n}.nera"), s)));
+    let v = CompilerSession::modules(
+        SourceDatabase::new(files.into()).unwrap(),
+        Default::default(),
+        "reader::main",
+    )
+    .unwrap()
+    .verify("reader")
+    .unwrap();
+    assert!(v.is_checked());
+    let program = v.validated_unit().unwrap().resolve().unwrap();
+    let rt = program.runtime();
+    let f = rt
+        .functions
+        .iter()
+        .find(|f| f.name == "reader::main")
+        .unwrap();
+    let report = v.verification().unwrap().functions();
+    let caller = &report[&f.id];
+    let cfg = caller.cfg();
+    assert!(cfg.loop_blocks().is_empty() && cfg.closure_audited());
+    let mut registry = SummaryRegistry::new(caller.summary().binding.clone());
+    for dep in rt.functions.iter().filter(|dep| dep.id != f.id) {
+        let mut s = report[&dep.id].summary().clone();
+        s.state = SummaryState::Candidate;
+        registry.close(&dep.name, &mut s, report[&dep.id].cfg());
+        assert_eq!(&s, report[&dep.id].summary());
+    }
+    let run = |candidate: &FunctionCfgAnalysis| {
+        replay(&program, f, v.config(), candidate, Some(&registry))
+    };
+    run(cfg).unwrap();
+    let index=f.blocks[0].instructions.iter().position(|op|matches!(&op.instruction,VirInstruction::Call{target,..} if target.symbol=="binder::flip")).unwrap();
+    let original = &cfg.blocks[&f.entry];
+    let first = original.indirect_transfer(index, 0).unwrap();
+    assert_eq!(first.exits, [0, 1]);
+    assert_eq!(first.outcomes[0], first.outcomes[1]);
+    assert_ne!(
+        first.outcomes,
+        original.indirect_transfer(index, 1).unwrap().outcomes
+    );
+    for fault in 0..9 {
+        let mut bad = cfg.clone();
+        let block = bad.blocks.get_mut(&f.entry).unwrap();
+        let table = &mut block.split_calls;
+        let Some(CallReturns::Split(rows)) = table.get_mut(&index) else {
+            panic!()
+        };
+        match fault {
+            0 => rows[0].0.reverse(),
+            1 => rows[1].0[1] = 0,
+            2 => rows.swap(0, 1),
+            3 => {
+                rows.pop();
+            }
+            4 => {
+                rows[0].1.pop();
+            }
+            5 => {
+                table.remove(&index);
+            }
+            6 => {
+                table.insert(index, CallReturns::Single(vec![1]));
+            }
+            7 => {
+                table.insert(
+                    index,
+                    CallReturns::OverLimit {
+                        direct: false,
+                        inputs: 2,
+                        outcomes: 4,
+                        limit: 3,
+                    },
+                );
+            }
+            _ => {
+                table.insert(usize::MAX, CallReturns::Single(vec![0]));
+            }
+        }
+        assert_eq!(
+            block.instruction_conditional_states(),
+            original.instruction_conditional_states()
+        );
+        assert_eq!(
+            run(&bad),
+            Err(failure(f.entry, "raw call returns disagree with replay")),
+            "{fault}"
+        );
+    }
+}
+
+use crate::verifier::summary::transition::segment_choices as choices;
+
+#[test]
+fn retirement_returns_require_the_frozen_block_case_and_actual_word() {
+    use crate::verifier::summary::retirement_returns;
+    let source = include_str!("../../../../spec/cases/verify/intrusive-destroy.nera");
+    let output = crate::analyze(&SourceFile::from_text("cut.nera", source));
+    let unit = output.vir().unwrap();
+    let report = crate::verify_program(&unit.resolve().unwrap(), Default::default()).unwrap();
+    let id = unit.runtime().functions[1].id;
+    let f = &report.functions()[&id];
+    let check = |cfg: &FunctionCfgAnalysis| retirement_returns(f.summary(), unit, id, cfg);
+    assert!(check(f.cfg()).is_some());
+    for fault in 0..7 {
+        let mut cfg = f.cfg().clone();
+        let [first, second] = cfg.returns.as_mut_slice() else {
+            panic!()
+        };
+        match fault {
+            0 => cfg.closure_audited = false,
+            1 => second.case_ordinal += 1,
+            2 => second.block = first.block,
+            3 => cfg.returns.swap(0, 1),
+            4 => second.values.clear(),
+            5 => {
+                cfg.blocks.remove(&first.block);
+            }
+            _ => {
+                cfg.returns.pop();
+            }
+        }
+        assert!(check(&cfg).is_none(), "{fault}");
+    }
+}
+
+fn choice_preview() -> crate::verification::VerificationPreview {
+    use crate::{
+        session::CompilerSession,
+        source::{SourceDatabase, SourceInput},
+    };
+    let (lib, app) = choices::pair(11, 42);
+    let files = [("relocate", lib), ("rehome", app)]
+        .map(|(name, s)| SourceInput::new(name, SourceFile::from_text(format!("{name}.nera"), &s)));
+    let v = CompilerSession::modules(
+        SourceDatabase::new(files.into()).unwrap(),
+        Default::default(),
+        "rehome::main",
+    )
+    .unwrap()
+    .verify("rehome")
+    .unwrap();
+    assert!(v.is_checked());
+    v
+}
+
+#[test]
+fn recovered_envelopes_require_the_actual_final_cfg_and_every_exported_pair() {
+    let v = choice_preview();
+    let runtime = v.validated_unit().unwrap().runtime();
+    for name in ["relocate::take", "relocate::insert"] {
+        let id = runtime
+            .functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .id;
+        let f = &v.verification().unwrap().functions()[&id];
+        let check = |cfg: &FunctionCfgAnalysis| {
+            crate::verifier::summary::transition::direct_abi(
+                f.summary(),
+                &runtime.abis.function(id).unwrap().signature,
+                cfg,
+                &mut Default::default(),
+            )
+        };
+        assert!(check(f.cfg()).is_some());
+        for index in 0..f.cfg().returns.len() {
+            for fault in 0..7 {
+                let mut bad = f.cfg().clone();
+                let exit = &mut bad.returns[index];
+                match fault {
+                    0 => exit.case_ordinal += 1,
+                    1 => exit.values.clear(),
+                    2 => exit.values.swap(0, 1),
+                    3 => bad.segment_traces[index].visits.clear(),
+                    4 => {
+                        bad.blocks.remove(&exit.block);
+                    }
+                    5 => {
+                        bad.returns.remove(index);
+                    }
+                    _ => {
+                        bad.extraction = None;
+                        bad.insertion = None;
+                    }
+                }
+                assert!(check(&bad).is_none(), "{name} {index} {fault}");
+            }
+        }
+    }
+}
+
+#[test]
+fn segment_choices_replay_the_suspended_cut_and_the_actual_reinsertion_per_case() {
+    let v = choice_preview();
+    let program = v.validated_unit().unwrap().resolve().unwrap();
+    let rt = program.runtime();
+    let f = rt.functions.iter().find(|f| f.id == rt.entry).unwrap();
+    let cfg = v.verification().unwrap().functions()[&f.id].cfg();
+    let pending = crate::verifier::verify::analyze(&program, v.config()).unwrap();
+    let run = |candidate: &FunctionCfgAnalysis| {
+        replay(&program, f, v.config(), candidate, Some(&pending.summaries))
+    };
+    run(cfg).unwrap();
+    for (symbol, ids) in [("relocate::take", [4, 2]), ("relocate::insert", [1, 1])] {
+        let (block,index)=f.blocks.iter().find_map(|b| b.instructions.iter().position(|i|matches!(&i.instruction,VirInstruction::Call{target,..} if target.symbol==symbol)).map(|i|(b.id,i))).unwrap();
+        let original = &cfg.blocks[&block];
+        let CallReturns::Direct(rows) = &original.split_calls[&index] else {
+            panic!()
+        };
+        assert!(rows.iter().all(|r| r.len() == 1));
+        assert_eq!(rows.iter().map(|r| r[0].0).collect::<Vec<_>>(), ids);
+        assert_ne!(rows[0][0].1, rows[1][0].1);
+        for fault in 0..7 {
+            let mut bad = cfg.clone();
+            let b = bad.blocks.get_mut(&block).unwrap();
+            let table = &mut b.split_calls;
+            let Some(CallReturns::Direct(rows)) = table.get_mut(&index) else {
+                panic!()
+            };
+            match fault {
+                0 => rows.swap(0, 1),
+                1 => rows[1][0].0 ^= 1,
+                2 => rows[1][0].1 = rows[0][0].1.clone(),
+                3 => {
+                    rows.pop();
+                }
+                4 => rows.push(rows[0].clone()),
+                5 => {
+                    table.remove(&index);
+                }
+                _ => {
+                    table.insert(index, CallReturns::Single(vec![ids[0]]));
+                }
+            }
+            assert_eq!(
+                b.instruction_conditional_states(),
+                original.instruction_conditional_states()
+            );
+            assert_eq!(
+                run(&bad),
+                Err(failure(block, "raw call returns disagree with replay")),
+                "{symbol} {fault}"
+            );
+        }
+    }
+}
+
+#[test]
+fn selector_cells_require_an_ordered_exhaustive_cover_before_and_after_replay() {
+    use crate::verifier::summary::transition::covered_inputs;
+    use crate::{
+        AbstractValue, U64Interval,
+        session::CompilerSession,
+        source::{SourceDatabase, SourceInput},
+    };
+    let (lib, app) = choices::interval(11);
+    let files = [("relocate", lib), ("rehome", app)]
+        .map(|(name, s)| SourceInput::new(name, SourceFile::from_text(format!("{name}.nera"), &s)));
+    let v = CompilerSession::modules(
+        SourceDatabase::new(files.into()).unwrap(),
+        Default::default(),
+        "rehome::main",
+    )
+    .unwrap()
+    .verify("rehome")
+    .unwrap();
+    assert!(v.is_checked());
+    let program = v.validated_unit().unwrap().resolve().unwrap();
+    let rt = program.runtime();
+    let f = rt.functions.iter().find(|f| f.id == rt.entry).unwrap();
+    let b = f.blocks.iter().find(|b| b.id == f.entry).unwrap();
+    let (index, target, args) = b
+        .instructions
+        .iter()
+        .enumerate()
+        .find_map(|(i, op)| match &op.instruction {
+            VirInstruction::Call {
+                target, arguments, ..
+            } if target.symbol == "relocate::take" => Some((i, target, arguments)),
+            _ => None,
+        })
+        .unwrap();
+    let functions = v.verification().unwrap().functions();
+    let cfg = functions[&f.id].cfg();
+    let body = functions[&rt.call_target_id(target).unwrap()].summary();
+    let block = &cfg.blocks[&b.id];
+    let input = &block.instruction_conditional_states()[index - 1].cases()[1];
+    let row = block.direct_transfer(index, 1, input).unwrap();
+    let key = args[2];
+    let check = |rows: &[(usize, ResourceState)]| {
+        covered_inputs(body, input, args, rows.iter().map(|(_, s)| s)).is_some()
+    };
+    assert!(check(row));
+    let word = |lo, hi| AbstractValue::U64(U64Interval::new(lo, hi).unwrap());
+    assert_eq!(
+        row.iter()
+            .map(|(_, s)| *s.value(key).unwrap())
+            .collect::<Vec<_>>(),
+        [
+            word(0, 10),
+            word(11, 11),
+            word(12, 41),
+            word(42, 42),
+            word(43, u64::MAX)
+        ]
+    );
+    let pending = crate::verifier::verify::analyze(&program, v.config()).unwrap();
+    for fault in 0..10 {
+        let mut bad = cfg.clone();
+        let block = bad.blocks.get_mut(&b.id).unwrap();
+        let Some(CallReturns::Direct(rows)) = block.split_calls.get_mut(&index) else {
+            panic!()
+        };
+        let r = &mut rows[1];
+        match fault {
+            0..=4 => {
+                r.remove(fault);
+            }
+            5 => r.swap(0, 2),
+            6 => r[2] = r[0].clone(),
+            7 => *r[0].1.value_mut(key).unwrap() = word(0, 11),
+            8 => *r[4].1.value_mut(key).unwrap() = word(43, u64::MAX - 1),
+            _ => *r[2].1.value_mut(key).unwrap() = word(13, 41),
+        }
+        assert!(!check(r), "{fault}");
+        assert_eq!(
+            replay(&program, f, v.config(), &bad, Some(&pending.summaries)),
+            Err(failure(b.id, "raw call returns disagree with replay"))
+        );
+    }
 }
 
 #[test]

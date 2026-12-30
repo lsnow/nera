@@ -29,7 +29,7 @@ fn edges(f: &ResourceFootprint, b: &mut LogicBudget) -> Check<BTreeMap<Coordinat
 }
 pub(super) fn check(
     t: &boundary::Transition<'_>,
-    a: &Application<'_>,
+    actuals: &BTreeMap<&Name, Id>,
     o: &Outcome<'_>,
     input: &ResourceFootprint,
     output: &ResourceFootprint,
@@ -52,7 +52,7 @@ pub(super) fn check(
             .iter()
             .find_map(|(name, role)| (*role == Role::Owner(i)).then_some(*name))
             .ok_or(E::Storage)?;
-        let root = *a.actuals.get(formal).ok_or(E::Storage)?;
+        let root = *actuals.get(formal).ok_or(E::Storage)?;
         if old.contains_key(&(root, field)) != occupied[i] {
             return Err(E::Source(root));
         }
@@ -61,7 +61,7 @@ pub(super) fn check(
     let mut changes = Vec::new();
     if let Some((from, to)) = o.relocation {
         let pos = |p: boundary::Position<'_>| {
-            a.actuals
+            actuals
                 .get(p.root)
                 .map(|id| (*id, p.field))
                 .ok_or(E::Storage)
@@ -180,8 +180,16 @@ fn dropping_a_hidden_descendant_or_reusing_a_slot_generation_changes_the_world()
     let snapshot = |i| capture(&states[i], unit.memory, &mut LogicBudget::default()).unwrap();
     let input = snapshot(ordinal as usize - 1);
     let output = snapshot(ordinal as usize);
-    let verify =
-        |post: &ResourceFootprint| check(&t, a, outcome, &input, post, &mut LogicBudget::default());
+    let verify = |post: &ResourceFootprint| {
+        check(
+            &t,
+            &a.actuals,
+            outcome,
+            &input,
+            post,
+            &mut LogicBudget::default(),
+        )
+    };
     verify(&output).unwrap();
     let mut changed = 0;
     for &id in input.owners.keys() {

@@ -129,6 +129,33 @@ impl ConditionalResourceState {
         normalize(cases, inherited_losses, limits, reduction)
     }
 
+    /// Instruction transfer preserves whole alternatives. Only a forced
+    /// budget collapse can fail here. Report the actual disjunction size,
+    /// not the number of rows before dead cases and duplicates were removed.
+    pub(super) fn after_instruction(
+        cases: Vec<ResourceCase>,
+        losses: BTreeSet<GuardedStatePrecisionLoss>,
+        limits: GuardedStateLimits,
+    ) -> Result<Self, (usize, ResourceJoinError)> {
+        let mut state = prepare(cases, losses, limits);
+        state.cases = deduplicate_identical_cases(state.cases);
+        let distinct = state.cases.len();
+        state.bounded(limits).map_err(|error| (distinct, error))
+    }
+
+    fn bounded(mut self, limits: GuardedStateLimits) -> Result<Self, ResourceJoinError> {
+        if limits.max_cases == 0 && !self.cases.is_empty() {
+            self.precision_losses
+                .insert(GuardedStatePrecisionLoss::CaseBudget);
+        }
+        if self.cases.len() > limits.max_cases.max(1) {
+            self.cases = vec![collapse_cases(&self.cases)?];
+            self.precision_losses
+                .insert(GuardedStatePrecisionLoss::CaseBudget);
+        }
+        Ok(self)
+    }
+
     #[cfg(test)]
     pub(super) fn join(
         &self,
@@ -144,12 +171,11 @@ impl ConditionalResourceState {
     }
 }
 
-fn normalize(
+fn prepare(
     mut cases: Vec<ResourceCase>,
     mut losses: BTreeSet<GuardedStatePrecisionLoss>,
     limits: GuardedStateLimits,
-    reduction: GuardedReduction,
-) -> Result<ConditionalResourceState, ResourceJoinError> {
+) -> ConditionalResourceState {
     cases.retain(|case| case.path_condition().is_reachable());
     for case in &cases {
         losses.extend(
@@ -166,35 +192,29 @@ fn normalize(
         }
     }
     cases.sort_by(|left, right| left.path_condition().cmp(right.path_condition()));
-    match reduction {
-        GuardedReduction::Selective => {
-            cases = merge_equal_guards(cases)?;
-            cases = merge_resource_equivalent(cases)?;
-            cases.sort_by(|left, right| left.path_condition().cmp(right.path_condition()));
-            cases = merge_equal_guards(cases)?;
-        }
-        GuardedReduction::PreserveGuards => {
-            // Obligation-directed replay is a bounded disjunctive analysis.
-            // Two predecessor states can remain semantically distinct even
-            // when their branch atom was not projected onto the join block:
-            // a carried Bool drop flag can still select the right effect in
-            // each complete ResourceCase. Only exact duplicates are removed.
-            cases = deduplicate_identical_cases(cases);
-        }
-    }
-
-    if limits.max_cases == 0 && !cases.is_empty() {
-        losses.insert(GuardedStatePrecisionLoss::CaseBudget);
-    }
-    if cases.len() > limits.max_cases.max(1) {
-        cases = vec![collapse_cases(&cases)?];
-        losses.insert(GuardedStatePrecisionLoss::CaseBudget);
-    }
-
-    Ok(ConditionalResourceState {
+    ConditionalResourceState {
         cases,
         precision_losses: losses,
-    })
+    }
+}
+
+fn normalize(
+    cases: Vec<ResourceCase>,
+    losses: BTreeSet<GuardedStatePrecisionLoss>,
+    limits: GuardedStateLimits,
+    reduction: GuardedReduction,
+) -> Result<ConditionalResourceState, ResourceJoinError> {
+    if reduction == GuardedReduction::PreserveGuards {
+        // Even a projected-away branch can leave a carried Bool drop flag
+        // selecting different effects. Only exact duplicates may disappear.
+        return ConditionalResourceState::after_instruction(cases, losses, limits)
+            .map_err(|(_, error)| error);
+    }
+    let mut state = prepare(cases, losses, limits);
+    let mut merged = merge_resource_equivalent(merge_equal_guards(state.cases)?)?;
+    merged.sort_by(|left, right| left.path_condition().cmp(right.path_condition()));
+    state.cases = merge_equal_guards(merged)?;
+    state.bounded(limits)
 }
 
 const fn guarded_loan_loss(loss: LoanPrecisionLoss) -> GuardedStatePrecisionLoss {

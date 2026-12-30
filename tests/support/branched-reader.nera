@@ -1,0 +1,17 @@
+module reader;
+use binder::Stack;
+use binder::start;
+use binder::flip;
+use binder::close;
+
+fn main()->u64 {
+    let a=start();
+    let other=start();
+    let held=start();
+    // Its two return worlds reach the same flip with different scalar facts.
+    let previous=close(other);
+    let b=flip(a);
+    let answer=close(b);
+    let last=close(held);
+    return answer;
+}

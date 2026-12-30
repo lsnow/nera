@@ -4,8 +4,8 @@ use super::*;
 
 type Fold = (PredicateHolder, PredicateDefinition, Vec<PredicateBinding>);
 impl ResourceState {
-    /// Propose the shortest prefix covering all touched groups. An ordinary
-    /// fresh fold or a complete single refold stays on its own transfer path.
+    /// Propose the shortest prefix covering all touched groups. A single
+    /// named link refold is a product too. A fresh fold has no input group.
     /// An incomplete prefix still goes to the checker; never try smaller cuts
     /// after rejection. Look only at the contiguous folds at this site.
     pub(in crate::verifier) fn fold_prefix<'a>(
@@ -35,7 +35,7 @@ impl ResourceState {
                 pending.remove(&key);
             }
             if pending.is_empty() {
-                return (width > 1 || touched.len() > 1).then_some(width);
+                return (!touched.is_empty()).then_some(width);
             }
         }
         (width != 0).then_some(width)
@@ -50,14 +50,11 @@ impl ResourceState {
     ) -> Result<BTreeSet<PredicateHolder>, PredicateError> {
         use PredicateError::*;
         let (_, def, _) = folds.first().ok_or(InvalidBinding)?;
-        let ty = def.linked_types.first().ok_or(InvalidDefinition)?;
-        let shape = def.resources.first().ok_or(InvalidDefinition)?;
+        let mut declarations = BTreeMap::new();
         let compatible = |p: &PredicateDefinition| {
             p.module == def.module
                 && p.plain_link_group()
                 && p.linked_types.len() == p.resources.len()
-                && p.linked_types.iter().all(|t| t == ty)
-                && p.resources.iter().all(|s| s == shape)
         };
         let mut selected = BTreeSet::new();
         let mut spend = |n| b.charge(n).map_err(|_| Budget);
@@ -65,8 +62,11 @@ impl ResourceState {
         let mut anchored = false;
         for (index, (h, p, bindings)) in folds.iter().enumerate() {
             spend(1 + bindings.len())?;
-            if !compatible(p) || bindings.is_empty() {
+            if !compatible(p) || bindings.is_empty() || bindings.len() != p.resources.len() {
                 return Err(InvalidBinding);
+            }
+            if declarations.insert(p.id, p).is_some_and(|prior| prior != p) {
+                return Err(WrongDeclaration);
             }
             // A reused local name still denotes its own first owner. It
             // need not occur first in the run. No unrelated holder is freed.
@@ -77,8 +77,10 @@ impl ResourceState {
                 }
                 anchored = true;
             }
-            for arg in bindings {
-                if carriers.insert(arg.permission, index).is_some() {
+            // Type and required initialization belong to this exact carrier,
+            // not the first field of the first output or its byte size.
+            for (slot, arg) in bindings.iter().enumerate() {
+                if carriers.insert(arg.permission, (index, slot)).is_some() {
                     return Err(AliasedAuthority);
                 }
                 if carriers.len() > MAX_PREDICATE_RESOURCES {
@@ -91,13 +93,31 @@ impl ResourceState {
         let mut edges = vec![vec![]; folds.len()];
         for (&h, p) in &self.predicates.finite {
             spend(1 + p.resources.len())?;
-            let mut uses = p.resources.iter().filter_map(|r| carriers.get(&r.carrier?));
-            let Some(&first) = uses.next() else { continue };
-            if !compatible(&p.definition) {
+            let mut uses = p
+                .resources
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| Some((i, *carriers.get(&r.carrier?)?)))
+                .peekable();
+            let Some(&(_, (first, _))) = uses.peek() else {
+                continue;
+            };
+            let old = &p.definition;
+            if !compatible(old)
+                || declarations
+                    .insert(old.id, old)
+                    .is_some_and(|prior| prior != old)
+            {
                 return Err(WrongDeclaration);
             }
             selected.insert(h);
-            for &other in uses {
+            for (source, (other, slot)) in uses {
+                let target = &folds[other].1;
+                if old.linked_types.get(source) != Some(&target.linked_types[slot])
+                    || old.resources.get(source) != Some(&target.resources[slot])
+                {
+                    return Err(WrongDeclaration);
+                }
                 if first != other {
                     edges[first].push(other);
                     edges[other].push(first);

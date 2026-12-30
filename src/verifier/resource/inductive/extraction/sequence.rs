@@ -239,20 +239,21 @@ impl Frontier {
                         Address(Child) => Selector::Address,
                         _ => return None,
                     };
-                    // Only the local-hit partition may satisfy the selector.
-                    // Check the actual SSA guard, including an inverted test.
-                    let equal = match self.branch {
-                        Branch::Extract(Case::Here) => true,
-                        Branch::Extract(Case::ThereHit | Case::ThereMiss) => false,
+                    // The walk checks the eventual branch, including SSA
+                    // forwarding. Computing a bit on a terminal child does
+                    // not add that child to the sequence being searched.
+                    let positive = match predicate {
+                        VirIntegerPredicate::Equal => true,
+                        VirIntegerPredicate::NotEqual => false,
                         _ => return None,
                     };
-                    let truth = match predicate {
-                        VirIntegerPredicate::Equal => equal,
-                        VirIntegerPredicate::NotEqual => !equal,
-                        _ => return None,
-                    };
-                    if self.descended || frame.get(result.id)? != Guard(truth) {
+                    if self.descended || frame.get(result.id)? != Comparison(result.id, positive) {
                         return None;
+                    }
+                    match self.branch {
+                        Branch::Extract(Case::LastChild) => return Some(()),
+                        Branch::Extract(Case::Here | Case::ThereHit | Case::ThereMiss) => (),
+                        _ => return None,
                     }
                     if self.compared.replace(by).is_some_and(|old| old != by) {
                         return None;

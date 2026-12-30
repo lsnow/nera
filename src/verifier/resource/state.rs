@@ -500,6 +500,24 @@ impl ResourceState {
         }
     }
 
+    /// Restrict just the immutable SSA argument for one case of an exhaustive
+    /// split. Do not feed this trial value back into the storage or aliases
+    /// against which the case's actual comparison must be checked.
+    pub(in crate::verifier) fn restrict_word_case(
+        &mut self,
+        id: VirValueId,
+        cell: U64Interval,
+    ) -> Option<()> {
+        let AbstractValue::U64(current) = self.values.get_mut(&id)? else {
+            return None;
+        };
+        if current.intersection(cell) != Some(cell) {
+            return None;
+        }
+        *current = cell;
+        Some(())
+    }
+
     pub(in crate::verifier) fn narrow_word_interval(
         &mut self,
         id: VirValueId,

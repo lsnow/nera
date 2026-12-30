@@ -1,5 +1,5 @@
-//! Only comparison, block forwarding and the first token elimination are
-//! allowed while the outer owner has a pending result slot.
+//! Replay the checked carrier moves, discriminator and block forwarding
+//! while the owner is suspended. Only the first elimination opens it.
 use super::super::super::step::HeadCarrier;
 use super::*;
 use crate::{SpannedVirInstruction, VirBlockTarget};
@@ -88,30 +88,36 @@ pub(super) fn transfer<'a>(
         )
         .map_err(|_| Error::Profile)?;
     let suspended = state.clone();
-    state = execute(&state, memory, &call.instructions[index + 1..])?;
+    let VirLocation::Instruction { block, ordinal, .. } = sites.location else {
+        return Err(Error::Profile);
+    };
+    let end = blocks.get(&block).ok_or(Error::Profile)?;
+    let mut elimination = Elimination::bind(
+        sites,
+        end.instructions
+            .get(ordinal as usize)
+            .ok_or(Error::Profile)?,
+    );
+    state = elimination.replay_prefix(&state, memory, call, index + 1..call.instructions.len())?;
     // discriminate() checked the exact Compare and orientation. Separation
     // of two whole live objects supplies the negative answer on a hit.
     if !state.narrow_bool_value(*condition, target == then_target) {
         return Err(Error::Profile);
     }
-    let VirLocation::Instruction { block, ordinal, .. } = sites.location else {
-        return Err(Error::Profile);
-    };
     loop {
         charge(budget, 1 + target.arguments.len() + state.values().len())?;
         let b = *blocks.get(&target.block).ok_or(Error::Profile)?;
         state = project(&state, target, b)?;
         if b.id == block {
-            state = execute(&state, memory, &b.instructions[..ordinal as usize])?;
+            state = elimination.replay_prefix(&state, memory, b, 0..ordinal as usize)?;
             break;
         }
-        state = execute(&state, memory, &b.instructions)?;
+        state = elimination.replay_prefix(&state, memory, b, 0..b.instructions.len())?;
         let T::Jump { target: next } = &b.terminator.terminator else {
             return Err(Error::Profile);
         };
         target = next;
     }
-    let elimination = Elimination::bind(sites, &blocks[&block].instructions[ordinal as usize]);
     let state = elimination
         .apply(state, memory, head, result)
         .ok_or(Error::Instruction(sites.location))?;

@@ -36,6 +36,79 @@ pub(super) fn output(call: &CallSummaryUse) -> AbstractAllocationId {
 }
 
 #[test]
+fn deferred_cuts_locate_the_original_store_not_the_shared_return() {
+    use nera::verifier::inductive::extraction::{ExtractionFailure, replay_segment_extraction};
+    let shared = shared_take(RELOCATE);
+    for (from, to) in [
+        ("output.next=right;", "output.next=middle;"),
+        ("item.prev=end;", "item.prev=a;"),
+        ("item.next=end;", "item.next=right;"),
+        ("next.prev=a;", "next.prev=middle;"),
+    ] {
+        let src = shared.replacen(from, to, 1);
+        let full = rehome(&src, REHOME);
+        let analysis = full.analyze("rehome").unwrap();
+        let vir = analysis.frontend().vir().unwrap();
+        let unit = vir.resolve().unwrap();
+        let f = unit
+            .runtime()
+            .functions
+            .iter()
+            .find(|f| f.name == "relocate::take")
+            .unwrap();
+        let Some(nera::PredicateBody::Inductive(def)) =
+            &vir.as_unit().specs.predicates()[0].representation
+        else {
+            panic!()
+        };
+        let error =
+            replay_segment_extraction(&unit, f.id, def, &mut Default::default()).unwrap_err();
+        let ExtractionFailure::Instruction(loc) = error else {
+            panic!("{error:?}")
+        };
+        let span = vir.as_unit().source_map.source_span(loc).unwrap().span;
+        assert_eq!(span.start(), src.find(to).unwrap());
+    }
+}
+
+#[test]
+fn forwarded_result_cannot_pay_for_insertion_with_any_previous_carrier() {
+    let provider = issue(RELOCATE).unwrap();
+    let app = forwarded_choices();
+    let verify = |src: &str| application(src).verify_caller("rehome", &[provider.root()]);
+    let proof = verify(&app).unwrap();
+    let full = rehome(RELOCATE, &app);
+    let link = full.link_application(&proof, &[], &[&provider]).unwrap();
+    let unit = link.validated_unit();
+    let main = &link.preview().verification().unwrap().functions()[&unit.as_unit().runtime.entry];
+    let [left, right, _, _, take, insert, ..] = main.summary().call_uses.as_slice() else {
+        panic!()
+    };
+    assert_eq!(output(take), owners(left, true)[2]);
+    assert_eq!(output(insert), owners(right, true)[0]);
+    let moved = insert.observation.worlds[0].resources.last().unwrap();
+    assert_eq!(
+        moved.formal,
+        ResourceName::Input {
+            parameter: 2,
+            payload_offsets: vec![]
+        }
+    );
+    assert_eq!(moved.allocation, output(take));
+    for previous in ["original", "mid", "answer", "carried", "sealed", "rest"] {
+        let bad = app.replace("insert(right,item)", &format!("insert(right,{previous})"));
+        assert!(verify(&bad).is_err(), "{previous}");
+        assert!(
+            !rehome(RELOCATE, &bad)
+                .verify("rehome")
+                .unwrap()
+                .is_checked(),
+            "{previous}"
+        );
+    }
+}
+
+#[test]
 fn relocate_public_insert_preserves_physical_identity_and_rechecks_each_current_membership() {
     let provider = issue(RELOCATE).unwrap();
     assert_eq!(provider.verified_function_count(), 5);

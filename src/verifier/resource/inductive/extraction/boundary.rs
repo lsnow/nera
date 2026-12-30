@@ -1,12 +1,13 @@
 //! A pending result is not a second copy of the chain. Until the mandatory
-//! elimination it is inaccessible except for the verified discriminator.
+//! elimination only the verified prefix may forward and discriminate it.
 use super::*;
 use crate::verifier::summary::ExtractionSummary;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::verifier::resource) enum Obligation {
-    Pending(Arc<Pending>),
+    // Each path owns its own progress through the immutable instruction plan.
+    Pending(Arc<Pending>, usize),
     // Discharged by a proved free or a fresh insertion of this exact owner.
     Detached(PredicateHolder, InductiveInstanceId),
 }
@@ -34,7 +35,8 @@ pub(in crate::verifier) fn begin(
     site: VirLocation,
     arguments: &[VirValueId],
     interface: &ExtractionSummary,
-) -> Result<Call, Error> {
+    limit: usize,
+) -> Result<Vec<Call>, Error> {
     // Select only by the actual moved pointer/permission pair. Neither
     // holder order nor the selector address identifies the input package.
     // The physical transition independently rereads the actual site.
@@ -60,7 +62,7 @@ pub(in crate::verifier) fn begin(
     let removed = PredicateHolder(crate::vir::inductive_interface::result_receipt_holder(
         holder.0,
     ));
-    let mut t = transition::transfer_with(
+    let transfers = transition::transfer_with(
         input,
         unit,
         site,
@@ -68,6 +70,7 @@ pub(in crate::verifier) fn begin(
         root.id,
         removed,
         &mut LogicBudget::default(),
+        Some(limit),
         |f, _, budget| {
             interface
                 .plan
@@ -75,33 +78,41 @@ pub(in crate::verifier) fn begin(
             Ok(interface.plan.clone())
         },
     )?;
-    let evidence = crate::predicate_logic::delivery::cover::select(
-        interface.exits.iter().map(|e| e.0),
-        t.case,
-    )
-    .ok_or(Error::Profile)?;
-    let head = root.construction.step().ok_or(Error::Profile)?;
-    let mut before = input.clone();
-    *before
-        .value_mut(head.binding.ok_or(Error::Profile)?.permission)
-        .ok_or(Error::Profile)? = AbstractValue::Permission(head.permission);
-    if let Some(h) = t.detached {
-        t.state.predicates.extraction =
-            Some(Obligation::Detached(h, t.state.predicates.inductive[&h].id));
-    }
-    t.suspended.predicates.extraction = Some(Obligation::Pending(Arc::new(Pending {
-        holder,
-        comparison: t.comparison,
-        elimination: t.elimination,
-        expected: t.state,
-        projected_frame: t.projected_frame,
-        scope: input.next_predicate_scope,
-    })));
-    Ok(Call {
-        state: t.suspended,
-        before,
-        evidence,
-    })
+    transfers
+        .into_iter()
+        .map(|mut t| {
+            let evidence = crate::predicate_logic::delivery::cover::select(
+                interface.exits.iter().map(|e| e.0),
+                t.case,
+            )
+            .ok_or(Error::Profile)?;
+            let head = root.construction.step().ok_or(Error::Profile)?;
+            let mut before = input.clone();
+            *before
+                .value_mut(head.binding.ok_or(Error::Profile)?.permission)
+                .ok_or(Error::Profile)? = AbstractValue::Permission(head.permission);
+            if let Some(h) = t.detached {
+                t.state.predicates.extraction =
+                    Some(Obligation::Detached(h, t.state.predicates.inductive[&h].id));
+            }
+            t.suspended.predicates.extraction = Some(Obligation::Pending(
+                Arc::new(Pending {
+                    holder,
+                    comparison: t.comparison,
+                    elimination: t.elimination,
+                    expected: t.state,
+                    projected_frame: t.projected_frame,
+                    scope: input.next_predicate_scope,
+                }),
+                0,
+            ));
+            Ok(Call {
+                state: t.suspended,
+                before,
+                evidence,
+            })
+        })
+        .collect()
 }
 
 impl ResourceState {
@@ -117,7 +128,7 @@ impl ResourceState {
         }
     }
     pub(super) fn delivery_continuation(&self, holder: PredicateHolder) -> Option<&Self> {
-        let Some(Obligation::Pending(p)) = &self.predicates.extraction else {
+        let Some(Obligation::Pending(p, 0)) = &self.predicates.extraction else {
             return None;
         };
         (p.holder == holder
@@ -127,21 +138,37 @@ impl ResourceState {
     }
     pub(in crate::verifier) fn pending_result(&self) -> Option<PredicateHolder> {
         match &self.predicates.extraction {
-            Some(Obligation::Pending(p)) => Some(p.holder),
+            Some(Obligation::Pending(p, _)) => Some(p.holder),
             _ => None,
         }
     }
+    // Matching a prefix instruction permits its ordinary transfer, never
+    // installation of a value or permission from the look-ahead state.
+    pub(in crate::verifier) fn advance_result(&mut self, site: VirLocation, op: &I) -> bool {
+        let Some(Obligation::Pending(p, next)) = &mut self.predicates.extraction else {
+            return false;
+        };
+        let Some((at, expected)) = p.elimination.prefix().get(*next) else {
+            return false;
+        };
+        if *at != site || expected != op {
+            return false;
+        }
+        *next += 1;
+        true
+    }
     pub(in crate::verifier) fn extraction_comparison(&self, site: VirLocation) -> Option<bool> {
-        let Some(Obligation::Pending(p)) = &self.predicates.extraction else {
+        let Some(Obligation::Pending(p, _)) = &self.predicates.extraction else {
             return None;
         };
         (p.comparison.0 == site).then_some(p.comparison.1)
     }
     pub(in crate::verifier) fn unpack_result(&self, site: VirLocation, op: &I) -> Option<Self> {
-        let Some(Obligation::Pending(p)) = &self.predicates.extraction else {
+        let Some(Obligation::Pending(p, next)) = &self.predicates.extraction else {
             return None;
         };
-        if self.allocations != p.expected.allocations
+        if *next != p.elimination.prefix().len()
+            || self.allocations != p.expected.allocations
             || !self.loans.is_empty()
             || self.next_predicate_scope != p.scope
         {

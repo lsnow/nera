@@ -1,5 +1,5 @@
 //! Eliminate a conditional owner in the proof-only caller. The physical
-//! return slot is inaccessible except for this discriminator. Neither the
+//! return slot may move but cannot be opened before discrimination. Neither the
 //! selector nor a known provider implementation chooses the proof branch.
 use super::*;
 
@@ -155,6 +155,28 @@ impl Context<'_> {
         Ok(*protocol)
     }
 
+    // Move the unopened result as one token. Stop at the first non-move;
+    // the consumer must still prove the discriminator or the exact detach.
+    fn forward_result(
+        &mut self,
+        answer: &str,
+        pending: &mut impl Iterator<Item = AstStatement>,
+        out: &mut Vec<AstStatement>,
+        missing: &'static str,
+    ) -> Result<(String, AstStatement)> {
+        let mut carrier = answer.to_owned();
+        loop {
+            let s = pending.next().ok_or(reject(missing))?;
+            if !matches!(&s.kind, S::Let {value, ..} if name(value) == Some(carrier.as_str())) {
+                return Ok((carrier, s));
+            }
+            let (dest, value) = self.bind_extraction(&s)?;
+            self.move_token(&carrier, dest, value.span)?;
+            carrier = dest.to_owned();
+            out.push(s);
+        }
+    }
+
     fn discriminate(
         &mut self,
         old: &str,
@@ -163,9 +185,9 @@ impl Context<'_> {
         pending: &mut impl Iterator<Item = AstStatement>,
         out: &mut Vec<AstStatement>,
     ) -> Result<()> {
-        let observed = pending
-            .next()
-            .ok_or(reject("missing extraction result address"))?;
+        let (carrier, observed) =
+            self.forward_result(answer, pending, out, "missing extraction result address")?;
+        let answer = carrier.as_str();
         let (addr, v) = self.bind_extraction(&observed)?;
         if address(v) != Some(answer) {
             return Err(reject("expected the actual extraction result address"));
@@ -268,11 +290,19 @@ impl Context<'_> {
     ) -> Result<()> {
         let mut pending = std::mem::take(&mut hit.statements).into_iter();
         self.d.primary = Some(hit.span);
+        let mut prefix = vec![];
+        let mut member = answer.to_owned();
         let (rest, site) = match unpack {
             Unpack::Explicit(old) => {
-                let detach = pending.next().ok_or(reject("missing extraction unpack"))?;
+                let (carrier, detach) = self.forward_result(
+                    answer,
+                    &mut pending,
+                    &mut prefix,
+                    "missing extraction unpack",
+                )?;
+                member = carrier;
                 let (rest, v) = self.bind_extraction(&detach)?;
-                if !matches!(&v.kind,X::Call{callee,arguments} if callee=="detach_owner" && matches!(arguments.as_slice(),[parent,root] if name(parent)==Some(answer) && name(root)==Some(old)))
+                if !matches!(&v.kind,X::Call{callee,arguments} if callee=="detach_owner" && matches!(arguments.as_slice(),[parent,root] if name(parent)==Some(member.as_str()) && name(root)==Some(old)))
                     || !self.last_use(old, v.span)
                 {
                     return Err(reject("unpack the original root from the returned member"));
@@ -289,7 +319,6 @@ impl Context<'_> {
         };
         // As for a joint delivery, this second token models an existing resource,
         // not another runtime allocation. Neither token can pay for the other.
-        let mut prefix = vec![];
         self.action(
             protocol,
             Action::PackageCreate,
@@ -298,7 +327,6 @@ impl Context<'_> {
             site,
             &mut prefix,
         )?;
-        let mut member = answer.to_owned();
         loop {
             let Some(s) = pending.next() else {
                 return Err(self.outstanding(hit.span, None));

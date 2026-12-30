@@ -1,0 +1,58 @@
+module binder;
+// Same size and field layout, different owner types. A raw edge is not an owner.
+opaque struct Header { value:u64, next:ptr<Page>, }
+opaque struct Page { value:u64, next:ptr<Page>, }
+
+predicate Forward(h:ptr<Header>,x:ptr<Page>,y:ptr<Page>) {
+    owns(h); owns(x); owns(y);
+    initialized(h,0usize..1usize);
+    initialized(x,0usize..1usize); initialized(y,0usize..1usize);
+    h.next==x; x.next==y; y.next==null<Page>();
+}
+predicate Backward(h:ptr<Header>,x:ptr<Page>,y:ptr<Page>) {
+    owns(h); owns(x); owns(y);
+    initialized(h,0usize..1usize);
+    initialized(x,0usize..1usize); initialized(y,0usize..1usize);
+    h.next==y; y.next==x; x.next==null<Page>();
+}
+
+pub opaque struct Stack { header:Own<Header>, x:Own<Page>, y:Own<Page>, }
+pub fn start()->Stack
+ensures Forward(result.header,result.x,result.y);
+{
+ let a=alloc<Header>(1); let b=alloc<Page>(1); let c=alloc<Page>(1);
+ a.value=14; b.value=14; c.value=14;
+ a.next=&raw mut *b; b.next=&raw mut *c; c.next=null<Page>();
+ fold Forward(a,b,c);
+ return Stack{header:a,x:b,y:c};
+}
+delivery flip {
+ result.header == s.header;
+ result.x == s.y;
+ result.y == s.x;
+}
+pub fn flip(s:Stack)->Stack
+requires Forward(s.header,s.x,s.y);
+ensures Forward(result.header,result.x,result.y);
+{
+ let a=s.header; let b=s.x; let c=s.y;
+ unfold Forward(a,b,c);
+ assert a.next==&raw mut *b; assert b.next==&raw mut *c;
+ fold Backward(a,c,b);
+ unfold Backward(a,c,b);
+ assert a.next==&raw mut *b; assert b.next==&raw mut *c;
+ b.next=null<Page>(); c.next=&raw mut *b; a.next=&raw mut *c;
+ fold Forward(a,c,b);
+ return Stack{header:a,x:c,y:b};
+}
+pub fn close(s:Stack)->u64
+requires Forward(s.header,s.x,s.y);
+{
+ let a=s.header; let b=s.x; let c=s.y;
+ unfold Forward(a,b,c);
+ assert a.next==&raw mut *b; assert b.next==&raw mut *c; assert c.next==null<Page>();
+ let answer=a.value+b.value+c.value;
+ free(c); free(b); free(a); finish Forward(a,b,c);
+ if answer==42 { return answer; }
+ return answer;
+}

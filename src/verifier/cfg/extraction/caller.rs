@@ -72,16 +72,23 @@ pub(in crate::verifier::cfg) fn call(
     )];
     let mut outcome = CallSummaryOutcome::NotClosed;
     let mut states = Vec::new();
+    let mut exits = Vec::new();
     if let (Some(body), Some(predicate)) = (body, goal.predicate) {
         observation.dependency = Some(body.binding.clone());
         outcome = CallSummaryOutcome::Preconditions;
         // Dispatch on the unique checked proof, never on an ABI shape.
         let prepared = match (&body.extraction, &body.insertion, &body.graft, &body.drain) {
-            (Some(proof), None, None, None) => {
-                extraction::begin(state, program, site, arguments, proof)
-            }
+            (Some(proof), None, None, None) => extraction::begin(
+                state,
+                program,
+                site,
+                arguments,
+                proof,
+                cx.config.max_guarded_cases_per_block,
+            ),
             (None, Some(proof), None, None) => {
                 extraction::insert(state, program, site, proof, &mut Default::default())
+                    .map(|c| vec![c])
             }
             (None, None, Some(proof), None) => graft::apply(
                 state,
@@ -91,9 +98,11 @@ pub(in crate::verifier::cfg) fn call(
                 results,
                 proof,
                 &mut Default::default(),
-            ),
+            )
+            .map(|c| vec![c]),
             (None, None, None, Some(proof)) => {
                 drain::consume(state, arguments, results, proof, &mut Default::default())
+                    .map(|c| vec![c])
             }
             _ => Err(extraction::ExtractionFailure::Profile),
         };
@@ -112,42 +121,58 @@ pub(in crate::verifier::cfg) fn call(
             ok,
             span,
         ));
-        if let Ok(call) = prepared {
+        if let Ok(calls) = prepared {
             let installed = (|| {
                 let contract = cx.contracts?.get(target.contract)?;
-                let (mapping, checks) =
-                    contract::check_preconditions(&call.before, arguments, contract, cx.config);
-                for c in checks {
-                    obligations.push(ResourceObligation::new(
-                        ResourceObligationKind::CallContractPrecondition {
-                            contract: target.contract,
-                            clause: c.clause,
-                            fact_origin: c.origin,
-                        },
-                        c.status,
-                        span,
-                    ));
-                }
-                let instance = summary::transition::substitute(
+                let inputs = summary::transition::covered_inputs(
                     body,
                     state,
-                    &call.state,
                     arguments,
-                    results,
-                    call.evidence,
+                    calls.iter().map(|c| &c.state),
                 )?;
-                let values = &instance.world.results;
-                let post = if instance.indirect {
-                    contract::check_mapped_postconditions(&call.state, values, contract, mapping)
-                } else {
-                    contract::check_postconditions(&call.state, values, contract)
-                };
-                if !obligations.iter().all(ResourceObligation::is_proven)
-                    || !post.iter().all(|c| c.status.is_proven())
-                {
-                    return None;
+                let mut events = Vec::new();
+                for (call, input) in calls.iter().zip(inputs) {
+                    let (mapping, checks) =
+                        contract::check_preconditions(&call.before, arguments, contract, cx.config);
+                    for c in checks {
+                        obligations.push(ResourceObligation::new(
+                            ResourceObligationKind::CallContractPrecondition {
+                                contract: target.contract,
+                                clause: c.clause,
+                                fact_origin: c.origin,
+                            },
+                            c.status,
+                            span,
+                        ));
+                    }
+                    let instance = summary::transition::substitute(
+                        body,
+                        &input,
+                        &call.state,
+                        arguments,
+                        results,
+                        call.evidence,
+                    )?;
+                    let values = &instance.world.results;
+                    let post = if instance.indirect {
+                        contract::check_mapped_postconditions(
+                            &call.state,
+                            values,
+                            contract,
+                            mapping,
+                        )
+                    } else {
+                        contract::check_postconditions(&call.state, values, contract)
+                    };
+                    if !obligations.iter().all(ResourceObligation::is_proven)
+                        || !post.iter().all(|c| c.status.is_proven())
+                    {
+                        return None;
+                    }
+                    observation.worlds.push(instance.world);
+                    events.extend(instance.events);
                 }
-                observation.worlds.push(instance.world);
+                // Publish nothing from a prefix if any cell failed.
                 if observation
                     .weight()
                     .saturating_add(journal.journal.borrow().audit_weight)
@@ -155,7 +180,7 @@ pub(in crate::verifier::cfg) fn call(
                 {
                     return None;
                 }
-                for e in instance.events {
+                for e in events {
                     journal.record(e);
                 }
                 Some(())
@@ -170,7 +195,10 @@ pub(in crate::verifier::cfg) fn call(
             ));
             if installed.is_some() {
                 outcome = CallSummaryOutcome::Applied;
-                states.push(call.state);
+                for call in calls {
+                    exits.push(call.evidence);
+                    states.push(call.state);
+                }
             } else {
                 outcome = CallSummaryOutcome::UnsupportedMapping;
                 observation.worlds.clear();
@@ -182,6 +210,7 @@ pub(in crate::verifier::cfg) fn call(
     }
     journal.call(&target.symbol, outcome, observation);
     Some(transfer::ConditionalInstructionTransfer {
+        exits,
         states,
         obligations,
         queries: Some(vec![]),

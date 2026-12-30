@@ -460,7 +460,7 @@ pub(super) fn analyze(
                 .iter()
                 .find(|f| f.id == id)
                 .unwrap();
-            summaries.close(&function.name, &mut verification.summary);
+            summaries.close(&function.name, &mut verification.summary, &verification.cfg);
             functions.insert(id, verification);
         }
     }

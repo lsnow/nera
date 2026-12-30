@@ -15,10 +15,7 @@ pub(in crate::verifier) struct Insertion {
 
 impl Insertion {
     pub(in crate::verifier) fn covers_suffix(&self) -> bool {
-        crate::predicate_logic::delivery::cover::product(
-            [self.predicate],
-            self.exits.map(|e| [e.0]),
-        )
+        self.plan.covers_suffix(&self.exits)
     }
 }
 

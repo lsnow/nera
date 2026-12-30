@@ -215,7 +215,7 @@ pub fn transfer_segment_extraction(
 ) -> Result<ExtractionTransfer, Error> {
     // The public low-level API has no registry. Require a fresh body proof;
     // a failed published application never falls back to this path.
-    transfer_with(
+    let mut transfers = transfer_with(
         input,
         unit,
         call,
@@ -223,6 +223,7 @@ pub fn transfer_segment_extraction(
         instance,
         removed,
         budget,
+        None,
         |f, d, b| {
             // No published binding carries the admission check on this route.
             if !crate::vir::inductive_interface::extraction_candidate(unit.as_unit(), f) {
@@ -230,7 +231,11 @@ pub fn transfer_segment_extraction(
             }
             replay(unit, f.id, d, b, |_, _, _, _| Ok(())).map(|(_, plan)| plan)
         },
-    )
+    )?;
+    transfers
+        .pop()
+        .filter(|_| transfers.is_empty())
+        .ok_or(Error::Profile)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -242,12 +247,13 @@ pub(super) fn transfer_with(
     instance: InductiveInstanceId,
     removed: PredicateHolder,
     budget: &mut LogicBudget,
+    split_limit: Option<usize>,
     obtain: impl FnOnce(
         &VirFunction,
         &InductiveDefinition<VirMemoryAccess>,
         &mut LogicBudget,
     ) -> Result<Plan<Case>, Error>,
-) -> Result<ExtractionTransfer, Error> {
+) -> Result<Vec<ExtractionTransfer>, Error> {
     let VirLocation::Instruction {
         function,
         block,
@@ -342,7 +348,8 @@ pub(super) fn transfer_with(
     };
     let path = audited_spine(input, request, None, budget)?;
     let head = step_of(root)?;
-    let selector = *input.value(*selector).ok_or(Error::Instruction(call))?;
+    let key = *selector;
+    let selector = *input.value(key).ok_or(Error::Instruction(call))?;
     if head.binding
         != Some(PredicateBinding {
             pointer: *address,
@@ -355,12 +362,18 @@ pub(super) fn transfer_with(
         pointer: output.id,
         permission: token.id,
     };
-    let (old, compare, miss, hit) = caller::discriminate(b, index, answer, function)?;
+    let caller::Discriminator {
+        old,
+        compare,
+        miss,
+        hit,
+        forwarded,
+    } = caller::discriminate(b, index, answer, function)?;
     if input.value(old) != Some(&AbstractValue::Pointer(head.pointer)) {
         return Err(Error::Instruction(compare));
     }
-    let miss_arm = caller::first_use(function, &blocks, miss, answer, old, false, budget)?;
-    let hit_arm = caller::first_use(function, &blocks, hit, answer, old, true, budget)?;
+    let miss_arm = caller::first_use(function, &blocks, miss, forwarded, old, false, budget)?;
+    let hit_arm = caller::first_use(function, &blocks, hit, forwarded, old, true, budget)?;
     check_suspension(unit, call, [&miss_arm, &hit_arm])?;
     let (miss_sites, hit_sites) = (miss_arm.0, hit_arm.0);
     let plan = obtain(body, &root.definition.body, budget)?;
@@ -368,128 +381,149 @@ pub(super) fn transfer_with(
     if imported != matches!(by.operand, selector::Operand::Word(..)) {
         return Err(Error::Profile);
     }
-    let plan::Selection {
-        case,
-        selected,
-        stores,
-    } = plan.select(
-        path.len(),
-        |i| {
-            by.accepts(input, step_of(path[i])?.pointer, selector)
-                .ok_or(Error::Instruction(call))
-        },
-        budget,
-    )?;
-    let mut out = input.transition_candidate();
-    if let Some(x) = selected {
-        apply_stores(&mut out, runtime.memory, &path[x - 1..=x + 1], body, stores)?;
-    }
-    let (sites, branch, result) = match selected {
-        Some(i) => (hit_sites, hit, step_of(path[i])?),
-        None => (miss_sites, miss, head),
+    // The audited input, ABI, plan binding and both elimination sites are
+    // common to all cells. Each physical transition has a fresh candidate,
+    // but the entire application shares one budget.
+    let selectors = match (selector, split_limit) {
+        (AbstractValue::U64(word), Some(limit)) if word.exact_value().is_none() => by
+            .cells(input, &path, word, limit, budget)?
+            .into_iter()
+            .map(AbstractValue::U64)
+            .collect(),
+        _ => vec![selector],
     };
-    // Withdraw the complete package before crossing SSA edges. All returned
-    // bindings are derived from these original reservations, not the raw test.
-    let originals = product::Product {
-        state: input,
-        spine: &path,
-        separate: None,
-    };
-    originals.withdraw(&mut out, holder)?;
-    let (suspended, mut out, elimination) = unpack::transfer(
-        out,
-        runtime.memory,
-        b,
-        index,
-        branch,
-        &blocks,
-        answer,
-        &sites,
-        &result.carrier,
-        &head.carrier,
-        budget,
-    )?;
-    // Only the selected chain was withdrawn. Capture the actual projected
-    // reservations of every other package before reinstalling this one.
-    let projected_frame = out.predicates.clone();
-    #[cfg(test)]
-    let mut reference = out.clone();
-    let instance = originals.install(
-        &mut out,
-        selected,
-        (holder, sites.root),
-        sites.removed.map(|b| (removed, b)),
-        budget,
-    )?;
-    #[cfg(test)]
-    {
-        let base = originals.base().unwrap();
-        assert!(
-            reference
-                .predicates
-                .sealed_inductive
-                .insert(base.id, base.clone())
-                .is_none()
-        );
-        legacy_rebuild(
-            &mut reference,
-            &path,
+    let mut transfers = Vec::with_capacity(selectors.len());
+    for cell in selectors {
+        let plan::Selection {
+            case,
             selected,
+            stores,
+        } = plan.select(
+            path.len(),
+            |i| {
+                by.accepts(input, step_of(path[i])?.pointer, cell)
+                    .ok_or(Error::Instruction(call))
+            },
+            budget,
+        )?;
+        let mut out = input.transition_candidate();
+        if cell != selector
+            && let AbstractValue::U64(interval) = cell
+        {
+            out.restrict_word_case(key, interval)
+                .ok_or(Error::Profile)?;
+        }
+        if let Some(x) = selected {
+            apply_stores(&mut out, runtime.memory, &path[x - 1..=x + 1], body, stores)?;
+        }
+        let (sites, branch, result) = match selected {
+            Some(i) => (hit_sites.clone(), hit, step_of(path[i])?),
+            None => (miss_sites.clone(), miss, head),
+        };
+        // Withdraw the complete package before crossing SSA edges. All returned
+        // bindings are derived from these original reservations, not the raw test.
+        let originals = product::Product {
+            state: input,
+            spine: &path,
+            separate: None,
+        };
+        originals.withdraw(&mut out, holder)?;
+        let (suspended, mut out, elimination) = unpack::transfer(
+            out,
+            runtime.memory,
+            b,
+            index,
+            branch,
+            &blocks,
+            answer,
             &sites,
-            holder,
-            removed,
-            &mut LogicBudget::default(),
-        )
-        .unwrap();
-        assert_eq!(reference, out);
-    }
-    let current = audited_spine(
-        &out,
-        DecompositionRequest {
-            instance,
-            ..request
-        },
-        selected.map(|_| removed),
-        budget,
-    )?;
-    let separate = if selected.is_some() {
-        relink::check_detached_frame(&out, removed, budget).map_err(resource)?;
-        Some(
-            out.inductive_predicate_instance(removed)
-                .ok_or(Error::Profile)?,
-        )
-    } else {
-        None
-    };
-    originals.verify(
-        product::Product {
-            spine: &current,
-            separate,
-            state: &out,
-        },
-        selected,
-        budget,
-    )?;
-    let T::Branch { then_target, .. } = &b.terminator.terminator else {
-        return Err(Error::Profile);
-    };
-    Ok(ExtractionTransfer {
-        suspended,
-        projected_frame,
-        comparison: (compare, then_target == branch),
-        elimination,
-        case,
+            &result.carrier,
+            &head.carrier,
+            budget,
+        )?;
+        // Only the selected chain was withdrawn. Capture the actual projected
+        // reservations of every other package before reinstalling this one.
+        let projected_frame = out.predicates.clone();
         #[cfg(test)]
-        members: path
-            .iter()
-            .map(|r| Ok(step_of(r)?.pointer))
-            .collect::<Result<_, Error>>()?,
-        state: out,
-        sites,
-        instance,
-        detached: selected.map(|_| removed),
-        effects: plan.effects().clone(),
-    })
+        let mut reference = out.clone();
+        let instance = originals.install(
+            &mut out,
+            selected,
+            (holder, sites.root),
+            sites.removed.map(|b| (removed, b)),
+            budget,
+        )?;
+        #[cfg(test)]
+        {
+            let base = originals.base().unwrap();
+            assert!(
+                reference
+                    .predicates
+                    .sealed_inductive
+                    .insert(base.id, base.clone())
+                    .is_none()
+            );
+            legacy_rebuild(
+                &mut reference,
+                &path,
+                selected,
+                &sites,
+                holder,
+                removed,
+                &mut LogicBudget::default(),
+            )
+            .unwrap();
+            assert_eq!(reference, out);
+        }
+        let current = audited_spine(
+            &out,
+            DecompositionRequest {
+                instance,
+                ..request
+            },
+            selected.map(|_| removed),
+            budget,
+        )?;
+        let separate = if selected.is_some() {
+            relink::check_detached_frame(&out, removed, budget).map_err(resource)?;
+            Some(
+                out.inductive_predicate_instance(removed)
+                    .ok_or(Error::Profile)?,
+            )
+        } else {
+            None
+        };
+        originals.verify(
+            product::Product {
+                spine: &current,
+                separate,
+                state: &out,
+            },
+            selected,
+            budget,
+        )?;
+        let T::Branch { then_target, .. } = &b.terminator.terminator else {
+            return Err(Error::Profile);
+        };
+        transfers.push(ExtractionTransfer {
+            suspended,
+            projected_frame,
+            comparison: (compare, then_target == branch),
+            elimination,
+            case,
+            #[cfg(test)]
+            members: path
+                .iter()
+                .map(|r| Ok(step_of(r)?.pointer))
+                .collect::<Result<_, Error>>()?,
+            state: out,
+            sites,
+            instance,
+            detached: selected.map(|_| removed),
+            effects: plan.effects().clone(),
+        });
+    }
+    Ok(transfers)
 }
 
 // The low-level transfer skips specification actions. Exclude them from

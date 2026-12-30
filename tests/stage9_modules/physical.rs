@@ -68,6 +68,393 @@ pub(super) fn audited(
     }
     (d, j)
 }
+#[path = "../support/branched_binder.rs"]
+mod branched;
+
+#[test]
+fn branched_refolds_replay_each_input_and_private_exit_with_the_same_live_frame() {
+    use algebra::Boundary;
+    let client = branched::READER;
+    let console = caller("reader", client, "main");
+    let original = provider("binder", include_str!("../support/binder.nera"));
+    let app = console.verify_caller("reader", &[original.root()]).unwrap();
+    for (key, exits, cost) in [(14, &[0usize, 1][..], 1537), (15, &[1][..], 1085)] {
+        let rows = exits.len() * 2;
+        let lib = branched::provider(key);
+        let signed = provider("binder", &lib);
+        assert_eq!(
+            app.check_reuse(&console, &[signed.root()]),
+            Ok(ReuseKind::Exact)
+        );
+        let full = CompilerSession::modules(
+            db(&[("binder", &lib), ("reader", client)]),
+            Default::default(),
+            "reader::main",
+        )
+        .unwrap();
+        assert!(matches!(
+            full.link_application(&app, &[], &[&original]),
+            Err(LinkError::Input(_))
+        ));
+        let link = full.link_application(&app, &[], &[&signed]).unwrap();
+        let checked = link.checked_protocols().unwrap();
+        assert_eq!(
+            (checked.sites, checked.observations, checked.logic_steps),
+            (7, 12, cost)
+        );
+        assert_eq!(link.delivery_steps(), 54);
+        let v = link.preview();
+        let f = id(v, "binder::flip");
+        let report = super::algebra::exact(|b| algebra::calls(v, f, b));
+        assert_eq!((report.steps.len(), report.logic_steps), (rows, 226 * rows));
+        assert!(checked.conservation.iter().any(
+            |(k, c)| matches!(k,InterfaceDeclarationIdentity::Named{name,..} if name=="flip")
+                && *c == (rows, report.logic_steps)
+        ));
+        let (proof, judgment) = audited(v, f, Target::Calls, Some(&report));
+        for (i, step) in report.steps.iter().enumerate() {
+            let Boundary::ApplicationWorld {
+                site,
+                case,
+                outcome,
+            } = step.at
+            else {
+                panic!()
+            };
+            assert_eq!((case, outcome), (i / exits.len(), i % exits.len()));
+            let p::Point::Call {
+                site: s,
+                alternative,
+                exit,
+            } = proof.steps[i].point
+            else {
+                panic!()
+            };
+            assert_eq!(
+                (s.location, s.case, alternative, exit),
+                (site, case, 0, exits[outcome])
+            );
+            assert_eq!((step.delta.frame.len(), step.delta.flows.len()), (3, 3));
+            let (before, after) = &judgment.endpoints()[i];
+            for id in &step.delta.frame {
+                assert_eq!(before.owners[id], after.owners[id]);
+            }
+        }
+        // Even identical physical endpoints do not authorize exchanging
+        // derivations across either axis, or omitting a repeated return.
+        assert!(
+            judgment
+                .endpoints()
+                .windows(2)
+                .all(|pair| pair[0] == pair[1])
+        );
+        for j in 1..rows {
+            let mut wrong = proof.clone();
+            wrong.steps.swap(0, j);
+            assert!(matches!(
+                p::check(v, f, Target::Calls, &wrong, &mut LogicBudget::default()),
+                Err(F::Site(0))
+            ));
+        }
+        let mut partial = proof.clone();
+        partial.steps.pop();
+        assert!(matches!(
+            p::check(v, f, Target::Calls, &partial, &mut LogicBudget::default()),
+            Err(F::Missing(_))
+        ));
+        link.replay(&full).unwrap();
+        assert_eq!(
+            interpret(link.validated_unit().resolve().unwrap().runtime())
+                .unwrap()
+                .values(),
+            [VirRuntimeValue::U64(42)]
+        );
+    }
+}
+
+#[test]
+fn selected_lifetimes_bind_disjoint_births_and_nonconsecutive_retirements_at_one_site() {
+    use nera::interface_contract::EffectTarget;
+    let reader = include_str!("../support/reader.nera");
+    let original = provider("binder", include_str!("../support/binder.nera"));
+    let local = caller("reader", reader, "main");
+    let app = local.verify_caller("reader", &[original.root()]).unwrap();
+    for (key, value, steps) in [(14, 15, 210), (15, 42, 203)] {
+        let lib = branched::births(key);
+        let signed = provider("binder", &lib);
+        assert_eq!(signed.root().effects(), original.root().effects());
+        let (_, effect) = signed
+            .root()
+            .effects()
+            .iter()
+            .find(
+                |(k, _)| matches!(k,InterfaceDeclarationIdentity::Named{name,..} if name=="start"),
+            )
+            .unwrap();
+        assert_eq!(
+            effect.may_write,
+            [EffectTarget::Fresh, EffectTarget::ResultBuffer(0)]
+                .into_iter()
+                .collect()
+        );
+        assert!(effect.may_read.is_empty() && effect.may_free.is_empty());
+        assert_eq!(
+            app.check_reuse(&local, &[signed.root()]),
+            Ok(ReuseKind::Exact)
+        );
+        let full = CompilerSession::modules(
+            db(&[("binder", &lib), ("reader", reader)]),
+            Default::default(),
+            "reader::main",
+        )
+        .unwrap();
+        assert!(matches!(
+            full.link_application(&app, &[], &[&original]),
+            Err(LinkError::Input(_))
+        ));
+        let link = full.link_application(&app, &[], &[&signed]).unwrap();
+        let audit = link.checked_protocols().unwrap();
+        assert_eq!(
+            (
+                link.delivery_steps(),
+                audit.sites,
+                audit.observations,
+                audit.logic_steps
+            ),
+            (45, 3, 5, 543)
+        );
+        assert_eq!(
+            audit.conservation.values().copied().collect::<Vec<_>>(),
+            [(2, 163), (2, 318), (1, 38)]
+        );
+        let v = link.preview();
+        let main = &v.verification().unwrap().functions()[&id(v, "reader::main")];
+        let close = main
+            .summary()
+            .call_uses
+            .iter()
+            .filter(|c| c.symbol == "binder::close")
+            .map(|c| &c.observation)
+            .collect::<Vec<_>>();
+        assert_eq!(close.len(), 2);
+        assert_eq!(close[0].instance_site, close[1].instance_site);
+        for (case, exits) in [&[0, 1, 3][..], &[1, 3][..]].into_iter().enumerate() {
+            assert_eq!(close[case].case_ordinal, case);
+            assert!(
+                close[case]
+                    .worlds
+                    .iter()
+                    .map(|w| w.return_evidence)
+                    .eq(exits.iter().copied())
+            );
+        }
+        assert_eq!(
+            link.replay_protocols(&full, &mut LogicBudget::default())
+                .unwrap()
+                .logic_steps,
+            37
+        );
+        link.replay(&full).unwrap();
+        let x = interpret(link.validated_unit().resolve().unwrap().runtime()).unwrap();
+        assert_eq!(x.values(), [VirRuntimeValue::U64(value)]);
+        assert_eq!(x.steps(), steps);
+    }
+}
+
+#[test]
+fn joined_products_keep_disjoint_allocation_sites_through_one_factory_return() {
+    let reader = include_str!("../support/reader.nera");
+    let local = caller("reader", reader, "main");
+    let original = provider("binder", include_str!("../support/binder.nera"));
+    let app = local.verify_caller("reader", &[original.root()]).unwrap();
+    for (key, same, answer, steps, route) in [
+        (14, false, 15, 221, 543),
+        (15, false, 42, 213, 543),
+        (14, true, 42, 213, 512),
+    ] {
+        let lib = branched::joined(key, same);
+        let signed = provider("binder", &lib);
+        assert_eq!(
+            app.check_reuse(&local, &[signed.root()]),
+            Ok(ReuseKind::Exact)
+        );
+        let full = CompilerSession::modules(
+            db(&[("reader", reader), ("binder", &lib)]),
+            Default::default(),
+            "reader::main",
+        )
+        .unwrap();
+        assert!(matches!(
+            full.link_application(&app, &[], &[&original]),
+            Err(LinkError::Input(_))
+        ));
+        let link = full.link_application(&app, &[], &[&signed]).unwrap();
+        let audit = link.checked_protocols().unwrap();
+        assert_eq!(
+            (
+                link.delivery_steps(),
+                audit.sites,
+                audit.observations,
+                audit.logic_steps
+            ),
+            (45, 3, 5, route)
+        );
+        let v = link.preview();
+        let bodies = v.verification().unwrap().functions();
+        for name in [
+            "binder::start",
+            "binder::flip",
+            "binder::close",
+            "reader::main",
+        ] {
+            let cfg = bodies[&id(v, name)].cfg();
+            assert!(cfg.closure_audited() && cfg.loop_blocks().is_empty());
+        }
+        let cfg = bodies[&id(v, "binder::start")].cfg();
+        let [a, b] = cfg.returns() else { panic!() };
+        assert_eq!(a.block(), b.block());
+        assert_eq!([a.case_ordinal(), b.case_ordinal()], [0, 1]);
+        let call = id(v, "binder::flip");
+        let r = super::algebra::exact(|budget| algebra::calls(v, call, budget));
+        let [first, second] = r.steps.as_slice() else {
+            panic!()
+        };
+        assert_ne!(first.at, second.at);
+        assert_eq!(first.delta.flows.len(), 3);
+        assert_eq!(second.delta.flows.len(), 3);
+        assert!(
+            first
+                .input
+                .owners
+                .keys()
+                .all(|id| !second.input.owners.contains_key(id))
+        );
+        audited(v, call, Target::Calls, Some(&r));
+        link.replay(&full).unwrap();
+        let x = interpret(link.validated_unit().resolve().unwrap().runtime()).unwrap();
+        assert_eq!(x.values(), [VirRuntimeValue::U64(answer)]);
+        assert_eq!(x.steps(), steps);
+    }
+}
+
+#[test]
+fn joined_products_require_enough_closure_work_even_without_a_backedge() {
+    use nera::{
+        CfgAnalysisConfig, CfgAnalysisError, VerificationError, session::SessionRequest,
+        verification::PreviewFailure,
+    };
+    let lib = branched::joined(14, false);
+    for limit in [0, 3105, 3106] {
+        let request = SessionRequest {
+            analysis: CfgAnalysisConfig {
+                max_closure_audit_steps: limit,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let full = CompilerSession::modules(
+            db(&[
+                ("binder", &lib),
+                ("reader", include_str!("../support/reader.nera")),
+            ]),
+            request,
+            "reader::main",
+        )
+        .unwrap();
+        let v = full.verify("reader").unwrap();
+        if limit == 3106 {
+            assert!(v.is_checked());
+        } else {
+            assert!(
+                matches!(v.failure(),Some(PreviewFailure::Verification(VerificationError::Cfg{error:CfgAnalysisError::ClosureAuditBudgetExceeded{limit:n},..})) if *n==limit)
+            );
+            assert!(v.verification().is_none());
+        }
+    }
+}
+
+#[test]
+fn joined_products_distinguish_case_collapse_from_a_missing_raw_table() {
+    use nera::{
+        CfgAnalysisError, ResourceJoinError, VerificationError, verification::PreviewFailure,
+    };
+    let lib = branched::births(14);
+    let signed = provider("binder", &lib);
+    for (n, inputs, outcomes, distinct) in [(2, 0, 0, 0), (3, 12, 30, 18), (4, 16, 40, 24)] {
+        let mut reader = include_str!("../support/reader.nera")
+            .split_once('{')
+            .unwrap()
+            .0
+            .to_owned();
+        reader.push('{');
+        for i in 0..n {
+            reader += &format!("let a{i}=start();");
+        }
+        for i in 0..n {
+            reader += &format!("let b{i}=flip(a{i});");
+        }
+        for i in (0..n).rev() {
+            reader += &format!("let c{i}=close(b{i});");
+        }
+        reader += "return c0;}";
+        let app = caller("reader", &reader, "main")
+            .verify_caller("reader", &[signed.root()])
+            .unwrap();
+        let full = CompilerSession::modules(
+            db(&[("reader", &reader), ("binder", &lib)]),
+            Default::default(),
+            "reader::main",
+        )
+        .unwrap();
+        let linked = full.link_application(&app, &[], &[&signed]);
+        if n == 2 {
+            let link = linked.unwrap();
+            let audit = link.checked_protocols().unwrap();
+            assert_eq!(
+                (audit.sites, audit.observations, audit.logic_steps),
+                (6, 21, 2756)
+            );
+            assert_eq!(
+                audit.conservation.values().copied().collect::<Vec<_>>(),
+                [(10, 871), (8, 1688), (3, 138)]
+            );
+            continue;
+        }
+        assert!(matches!(linked, Err(LinkError::ClosedVerification)));
+        let v = full.verify("reader").unwrap();
+        assert!(!v.is_checked());
+        let Some(PreviewFailure::Verification(VerificationError::Cfg {
+            function,
+            error:
+                CfgAnalysisError::CaseCollapse {
+                    block,
+                    index,
+                    inputs: i,
+                    outcomes: o,
+                    distinct: d,
+                    limit: 16,
+                    error: ResourceJoinError::PredicateStateMismatch,
+                },
+        })) = v.failure()
+        else {
+            panic!("{:?}", v.failure())
+        };
+        assert_eq!((*i, *o, *d), (inputs, outcomes, distinct));
+        let caller = v
+            .validated_unit()
+            .unwrap()
+            .runtime()
+            .functions
+            .iter()
+            .find(|f| f.id == *function)
+            .unwrap();
+        let bb = caller.blocks.iter().find(|b| b.id == *block).unwrap();
+        assert!(
+            matches!(&bb.instructions[*index].instruction,nera::VirInstruction::Call{target,..} if target.symbol=="binder::close")
+        );
+    }
+}
+
 #[test]
 fn unpaired_is_not_a_zero_step_physical_proof() {
     let session = CompilerSession::modules(
@@ -81,6 +468,69 @@ fn unpaired_is_not_a_zero_step_physical_proof() {
     assert_eq!(
         p::goal(&v, f, Target::Calls, &mut LogicBudget::default()),
         Err(F::Source(A::Unpaired))
+    );
+}
+
+#[test]
+fn single_linked_refolds_check_declaration_changes_and_permutations_as_products() {
+    linked(
+        (
+            "chain",
+            include_str!("../../spec/cases/modules/intrusive/chain.nera"),
+        ),
+        (
+            "client",
+            include_str!("../../spec/cases/modules/intrusive/client.nera"),
+        ),
+        "rotate",
+        SealedExit::PackageReturned,
+        |v, _| {
+            for (name, order) in [
+                ("take_front", [0, 1, 2]),
+                ("append", [0, 2, 1]),
+                ("rotate", [0, 2, 1]),
+            ] {
+                let f = id(v, &format!("chain::{name}"));
+                let (mut d, proof) = audited(v, f, Target::Repartition, None);
+                let [(before, after)] = proof.endpoints() else {
+                    panic!()
+                };
+                assert_eq!(before.owners.len(), 3);
+                for (original, owner) in &before.owners {
+                    let delivered = &after.owners[original];
+                    let algebra::Seal::Finite {
+                        predicate: src,
+                        index: i,
+                        ..
+                    } = owner.seal
+                    else {
+                        panic!()
+                    };
+                    let algebra::Seal::Finite {
+                        predicate: dst,
+                        index: j,
+                        ..
+                    } = delivered.seal
+                    else {
+                        panic!()
+                    };
+                    assert_eq!(owner.carrier, delivered.carrier);
+                    assert_eq!(i, order[j]);
+                    assert_eq!(src == dst, name == "rotate");
+                }
+                let [s] = d.steps.as_mut_slice() else {
+                    panic!()
+                };
+                assert!(matches!(s.point, p::Point::Group { count: 1, .. }));
+                let [_, a, b] = s.delta.flows.as_mut_slice() else {
+                    panic!()
+                };
+                std::mem::swap(&mut a.destination, &mut b.destination);
+                assert!(
+                    p::check(v, f, Target::Repartition, &d, &mut LogicBudget::default()).is_err()
+                );
+            }
+        },
     );
 }
 

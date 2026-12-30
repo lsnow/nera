@@ -125,6 +125,7 @@ pub(super) fn transfer_instruction_with_loans_and_memory(
             queries: Some(Vec::new()),
             states: vec![input.clone()],
             obligations: Vec::new(),
+            exits: Vec::new(),
         });
     }
     let mut transfer = TransferBuilder::new(
@@ -153,6 +154,7 @@ pub(super) fn transfer_instruction_with_contracts_and_memory(
             queries: Some(Vec::new()),
             states: vec![input.clone()],
             obligations: Vec::new(),
+            exits: Vec::new(),
         });
     }
     let mut transfer = TransferBuilder::new(
@@ -197,6 +199,7 @@ pub fn transfer_instruction_sequence_with_memory(
 
 struct TransferBuilder<'environment> {
     cases: Option<Vec<ResourceState>>,
+    exits: Vec<usize>,
     relations: TransferRelations,
     relation_limits: DifferenceLimits,
     state: ResourceState,
@@ -346,6 +349,7 @@ impl<'environment> TransferBuilder<'environment> {
         state.reduce_initialization_prefixes();
         Self {
             cases: None,
+            exits: Vec::new(),
             relation_limits: DifferenceLimits::default(),
             relations: TransferRelations {
                 queries: super::relation::audit::QueryLog::default(),
@@ -419,8 +423,10 @@ impl<'environment> TransferBuilder<'environment> {
         {
             self.state = ResourceState::unreachable();
             self.cases = None;
+            self.exits.clear();
         }
         ConditionalInstructionTransfer {
+            exits: self.exits,
             states: self.cases.unwrap_or_else(|| vec![self.state]),
             queries: self.relations.queries.finish(),
             obligations: self.obligations,
@@ -516,32 +522,25 @@ impl<'environment> TransferBuilder<'environment> {
                     crate::VerifierFindingSite::Runtime(site) => Some(site),
                     _ => None,
                 });
-            match instruction {
-                VirInstruction::Constant {
-                    value: VirConstant::Bool(_),
-                    ..
+            if let Some(site) = location.filter(|&s| self.state.advance_result(s, instruction)) {
+                if let VirInstruction::PointerCompare { result, .. } = instruction {
+                    comparison = self
+                        .state
+                        .extraction_comparison(site)
+                        .map(|truth| (result.id, truth));
                 }
-                | VirInstruction::RawAddress { .. }
-                    if location.is_some() => {}
-                VirInstruction::PointerCompare { result, .. }
-                    if let Some(truth) =
-                        location.and_then(|s| self.state.extraction_comparison(s)) =>
-                {
-                    comparison = Some((result.id, truth));
-                }
-                _ => {
-                    let next = location.and_then(|s| self.state.unpack_result(s, instruction));
-                    self.require(
-                        ResourceObligationKind::PredicateInvariantPreserved { holder: holder.0 },
-                        if next.is_some() {
-                            ObligationStatus::Proven
-                        } else {
-                            ObligationStatus::Unknown
-                        },
-                    );
-                    self.state = next.unwrap_or_else(ResourceState::unreachable);
-                    return Ok(());
-                }
+            } else {
+                let next = location.and_then(|s| self.state.unpack_result(s, instruction));
+                self.require(
+                    ResourceObligationKind::PredicateInvariantPreserved { holder: holder.0 },
+                    if next.is_some() {
+                        ObligationStatus::Proven
+                    } else {
+                        ObligationStatus::Unknown
+                    },
+                );
+                self.state = next.unwrap_or_else(ResourceState::unreachable);
+                return Ok(());
             }
         }
         if let Some(context) = self.contract_context.and_then(|c| c.summary) {

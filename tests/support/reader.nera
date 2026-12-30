@@ -1,0 +1,6 @@
+module reader;
+use binder::Stack;
+use binder::start;
+use binder::flip;
+use binder::close;
+fn main()->u64 {let a=start(); let b=flip(a); let answer=close(b); return answer;}

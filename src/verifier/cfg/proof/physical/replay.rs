@@ -28,6 +28,7 @@ fn instruction<'a>(
     v: &'a VerificationPreview,
     location: VirLocation,
     callee: Option<VirFunctionId>,
+    row: Option<(usize, usize)>,
     b: &mut LogicBudget,
 ) -> Result<Snapshots<'a>, E> {
     let VirLocation::Instruction {
@@ -68,12 +69,26 @@ fn instruction<'a>(
         return Err(E::Unsupported);
     }
     let single = |s| one(s).map_err(|_| E::Unsupported);
-    let input = single(if i == 0 {
+    let pre = if i == 0 {
         retained.entry_conditional_state()
     } else {
         &states[i - 1]
-    })?;
-    let after = single(&states[i])?;
+    };
+    let (case, ordinal) = row.unwrap_or_default();
+    let (input, posts) = if row.is_some() {
+        if callee.is_none() || !pre.is_precise() {
+            return Err(E::Unsupported);
+        }
+        (
+            pre.cases().get(case).ok_or(E::Transfer(location))?,
+            retained
+                .indirect_outcomes(i, case)
+                .ok_or(E::Transfer(location))?,
+        )
+    } else {
+        (single(pre)?, std::slice::from_ref(single(&states[i])?))
+    };
+    let after = posts.get(ordinal).ok_or(E::Transfer(location))?;
     charge(b, 1 + body.instructions.len() + input.allocations().len())?;
     let registry = match (op, callee) {
         (I::Call { target, .. }, Some(id)) => Some(
@@ -86,13 +101,14 @@ fn instruction<'a>(
     let config = v.config();
     let blocks = BTreeMap::from([(block, body)]);
     let journal = RefCell::new(summary::EffectJournal::default());
+    let contracts = instantiate_contracts(&program).map_err(|_| E::Unsupported)?;
     let context = BlockEvaluationContext {
         function_entry: cfg.function_entry_state(),
         loop_blocks: cfg.loop_blocks(),
         scalar_anchors: &[],
         summary_context: summary::SummaryTransferContext {
             site: None,
-            case_ordinal: 0,
+            case_ordinal: case,
             audit_limit: config.max_summary_evidence,
             registry: registry.as_ref(),
             journal: &journal,
@@ -102,7 +118,7 @@ fn instruction<'a>(
         program: &program,
         function: f,
         blocks: &blocks,
-        contracts: Some(&instantiate_contracts(&program).map_err(|_| E::Unsupported)?),
+        contracts: Some(&contracts),
         instruction_sites: &assign_instruction_sites(&blocks).map_err(|_| E::Unsupported)?,
         loan_limits: config.loan_limits(),
         config,
@@ -110,20 +126,25 @@ fn instruction<'a>(
     let site = Site {
         location,
         incoming: None,
-        case: 0,
+        case,
         instance: Some(context.instruction_sites[&(block, i)]),
         phase: Phase::Instruction,
     };
     let mut raw = None;
-    let eval = evaluate_block_step(&context, body, input, 0, i, None, |event| {
+    let mut observed = 0;
+    let eval = evaluate_block_step(&context, body, input, case, i, None, |event| {
         if let StepObservation::Instruction(pre, post) = event {
-            raw = Some((pre.clone(), post.clone()));
+            if observed == ordinal {
+                raw = Some((pre.clone(), post.clone()));
+            }
+            observed += 1;
         }
     })
     .map_err(|_| E::Transfer(location))?;
     let (before, raw) = raw.ok_or(E::Transfer(location))?;
     if !eval.obligations.iter().all(|o| o.obligation().is_proven())
-        || eval.outcomes.as_slice() != std::slice::from_ref(after)
+        || observed != posts.len()
+        || eval.outcomes.as_slice() != posts
     {
         return Err(E::Transfer(location));
     }
@@ -133,14 +154,15 @@ fn instruction<'a>(
             return Err(E::Transfer(location));
         };
         let mut matched = proof.summary().call_uses.iter().filter(|c| {
-            c.observation
-                .finding
-                .is_some_and(|x| x.site() == VerifierFindingSite::Runtime(location))
+            c.observation.case_ordinal == case
+                && c.observation
+                    .finding
+                    .is_some_and(|x| x.site() == VerifierFindingSite::Runtime(location))
         });
         if journal.audit_overflow
             || call.outcome != summary::CallSummaryOutcome::Applied
-            || call.observation.worlds.len() != 1
-            || call.observation.case_ordinal != 0
+            || call.observation.worlds.len() != posts.len()
+            || call.observation.case_ordinal != case
             || matched.next() != Some(call)
             || matched.next().is_some()
             || &raw != after
@@ -148,7 +170,17 @@ fn instruction<'a>(
         {
             return Err(E::Transfer(location));
         }
-        let world = &call.observation.worlds[0];
+        if row.is_some()
+            && (retained.indirect_exits(i, case) != Some(eval.exits.as_slice())
+                || !eval.exits.iter().copied().eq(call
+                    .observation
+                    .worlds
+                    .iter()
+                    .map(|w| w.return_evidence)))
+        {
+            return Err(E::Transfer(location));
+        }
+        let world = &call.observation.worlds[ordinal];
         Some((world.alternative, world.return_evidence))
     } else {
         None
@@ -170,10 +202,16 @@ pub(super) fn calls(
 ) -> Result<Vec<(Point, Premise)>, E> {
     let mut out = vec![];
     for p in source::calls(v, f, b)? {
-        let Boundary::Application(at) = p.at else {
-            return Err(E::Unsupported);
+        let (at, row) = match p.at {
+            Boundary::Application(at) => (at, None),
+            Boundary::ApplicationWorld {
+                site,
+                case,
+                outcome,
+            } => (site, Some((case, outcome))),
+            _ => return Err(E::Unsupported),
         };
-        let snap = instruction(v, at, Some(f), b)?;
+        let snap = instruction(v, at, Some(f), row, b)?;
         let (alternative, exit) = snap.world.ok_or(E::Transfer(at))?;
         out.push((
             Point::Call {
@@ -208,7 +246,7 @@ pub(super) fn groups(
         {
             continue;
         }
-        let snap = instruction(v, location, None, b)?;
+        let snap = instruction(v, location, None, None, b)?;
         let first = actions[0];
         let def = unit
             .specs
@@ -254,7 +292,7 @@ pub(super) fn store(
     if function != f || ordinal == 0 {
         return Err(E::Unsupported);
     }
-    let snap = instruction(v, location, None, b)?;
+    let snap = instruction(v, location, None, None, b)?;
     let (I::Write {
         pointer,
         permission,

@@ -1,14 +1,23 @@
 //! Boundary resource flow for a restricted set of checked programs. The
 //! public view is read-only. Private delivery checking also uses the physical
 //! projection before issuance, with the original function's frozen returns.
+#[cfg(test)]
+#[path = "../../../tests/support/branched_binder.rs"]
+pub(in crate::verifier) mod branched;
 mod call;
 mod delivery;
 mod flow;
 mod positions;
+mod product;
+#[cfg(test)]
+#[path = "../../../tests/support/segment_choices.rs"]
+pub(crate) mod segment_choices;
 mod substitution;
 pub(crate) use positions::positions_abi;
-pub(crate) use substitution::matches_instance;
+pub(in crate::verifier) use product::{Buffer, project_product};
+pub(crate) use product::{product_abi, separate_births};
 pub(in crate::verifier) use substitution::substitute;
+pub(crate) use substitution::{covered_inputs, matches_instance};
 #[cfg(test)]
 mod tests;
 
@@ -19,6 +28,7 @@ use crate::{VirAbiSignature, VirPredicateId};
 use std::collections::BTreeMap;
 
 pub use call::{Application, Frame};
+pub(in crate::verifier) use call::{selected, stored_product};
 
 /// The name of each input is physical (including any payload path). Its role
 /// records the logical ABI binding, not a guessed slot number.
@@ -155,7 +165,7 @@ pub fn observe(
         return Err(Error::NotClosed);
     }
     let (inputs, outcomes) = project(body, abi, verified.cfg().returns())?;
-    let applications = call::collect(report, body, &outcomes)?;
+    let applications = call::collect(report, body, abi, &outcomes)?;
     Ok(Transition {
         binding: &body.binding,
         abi,
@@ -168,45 +178,19 @@ pub fn observe(
     })
 }
 
-type Inputs<'a> = BTreeMap<&'a ResourceName, Role>;
-
-/// A permutation of stored leaves cannot pay for the surrounding storage.
-/// Match both sides of each indirect binding and every actual return index.
-pub(crate) fn product_abi(
-    body: &FunctionSummary,
-    abi: &VirAbiSignature,
-    returns: &[FunctionReturnState],
-) -> bool {
-    let Ok((inputs, outcomes)) = project(body, abi, returns) else {
-        return false;
-    };
-    outcomes.iter().all(|outcome| {
-        outcome.partition == Partition::Ordinary
-            && outcome.destinations.len() == inputs.len()
-            && inputs.iter().all(
-                |(name, role)| match (role, outcome.destinations.get(name)) {
-                    (
-                        Role::ArgumentStorage(_) | Role::ResultStorage(_),
-                        Some(Destination::Storage { .. }),
-                    ) => true,
-                    (Role::Owner(_), Some(Destination::Stored { buffer, .. })) => {
-                        matches!(inputs.get(buffer), Some(Role::ResultStorage(_)))
-                    }
-                    _ => false,
-                },
-            )
-    })
-}
+pub(in crate::verifier) type Inputs<'a> = BTreeMap<&'a ResourceName, Role>;
 
 /// The direct ABI returns one owner. Every other exposed owner must be
 /// carried by that return, never hidden by an absent physical result.
 pub(crate) fn direct_abi(
     body: &FunctionSummary,
     abi: &VirAbiSignature,
-    returns: &[FunctionReturnState],
+    cfg: &crate::verifier::FunctionCfgAnalysis,
     budget: &mut crate::predicate_logic::LogicBudget,
 ) -> Option<()> {
+    let returns = cfg.returns();
     budget.charge(1 + returns.len()).ok()?;
+    projection::segment_returns(body, cfg)?;
     let (inputs, outcomes) = project(body, abi, returns).ok()?;
     if inputs.is_empty() || !inputs.values().all(|r| matches!(r, Role::Owner(_))) {
         return None;
@@ -262,7 +246,20 @@ pub(crate) fn direct_world(
     .then_some(partition)
 }
 
-fn project<'a>(
+pub(in crate::verifier) fn project<'a>(
+    body: &'a FunctionSummary,
+    abi: &VirAbiSignature,
+    returns: &'a [FunctionReturnState],
+) -> Result<(Inputs<'a>, Vec<Outcome<'a>>), Error> {
+    if !known(&body.effects) {
+        return Err(Error::Unsupported);
+    }
+    project_worlds(body, abi, returns)
+}
+
+// All private worlds still require complete effects in flow::destinations.
+// Only the checked product projection can work without a global namespace.
+fn project_worlds<'a>(
     body: &'a FunctionSummary,
     abi: &VirAbiSignature,
     returns: &'a [FunctionReturnState],
@@ -277,7 +274,6 @@ fn project<'a>(
         || !body.link_requirements.is_empty()
         || (body.recursion.is_some() && body.extraction.is_none())
         || (body.has_delivery() && !body.structural_authorized())
-        || !known(&body.effects)
     {
         return Err(Error::Unsupported);
     }

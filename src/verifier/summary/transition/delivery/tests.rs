@@ -10,24 +10,99 @@ fn legacy(s: &FunctionSummary) -> bool {
 // Exercise the real publication boundary with a fresh private registry.
 // In particular an unchanged SCC candidate cannot authorize a final recheck
 // whose only difference is the frozen case identity.
-fn publish(name: &str, original: &FunctionSummary, observed: &FunctionSummary) -> bool {
-    let mut registry = SummaryRegistry::new(original.binding.clone());
-    let mut trial = observed.clone();
-    trial.state = SummaryState::Candidate;
-    trial.projected_state = SummaryState::Candidate;
-    trial.closed = false;
-    if original.recursion.is_some() {
-        let hypothesis = recursive::seed(original).unwrap();
-        let mut component = BTreeMap::from([(name.to_owned(), trial)]);
-        let ok = registry.publish_component(
-            &mut component,
-            &BTreeMap::from([(name.to_owned(), hypothesis)]),
-        );
-        assert_eq!(ok, component[name].closed);
-        ok
-    } else {
-        registry.close(name, &mut trial);
-        trial.closed
+fn publisher(v: &VerificationPreview) -> impl Fn(&str, &FunctionSummary, &FunctionSummary) -> bool {
+    move |name, original, observed| {
+        let mut registry = SummaryRegistry::new(original.binding.clone());
+        let mut trial = observed.clone();
+        trial.state = SummaryState::Candidate;
+        trial.projected_state = SummaryState::Candidate;
+        trial.closed = false;
+        if original.recursion.is_some() {
+            let hypothesis = recursive::seed(original).unwrap();
+            let mut component = BTreeMap::from([(name.to_owned(), trial)]);
+            let ok = registry.publish_component(
+                &mut component,
+                &BTreeMap::from([(name.to_owned(), hypothesis)]),
+                |id| Some(v.verification()?.functions().get(&id)?.cfg()),
+            );
+            assert_eq!(ok, component[name].closed);
+            ok
+        } else {
+            let cfg = v.verification().unwrap().functions()[&original.binding.function].cfg();
+            registry.close(name, &mut trial, cfg);
+            trial.closed
+        }
+    }
+}
+
+#[test]
+fn retirement_returns_bind_each_answer_even_when_the_private_world_copies_agree() {
+    let (lib, app) = crate::verifier::summary::transition::segment_choices::pair(11, 42);
+    let v = preview("relocate", &lib, "rehome", &app);
+    let unit = v.validated_unit().unwrap();
+    let name = "relocate::destroy";
+    let id = unit
+        .runtime()
+        .functions
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap()
+        .id;
+    let f = &v.verification().unwrap().functions()[&id];
+    let s = f.summary();
+    let publish = publisher(&v);
+    let check = |b: &FunctionSummary| retirement_returns(b, unit, id, f.cfg());
+    assert!(publish(name, s, s) && check(s).is_some());
+    for fault in 0..13 {
+        let mut bad = s.clone();
+        let Knowledge::Known(alts) = &mut bad.normal_returns else {
+            panic!()
+        };
+        let [alt] = alts.as_mut_slice() else { panic!() };
+        let [left, right] = alt.worlds.as_mut_slice() else {
+            panic!()
+        };
+        assert_ne!(left.values, right.values);
+        match fault {
+            0 => left.values = right.values.clone(),
+            1 => right.values = left.values.clone(),
+            2 => std::mem::swap(&mut left.values, &mut right.values),
+            3 => std::mem::swap(&mut left.return_evidence, &mut right.return_evidence),
+            4 => alt.worlds.swap(0, 1),
+            5 => right.values[0].coordinate.epoch = ValueEpoch::Pre,
+            6 => right.values[0].coordinate.coordinate = ValueCoordinate::Result(1),
+            7 => right.value_origins.clear(),
+            8 => right.bool_value_origins.clear(),
+            9 => {
+                alt.worlds.pop();
+                bad.return_count -= 1;
+                bad.return_guards.pop();
+            }
+            10 => {
+                let mut extra = right.clone();
+                extra.return_evidence = 2;
+                alt.worlds.push(extra);
+                bad.return_count += 1;
+                bad.return_guards.push(vec![]);
+            }
+            11 => {
+                let second = alt.worlds.pop().unwrap();
+                alts.push(ReturnAlternative {
+                    guard: vec![],
+                    worlds: vec![second],
+                });
+            }
+            _ => {
+                alt.guard.push(SummaryGuard::Boolean {
+                    parameter: 0,
+                    expected: true,
+                });
+                bad.return_guards.fill(alt.guard.clone());
+            }
+        }
+        bad.world_shapes = alts.iter().flat_map(|a| a.worlds.iter().cloned()).collect();
+        assert!(!publish(name, s, &bad), "publish {fault}");
+        assert!(check(&bad).is_none(), "project {fault}");
     }
 }
 
@@ -48,6 +123,7 @@ fn strict_descent_binds_both_continuations_to_the_actual_child_and_selector() {
         .find(|f| f.name == name)
         .unwrap();
     let s = v.verification().unwrap().functions()[&f.id].summary();
+    let publish = publisher(&v);
     let proof = s.extraction.as_ref().unwrap();
     assert!(extraction::legacy_descent(s, proof) && s.delivery_profile());
     let traces = &s.extraction_shape.as_ref().unwrap().segment_traces;
@@ -123,6 +199,163 @@ fn strict_descent_binds_both_continuations_to_the_actual_child_and_selector() {
 }
 
 #[test]
+fn demanded_branches_require_real_question_sources_even_for_a_complete_tree() {
+    let lib = include_str!("../../../../../spec/cases/modules/intrusive/relocate.nera")
+        .replace(
+            "let right=item.next;",
+            "let found=item.key==key; let right=item.next;",
+        )
+        .replace("if item.key==key {", "if found {");
+    let v = preview(
+        "relocate",
+        &lib,
+        "rehome",
+        include_str!("../../../../../spec/cases/modules/intrusive/rehome.nera"),
+    );
+    let name = "relocate::take";
+    let unit = v.validated_unit().unwrap().resolve().unwrap();
+    let f = unit
+        .runtime()
+        .functions
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap();
+    let verified = &v.verification().unwrap().functions()[&f.id];
+    let s = verified.summary();
+    let publish = publisher(&v);
+    let abi = &unit.runtime().abis.function(f.id).unwrap().signature;
+    assert!(s.delivery_profile() && publish(name, s, s));
+    for fault in 0..12 {
+        let mut bad = s.clone();
+        let shape = bad.extraction_shape.as_mut().unwrap();
+        let proof = bad.extraction.as_mut().unwrap();
+        // Changing a question in every path preserves the abstract tree.
+        assert_eq!(proof.plan.corrupt_question(fault), fault >= 6);
+        shape.proof = proof.clone();
+        assert!(proof.plan.observed(&shape.segment_traces));
+        assert!(
+            !proof
+                .plan
+                .observed_selection(&shape.segment_traces, abi, unit.runtime().memory)
+        );
+        assert!(
+            !bad.delivery_profile() && !publish(name, s, &bad),
+            "{fault}"
+        );
+        assert!(recursive::seed(&bad).is_none());
+        assert!(direct_abi(&bad, abi, verified.cfg(), &mut Default::default()).is_none());
+    }
+}
+
+#[test]
+fn deferred_cuts_bind_the_proved_gap_even_if_all_stores_and_returned_roles_agree() {
+    let v = preview(
+        "relocate",
+        include_str!("../../../../../spec/cases/modules/intrusive/relocate.nera"),
+        "rehome",
+        include_str!("../../../../../spec/cases/modules/intrusive/rehome.nera"),
+    );
+    let name = "relocate::take";
+    let unit = v.validated_unit().unwrap().resolve().unwrap();
+    let f = unit
+        .runtime()
+        .functions
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap();
+    let verified = &v.verification().unwrap().functions()[&f.id];
+    let s = verified.summary();
+    let publish = publisher(&v);
+    let abi = &unit.runtime().abis.function(f.id).unwrap().signature;
+    for fault in 0..14 {
+        let mut bad = s.clone();
+        let shape = bad.extraction_shape.as_mut().unwrap();
+        let proof = bad.extraction.as_mut().unwrap();
+        proof.plan.corrupt_split(fault);
+        shape.proof = proof.clone();
+        assert!(proof.plan.observed(&shape.segment_traces));
+        assert!(
+            !proof
+                .plan
+                .observed_selection(&shape.segment_traces, abi, unit.runtime().memory)
+        );
+        assert!(
+            !bad.delivery_profile() && !publish(name, s, &bad),
+            "{fault}"
+        );
+        assert!(recursive::seed(&bad).is_none());
+        assert!(bad.validate_structure(&unit, f.id, v.config()).is_err());
+        assert!(direct_abi(&bad, abi, verified.cfg(), &mut Default::default()).is_none());
+    }
+}
+
+#[test]
+fn recovered_envelopes_reject_synchronized_incidence_and_child_substitutions() {
+    let v = preview(
+        "relocate",
+        include_str!("../../../../../spec/cases/modules/intrusive/relocate.nera"),
+        "rehome",
+        include_str!("../../../../../spec/cases/modules/intrusive/rehome.nera"),
+    );
+    let name = "relocate::take";
+    let unit = v.validated_unit().unwrap().resolve().unwrap();
+    let f = unit
+        .runtime()
+        .functions
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap();
+    let verified = &v.verification().unwrap().functions()[&f.id];
+    let s = verified.summary();
+    let publish = publisher(&v);
+    let abi = &unit.runtime().abis.function(f.id).unwrap().signature;
+    let check =
+        |body: &FunctionSummary| direct_abi(body, abi, verified.cfg(), &mut Default::default());
+    assert!(check(s).is_some() && publish(name, s, s));
+    for fault in 0..16 {
+        let mut bad = s.clone();
+        let shape = bad.extraction_shape.as_mut().unwrap();
+        let proof = bad.extraction.as_mut().unwrap();
+        if fault < 8 {
+            let local = shape
+                .segment_traces
+                .iter_mut()
+                .find(|t| !t.stores.is_empty())
+                .unwrap();
+            proof.plan.corrupt_incidence(local, fault);
+            shape.proof = proof.clone();
+        } else {
+            let cut = shape
+                .segment_traces
+                .iter_mut()
+                .filter_map(|t| t.cut.as_mut())
+                .nth((fault - 8) / 4)
+                .unwrap();
+            let before = cut.exposed.clone();
+            match fault % 4 {
+                0 => cut.exposed.base += 1,
+                1 => cut.exposed.size += 1,
+                2 => cut.exposed.formal = cut.child.formal.clone(),
+                _ => cut.exposed.allocation = crate::AbstractAllocationId::External(99),
+            }
+            let mut changes = 0;
+            for w in &mut bad.call_uses[0].observation.worlds {
+                if w.resources[1] == before {
+                    w.resources[1] = cut.exposed.clone();
+                    changes += 1;
+                }
+            }
+            assert_eq!(changes, 2);
+            shape.calls = bad.call_uses.clone();
+        }
+        assert!(proof.plan.observed(&shape.segment_traces));
+        assert!(!bad.delivery_profile(), "{fault}");
+        assert!(recursive::seed(&bad).is_none());
+        assert!(!publish(name, s, &bad) && check(&bad).is_none());
+    }
+}
+
+#[test]
 fn insertion_publication_requires_a_matching_cut_carrier_and_incidence_delta() {
     let v = preview(
         "relocate",
@@ -140,15 +373,20 @@ fn insertion_publication_requires_a_matching_cut_carrier_and_incidence_delta() {
         .unwrap()
         .id;
     let s = v.verification().unwrap().functions()[&id].summary();
+    let publish = publisher(&v);
     assert!(publish(name, s, s));
     for i in 0..2 {
-        for fault in 0..8 {
+        for fault in 0..10 {
             let mut bad = s.clone();
             let shape = bad.insertion_shape.as_mut().unwrap();
             let proof = bad.insertion.as_mut().unwrap();
             proof
                 .plan
                 .corrupt_join(i, &mut shape.segment_traces[i], fault);
+            if fault >= 8 {
+                assert_eq!(proof.covers_suffix(), fault == 9);
+                assert!(!proof.plan.observed_suffix(&shape.segment_traces));
+            }
             shape.proof = proof.clone();
             assert!(proof.plan.observed(&shape.segment_traces));
             assert!(
@@ -173,6 +411,7 @@ fn ordered_comparisons_and_returned_roles_are_not_interchangeable_at_publication
     });
     let name = "relocate::take";
     for (v, other) in [(&ordered, &equal), (&equal, &ordered)] {
+        let publish = publisher(v);
         let unit = v.validated_unit().unwrap().resolve().unwrap();
         let id = unit
             .runtime()
@@ -236,6 +475,7 @@ fn simultaneous_probe_and_load_swaps_do_not_rewrite_the_controlling_comparison()
         )
     });
     for (v, other) in [(&key, &rank), (&rank, &key)] {
+        let publish = publisher(v);
         let unit = v.validated_unit().unwrap().resolve().unwrap();
         let name = "relocate::take";
         let id = unit
@@ -284,6 +524,7 @@ fn position_tags_require_physical_occupancy_even_when_the_reads_and_blocks_coinc
         .unwrap()
         .id;
     let s = v.verification().unwrap().functions()[&id].summary();
+    let publish = publisher(&v);
     let reject = |bad: &FunctionSummary| {
         assert!(!bad.delivery_profile() && !publish(name, s, bad));
         assert!(bad.validate_structure(&unit, id, v.config()).is_err());
@@ -361,6 +602,7 @@ fn delivery_products_replace_the_three_legacy_world_judgments() {
         ),
     ] {
         let unit = v.validated_unit().unwrap().resolve().unwrap();
+        let publish = publisher(&v);
         for name in names {
             let f = unit
                 .runtime()
@@ -404,8 +646,8 @@ fn delivery_products_replace_the_three_legacy_world_judgments() {
                 } else {
                     assert_eq!(widths, [2, 4]);
                 }
-                // Swap labels only, not the route, in the plan, exit list
-                // and private proof copy. Coverage and all writes survive.
+                // Swap labels alone, then move their questions too. The
+                // second forgery restores coverage but not the physical path.
                 for i in 0..s.return_count {
                     for j in i + 1..s.return_count {
                         let mut changed = s.clone();
@@ -417,6 +659,7 @@ fn delivery_products_replace_the_three_legacy_world_judgments() {
                             assert!(crate::verifier::inductive::extraction::Case::covers(
                                 p.exits.iter().map(|x| x.0)
                             ));
+                            assert!(!p.plan.covers_cases(&p.exits));
                             changed.extraction_shape.as_mut().unwrap().proof = p.clone();
                         } else {
                             let p = changed.insertion.as_mut().unwrap();
@@ -424,6 +667,21 @@ fn delivery_products_replace_the_three_legacy_world_judgments() {
                             p.exits[i].0 = b;
                             p.exits[j].0 = a;
                             p.plan.exchange_guards(i, j);
+                            assert!(!p.covers_suffix());
+                            changed.insertion_shape.as_mut().unwrap().proof = p.clone();
+                        }
+                        assert!(!changed.delivery_profile() && !publish(name, s, &changed));
+                        assert!(changed.validate_structure(&unit, f.id, v.config()).is_err());
+                        if let Some(p) = &mut changed.extraction {
+                            p.plan.exchange_questions(i, j);
+                            // Two descent arms agree on the probe and local cut.
+                            if observed[i].cut.is_some() && observed[j].cut.is_some() {
+                                assert!(p.plan.covers_cases(&p.exits));
+                            }
+                            changed.extraction_shape.as_mut().unwrap().proof = p.clone();
+                        } else {
+                            let p = changed.insertion.as_mut().unwrap();
+                            p.plan.exchange_questions(i, j);
                             assert!(p.covers_suffix());
                             changed.insertion_shape.as_mut().unwrap().proof = p.clone();
                         }

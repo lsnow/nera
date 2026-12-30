@@ -304,7 +304,11 @@ fn ordinary_call_preserves_opaque_identity_only_with_closed_matching_body_eviden
                 assert!(callable_profile(&candidate));
                 assert!(!authorizes_call(&candidate, interface));
                 let mut registry = SummaryRegistry::new(candidate.binding.clone());
-                registry.close(&function.name, &mut candidate);
+                registry.close(
+                    &function.name,
+                    &mut candidate,
+                    report.functions()[&function.id].cfg(),
+                );
                 assert_eq!(candidate.state, SummaryState::Closed);
                 assert!(authorizes_call(&candidate, interface));
                 let mut contracts = InstantiatedContracts::new();

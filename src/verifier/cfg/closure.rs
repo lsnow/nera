@@ -95,6 +95,7 @@ pub(super) fn audit(
         if !entry.is_reachable() {
             if obligations.get(&id).is_some_and(|v| !v.is_empty())
                 || returns.get(&id).is_some_and(|v| !v.is_empty())
+                || !frozen[&id].split_calls.is_empty()
                 || frozen[&id].exit_conditional_state.is_reachable()
                 || frozen[&id]
                     .instruction_conditional_states
@@ -152,6 +153,12 @@ pub(super) fn audit(
         )?;
         induction.cut_edges(context.blocks[&id], &mut evaluated)?;
         let stored = &frozen[&id];
+        // Sorting, deduplication and budget collapse can hide a changed row
+        // from the ordinary state comparison. Verify the raw table itself,
+        // including input boundaries, exit IDs and any overflow marker.
+        if evaluated.split_calls != stored.split_calls {
+            return Err(failure(id, "raw call returns disagree with replay"));
+        }
         if evaluated.instruction_states != stored.instruction_conditional_states
             || evaluated.exit_state != stored.exit_conditional_state
             || evaluated.obligations.as_slice()

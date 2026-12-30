@@ -98,6 +98,34 @@ pub(super) fn routes(lib: &str, client: &str, link: &LinkedApplication<'_>, repl
         .map(|row| {
             // Keep the III.1 inventory immutable. III.9 makes the previously
             // optional routes mandatory and charges the physical products.
+            if lib == "splice" {
+                let stem = row.strip_suffix(" 25 871 74").unwrap();
+                let mapped = if let Some(site) = stem.strip_suffix(" -") {
+                    let cost = match site.split_once(' ').unwrap().0 {
+                        "splice::create" => "2:52",
+                        "splice::destroy" => "1:35",
+                        "splice::discard" => "1:36",
+                        "splice::release" => "1:22",
+                        op => panic!("unaccounted lifetime operation {op}"),
+                    };
+                    format!("{site} {cost}")
+                } else {
+                    stem.to_owned()
+                };
+                return format!("{mapped} 25 1016 74");
+            }
+            if lib == "chain" {
+                let stem = row.strip_suffix(" - 20 0 64").unwrap();
+                let work = match stem.split_once(' ').unwrap().0 {
+                    "chain::take_front" => "1:238",
+                    "chain::append" => "1:254",
+                    "chain::rotate" => "2:564",
+                    "chain::create" => "2:52",
+                    "chain::destroy" => "2:82",
+                    op => panic!("unaccounted package operation {op}"),
+                };
+                return format!("{stem} {work} 20 1233 64");
+            }
             if lib == "nursery" {
                 let stem = row.strip_suffix(" 21 195 63").unwrap();
                 let stem = stem

@@ -14,58 +14,28 @@ pub(super) struct Carriage {
     pub held: ResourceName,
 }
 
-// The coordinate adapters describe obligations, never answers read from a
-// post-state. No family tags below this boundary in the product checker.
+// Validate the operation's equation, then project its observed reservation
+// order. No family tags below this boundary in the product checker.
 pub(super) fn carriage(
     summary: &FunctionSummary,
     evidence: usize,
     partition: Partition,
     inputs: &Inputs<'_>,
 ) -> Result<Option<Carriage>, Error> {
-    let owner = |index| {
-        let mut matches = inputs
-            .iter()
-            .filter(|&(_, role)| *role == Role::Owner(index));
-        let (name, _) = matches.next().ok_or(Error::Entry)?;
-        if matches.next().is_some() {
-            return Err(Error::Entry);
-        }
-        Ok((*name).clone())
-    };
-    Ok(match partition {
-        Partition::Selection { case, .. } => {
-            let trace = summary
-                .extraction_shape
-                .as_ref()
-                .and_then(|s| s.segment_traces.get(evidence))
-                .filter(|t| t.selection(case))
-                .ok_or(Error::Coverage)?;
-            if !trace.detached().ok_or(Error::Coverage)? {
-                return Ok(None);
-            }
-            let held = owner(0)?;
-            let ResourceName::Input {
-                parameter,
-                ref payload_offsets,
-            } = held
-            else {
-                return Err(Error::Entry);
-            };
-            if !payload_offsets.is_empty() {
-                return Err(Error::Entry);
-            }
-            Some(Carriage {
-                carrier: ResourceName::InductiveChild { parameter },
-                held,
-            })
-        }
+    let trace = match partition {
+        Partition::Selection { case, .. } => summary
+            .extraction_shape
+            .as_ref()
+            .and_then(|s| s.segment_traces.get(evidence))
+            .filter(|t| t.selection() == Some(case))
+            .ok_or(Error::Coverage)?,
         Partition::Attachment { occupied, .. } => {
-            let actual = summary
+            let trace = summary
                 .insertion_shape
                 .as_ref()
                 .and_then(|s| s.segment_traces.get(evidence))
-                .and_then(|t| t.placement(occupied))
                 .ok_or(Error::Coverage)?;
+            let actual = trace.placement(occupied).ok_or(Error::Coverage)?;
             if summary
                 .insertion
                 .as_ref()
@@ -74,15 +44,31 @@ pub(super) fn carriage(
             {
                 return Err(Error::Coverage);
             }
-            // The trace proved the original outer owner was returned with
-            // the separate input reachable along its reserved child tokens.
-            Some(Carriage {
-                carrier: owner(0)?,
-                held: owner(1)?,
-            })
+            trace
         }
-        _ => None,
-    })
+        _ => return Ok(None),
+    };
+    let runtime = summary.binding.unit.implementation.runtime();
+    let abi = &runtime
+        .abis
+        .function(summary.binding.function)
+        .ok_or(Error::Entry)?
+        .signature;
+    let names = trace.envelope(abi).ok_or(Error::Coverage)?;
+    if inputs
+        .iter()
+        .any(|(name, role)| !matches!(role, Role::Owner(_)) || !names.contains(name))
+    {
+        return Err(Error::Entry);
+    }
+    match names.as_slice() {
+        [only] if inputs.contains_key(only) => Ok(None),
+        [carrier, held] if carrier != held && inputs.contains_key(held) => Ok(Some(Carriage {
+            carrier: carrier.clone(),
+            held: held.clone(),
+        })),
+        _ => Err(Error::Coverage),
+    }
 }
 
 pub(super) fn partition(s: &FunctionSummary, i: usize) -> Option<(VirBlockId, Partition)> {
@@ -199,7 +185,8 @@ fn contract(s: &FunctionSummary) -> Option<Product<'_>> {
         (None, Some(p), None)
             if s.effects == p.effects
                 && p.plan.matches(f, &p.exits, &p.effects)
-                && p.plan.observed(&s.insertion_shape.as_ref()?.segment_traces)
+                && p.plan
+                    .observed_suffix(&s.insertion_shape.as_ref()?.segment_traces)
                 && p.covers_suffix() =>
         {
             Some(Product {

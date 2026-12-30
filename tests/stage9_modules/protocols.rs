@@ -55,7 +55,7 @@ fn all_public_exits_rebuild_the_original_independent_proofs() {
         assert_eq!(checked.caller, got);
         cases.0 += checked.unreachable;
         cases.1 += checked.observations;
-        if matches!(lib, "splice" | "nursery") {
+        if matches!(lib, "chain" | "splice" | "nursery") {
             let prod = linked.checked_protocols().unwrap();
             assert_eq!(prod.caller, got);
             assert_eq!(
@@ -64,9 +64,15 @@ fn all_public_exits_rebuild_the_original_independent_proofs() {
             );
             let mut counts = prod.conservation.values().copied().collect::<Vec<_>>();
             counts.sort();
-            if lib == "splice" {
-                assert_eq!(counts, [(1, 309), (2, 514)]);
-                assert_eq!(prod.logic_steps, 871);
+            if lib == "chain" {
+                assert_eq!(counts, [(1, 238), (1, 254), (2, 52), (2, 82), (2, 564)]);
+                assert_eq!(prod.logic_steps, 1233);
+            } else if lib == "splice" {
+                assert_eq!(
+                    counts,
+                    [(1, 22), (1, 35), (1, 36), (1, 309), (2, 52), (2, 514)]
+                );
+                assert_eq!(prod.logic_steps, 1016);
             } else {
                 assert_eq!(counts, [(1, 172)]);
                 assert_eq!(prod.logic_steps, 213);

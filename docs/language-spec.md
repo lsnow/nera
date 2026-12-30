@@ -1003,8 +1003,10 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. Summary schema/profile is v232 and the relation
-kernel is v174. HIR is V68, VIR is V73, and the runtime dump is `runtime-vir-v29`.
+execution alone is not a resource proof. The resource summary profile is v246;
+providers issued under earlier profiles must be reissued. The public summary
+format is V4 and the relation kernel is v174. HIR is V71, VIR is V75, and the
+runtime dump is `runtime-vir-v29`.
 
 A resource transition publishes its new state only after all required checks
 succeed. A failed transition does not undo earlier program writes, refund proof
@@ -1121,8 +1123,8 @@ segment instead carries a root and its attached descendants. A read-only walk
 returns the original segment on both early exit and completion. The two typed
 null arguments denote the end and the predecessor of the root, not the tail.
 
-[Removal by key](../spec/cases/modules/intrusive/search.nera) compares a `u64`
-field of interior nodes only. An application entry can directly match an
+[Removal by key](../spec/cases/modules/intrusive/search.nera) selects the first
+interior node with a matching `u64` field. An application entry can directly match an
 imported conditional operation, as in the [found client](../spec/cases/modules/intrusive/found.nera).
 Both unguarded arms are required: `take::Miss(intact)` binds the original list;
 `take::Hit(rest,item)` binds the shortened list and the detached member. Bindings
@@ -1132,8 +1134,21 @@ The verifier distinguishes five implementation paths: no successor, a final
 successor, a local hit, a recursive miss and a recursive hit. Recursion must
 pass the original selector to the direct child segment and retain the parent.
 When a node has several initialized words, the controlling comparison, not
-load order, identifies the selected field. Each comparison reached by a
-concrete call must be decidable. An unknown comparison is not a miss.
+load order, identifies the selected field. A provider may compute
+`let found=item.key==key;` before testing whether `item.next` is null. The
+read still requires permission and initialization. If this is the last node,
+the provider must restore the list without using `found` to select that node.
+The verifier checks both answers to each applicable question against the
+actual loads, branches and recursive results, even at a shared return.
+
+A call may have several incoming states. Within one state, the verifier can
+split an uncertain word selector into disjoint intervals that cover its entire
+range. Every comparison used to select a member must be decidable in its
+interval. An unknown answer is not a miss. Separate intervals can produce
+identical misses or different members through the same provider exit. Each
+result must be checked before merging states. This analysis does not execute
+the call more than once. A word returned by a segment destructor must match
+its actual return value on each path; it is not evidence of deallocation.
 
 A closed implementation can also select the first interior node satisfying
 `<`, `<=`, `>` or `>=` on unsigned words. That does not prove sorting or
@@ -1143,8 +1158,12 @@ node. Address selection is limited to equality.
 
 Lowering evaluates the call once, compares its result with the saved root and
 recovers the remaining list on a hit. The explicit form uses `detach_owner`
-for that recovery. Independent verification checks both arms without consulting
-private keys. A miss can go directly to a matching walk or destroy operation.
+for that recovery. The explicit form may move the intact owner through
+consecutive immutable `let` bindings before taking its address, or on a hit
+before detaching the saved root. Each move consumes the old binding. Moving
+between the address read and the branch is not supported. Independent
+verification checks both arms without consulting private keys. A miss can
+go directly to a matching walk or destroy operation.
 The detached member must be freed or passed to matching insertion before an
 unrelated call. A key is neither a membership token nor a guarantee of uniqueness.
 
@@ -1303,10 +1322,10 @@ flows. These must agree with the original type, effect and exit checks.
 A direct call requires a closed structural proof bound to the actual function
 and ABI. An ordinary owner summary cannot replace it. A relay cannot reissue
 these structured deliveries just by forwarding a call. Linking rechecks
-physical conservation for supported package splits and merges, recursive
-removal and reinsertion, and subtree transfers. It checks actual arguments,
-results, effects and untouched owners rather than trusting a recorded list of
-members. For an issued computation it checks the actual
+physical conservation for supported package creation, rearrangement and
+destruction, recursive removal and reinsertion, and subtree transfers.
+It checks actual arguments, results, effects and untouched owners rather
+than trusting a recorded list of members. For an issued computation it checks the actual
 arguments and every reachable private result against the public guarantee.
 `VerifiedCaller::replay_protocols` and `LinkedApplication::replay_protocols`
 provide an additional comparison. Reports do not authorize calls or replace
@@ -1353,6 +1372,23 @@ all representations. At least one original holder must remain. Each reused
 holder keeps its own first owner, and new holders must be free. The verifier
 commits each component separately after checking the untouched resources.
 Output order within a component is independent of the V4 split or merge order.
+Each owner must match the declared type, layout and initialization of its
+own destination. Equal size is not enough. Resealing a single group under the
+same holder can preserve partial initialization but cannot make unwritten
+fields readable. Regrouping across packages requires full initialization.
+
+For an indirectly passed package, the caller owns the argument and result
+buffers separately from the objects stored in them. The provider must return
+write access to the buffers, even after moving out the contents. A factory
+must establish new owners on every return, and a destructor must release each
+original object, not the storage supplied by the caller. A one-package
+permutation must preserve all original owners and all unrelated resources.
+
+Linking checks the results actually installed for each incoming state, not
+just the states left after a control-flow join. Too many original results can
+prevent linking even when identical successors fit the ordinary state limit.
+Conversely, distinct ownership states may prevent the join itself. Neither
+case permits dropping a result or substituting a different path's owner.
 
 #### Source-declared resource protocols
 

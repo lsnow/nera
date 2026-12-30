@@ -82,8 +82,8 @@ impl Route<'_> {
         }
         Ok(())
     }
-    /// This ABI requires a unique frozen state on both sides. A join of two
-    /// pre-cases cannot supply one shared linear continuation.
+    /// Pair every installed continuation of this input. Neither the ordinary
+    /// post-state order nor an observed world can select or truncate that row.
     pub fn direct(
         &self,
         caller: &crate::FunctionVerification,
@@ -95,52 +95,86 @@ impl Route<'_> {
         let VirLocation::Instruction { block, ordinal, .. } = self.site else {
             return Err(F::Application);
         };
-        let cfg = caller.cfg().block(block).ok_or(F::Application)?;
-        let i = ordinal as usize;
-        let states = cfg.instruction_conditional_states();
-        let pre = if i == 0 {
-            cfg.entry_conditional_state()
-        } else {
-            states.get(i - 1).ok_or(F::Application)?
-        };
-        let post = states.get(i).ok_or(F::Application)?;
-        let ([_], [after], [world]) = (
-            pre.cases(),
-            post.cases(),
-            call.observation.worlds.as_slice(),
-        ) else {
+        let worlds = &call.observation.worlds;
+        let row = caller
+            .cfg()
+            .block(block)
+            .and_then(|cfg| cfg.direct_transfer(ordinal as usize, self.case, self.before))
+            .ok_or_else(|| self.failure(None))?;
+        if !caller.cfg().closure_audited() || row.len() != worlds.len() {
             return Err(self.failure(None));
-        };
-        let fail = || self.failure(Some(world.return_evidence));
-        let partition = summary::transition::direct_world(summary, world).ok_or_else(fail)?;
-        if !summary::transition::matches_instance(
+        }
+        let inputs = summary::transition::covered_inputs(
             summary,
             self.before,
-            after,
             self.arguments,
-            self.results,
-            world,
-        ) {
-            return Err(fail());
-        }
-        let initial = budget.remaining();
-        extraction::check_delivery(
-            self.before,
-            after,
-            self.arguments,
-            self.results,
-            partition,
-            world,
-            budget,
+            row.iter().map(|(_, s)| s),
         )
-        .map_err(|e| {
-            if e == extraction::ExtractionFailure::Budget {
-                F::Budget
-            } else {
-                fail()
+        .ok_or_else(|| self.failure(None))?;
+        let initial = budget.remaining();
+        for (((exit, after), world), input) in row.iter().zip(worlds).zip(inputs) {
+            let fail = || self.failure(Some(*exit));
+            if *exit != world.return_evidence {
+                return Err(fail());
             }
-        })?;
+            let partition = summary::transition::direct_world(summary, world).ok_or_else(fail)?;
+            if !summary::transition::matches_instance(
+                summary,
+                &input,
+                after,
+                self.arguments,
+                self.results,
+                world,
+            ) {
+                return Err(fail());
+            }
+            extraction::check_delivery(
+                self.before,
+                after,
+                self.arguments,
+                self.results,
+                partition,
+                world,
+                budget,
+            )
+            .map_err(|e| {
+                if e == extraction::ExtractionFailure::Budget {
+                    F::Budget
+                } else {
+                    fail()
+                }
+            })?;
+        }
         Ok(initial - budget.remaining())
+    }
+    pub fn lifetime(
+        &self,
+        link: &LinkedApplication<'_>,
+        caller: &crate::FunctionVerification,
+        call: &CallSummaryUse,
+        callee: &crate::FunctionVerification,
+        budget: &mut LogicBudget,
+    ) -> Result<usize, F> {
+        let VirLocation::Instruction { block, ordinal, .. } = self.site else {
+            return Err(F::Application);
+        };
+        let transfer = caller
+            .cfg()
+            .block(block)
+            .and_then(|cfg| cfg.indirect_transfer(ordinal as usize, self.case))
+            .ok_or_else(|| self.failure(None))?;
+        let start = budget.remaining();
+        crate::verifier::algebra::Lifetime {
+            transfer,
+            arguments: self.arguments,
+            results: self.results,
+            site: self.instance,
+            abi: self.target.abi.as_ref().ok_or(F::Application)?,
+            memory: link.validated_unit().runtime().memory,
+        }
+        .check(callee, &call.observation.worlds, budget)
+        .map_err(|e| F::Transport(Box::new(self.key.clone()), e))?;
+        Ok(start - budget.remaining())
     }
     pub fn scalar(
         &self,

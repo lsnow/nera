@@ -528,6 +528,24 @@ impl ResourceState {
             &crate::predicate_logic::WitnessArguments<VirMemoryAccess, u32>,
         ) -> Result<(), PredicateError>,
     ) -> Result<(), PredicateError> {
+        self.with_predicate_post_snapshots(entry, inputs, arguments, &BTreeSet::new(), apply)
+    }
+
+    /// A result buffer has a pointer parameter but only a permission result.
+    /// Across a block boundary the original parameter SSA may no longer exist.
+    /// Stage its entry address just like a current-field witness, never its token.
+    pub(in crate::verifier) fn with_predicate_post_snapshots(
+        &mut self,
+        entry: &ResourceState,
+        inputs: &[VirValueId],
+        arguments: &crate::predicate_logic::WitnessArguments<VirMemoryAccess, u32>,
+        result_buffers: &BTreeSet<u32>,
+        apply: impl FnOnce(
+            &mut Self,
+            &[VirValueId],
+            &crate::predicate_logic::WitnessArguments<VirMemoryAccess, u32>,
+        ) -> Result<(), PredicateError>,
+    ) -> Result<(), PredicateError> {
         use crate::predicate_logic::{LogicType, MAX_LOGIC_PARAMETERS, WitnessInput};
         if arguments.inputs.len() > MAX_LOGIC_PARAMETERS || !arguments.values.is_empty() {
             return Err(PredicateError::InvalidBinding);
@@ -557,8 +575,10 @@ impl ResourceState {
                 .max()
                 .unwrap_or(0);
             let mut normalized = arguments.clone();
-            for (ty, input) in &mut normalized.inputs {
-                let pointer_slot = match input {
+            let pointers = arguments
+                .inputs
+                .iter()
+                .filter_map(|(_, input)| match input {
                     WitnessInput::ResultField { base, .. }
                     | WitnessInput::Memory {
                         base,
@@ -566,25 +586,24 @@ impl ResourceState {
                         ..
                     } => Some(*base),
                     _ => None,
-                };
-                if let Some(slot) = pointer_slot {
-                    if scratch.contains_key(&slot) {
-                        continue;
-                    }
-                    let original = *inputs
-                        .get(slot as usize)
-                        .ok_or(PredicateError::InvalidBinding)?;
-                    let Some(value @ AbstractValue::Pointer(_)) = entry.value(original).copied()
-                    else {
-                        return Err(PredicateError::InvalidBinding);
-                    };
-                    fresh = fresh.checked_add(1).ok_or(PredicateError::Budget)?;
-                    let id = VirValueId::new(fresh);
-                    next.values.insert(id, value);
-                    bound[slot as usize] = id;
-                    scratch.insert(slot, id);
+                });
+            for slot in result_buffers.iter().copied().chain(pointers) {
+                if scratch.contains_key(&slot) {
                     continue;
                 }
+                let original = *inputs
+                    .get(slot as usize)
+                    .ok_or(PredicateError::InvalidBinding)?;
+                let Some(value @ AbstractValue::Pointer(_)) = entry.value(original).copied() else {
+                    return Err(PredicateError::InvalidBinding);
+                };
+                fresh = fresh.checked_add(1).ok_or(PredicateError::Budget)?;
+                let id = VirValueId::new(fresh);
+                next.values.insert(id, value);
+                bound[slot as usize] = id;
+                scratch.insert(slot, id);
+            }
+            for (ty, input) in &mut normalized.inputs {
                 if let WitnessInput::Memory {
                     base,
                     offset,

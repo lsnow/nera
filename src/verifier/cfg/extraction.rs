@@ -145,9 +145,7 @@ pub(super) fn analyze(
     let count = match (&graft, &drain, &removal, &insertion) {
         (Some(p), None, None, None) if p.covers_positions() => p.exits.len(),
         (None, Some(p), None, None) => p.exits.len(),
-        (None, None, Some(p), None) if extraction::Case::covers(p.exits.iter().map(|e| e.0)) => {
-            p.exits.len()
-        }
+        (None, None, Some(p), None) if p.plan.covers_cases(&p.exits) => p.exits.len(),
         (None, None, None, Some(p)) if p.covers_suffix() => p.exits.len(),
         _ => return None,
     };
@@ -474,7 +472,7 @@ pub(super) fn analyze(
                                 }
                                 // A direct child with a nonempty Rest cannot be a singleton.
                                 // Cover each remaining candidate exit in its own namespace.
-                                let detached = segment_traces.last()?.cut.as_ref()?.detached;
+                                let detached = segment_traces.last()?.cut.as_ref()?.outcome()?;
                                 for i in interface.plan.child_evidence(detached)? {
                                     let mut resources = vec![substitution(
                                         &path.state,
@@ -715,6 +713,7 @@ pub(super) fn analyze(
                 exit_state: exit.collapsed(),
                 entry_conditional_state: entry,
                 instruction_conditional_states: instructions,
+                split_calls: BTreeMap::new(),
                 exit_conditional_state: exit,
                 loop_block: false,
             },

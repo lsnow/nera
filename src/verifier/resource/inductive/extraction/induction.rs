@@ -167,7 +167,7 @@ pub(in crate::verifier) fn paths(
         let (forward, backward) = ranges(unit, &layout)?;
         let mut path = Path {
             case: Some(case),
-            boundary: step::Boundary::selection(case),
+            boundary: plan.frontier(case)?,
             member: CHILD,
             blocks: blocks.to_vec(),
             state: entry.clone(),
@@ -286,7 +286,7 @@ impl Path {
         {
             return None;
         }
-        let returned = match self.case?.child_result()? {
+        let returned = match self.boundary.child_detached()? {
             false => token,
             true => {
                 // Eliminate the opaque pre-suffix, including all its old aliases.

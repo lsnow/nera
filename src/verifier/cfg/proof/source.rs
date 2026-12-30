@@ -83,6 +83,7 @@ pub(super) fn walk(
         }
     }
     let config = v.config();
+    let contracts = instantiate_contracts(&program).map_err(|_| E::Unsupported)?;
     let context = BlockEvaluationContext {
         function_entry: cfg.function_entry_state(),
         loop_blocks: cfg.loop_blocks(),
@@ -99,7 +100,7 @@ pub(super) fn walk(
         program: &program,
         function: f,
         blocks: &blocks,
-        contracts: Some(&instantiate_contracts(&program).map_err(|_| E::Unsupported)?),
+        contracts: Some(&contracts),
         instruction_sites: &assign_instruction_sites(&blocks).map_err(|_| E::Unsupported)?,
         loan_limits: config.loan_limits(),
         config,

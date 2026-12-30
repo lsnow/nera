@@ -229,12 +229,56 @@ fn bind<'a>(
     Some(actuals)
 }
 
+// This product has no selector, scalar guard, fresh binder or release.
+// Entry-cell equations can still eliminate individual private exits.
+pub(in crate::verifier) fn stored_product(abi: &VirAbiSignature, outcomes: &[Outcome<'_>]) -> bool {
+    !abi.parameters().is_empty()
+        && abi.results().len() == 1
+        && abi.parameters().iter().chain(abi.results()).all(|b| {
+            b.interface().transfer == crate::VirInterfaceTransfer::Move
+                && b.value().is_indirect_aggregate()
+        })
+        && !outcomes.is_empty()
+        && outcomes.iter().all(|o| {
+            o.partition == Partition::Ordinary
+                && o.guard.is_empty()
+                && o.destinations.iter().all(|(name, d)| {
+                    matches!(name, ResourceName::Input { .. })
+                        && matches!(d, Destination::Stored { .. } | Destination::Storage { .. })
+                })
+        })
+}
+
+/// Project the ordered subsequence actually installed by closed-body transfer.
+/// The audit must match every row, but never chooses a row. `project` already
+/// established that every formal return evidence occurs exactly once.
+pub(in crate::verifier) fn selected<'a, 'b>(
+    outcomes: &'a [Outcome<'b>],
+    exits: &[usize],
+    worlds: &[audit::WorldInstantiation],
+) -> Option<Vec<&'a Outcome<'b>>> {
+    if exits.is_empty() || exits.len() != worlds.len() {
+        return None;
+    }
+    let mut remaining = outcomes.iter();
+    exits
+        .iter()
+        .zip(worlds)
+        .map(|(&exit, w)| {
+            let formal = remaining.find(|o| o.world.return_evidence == exit)?;
+            (exit == w.return_evidence && formal.alternative == w.alternative).then_some(formal)
+        })
+        .collect()
+}
+
 pub(super) fn collect<'a>(
     report: &'a ProgramVerification,
     body: &FunctionSummary,
+    abi: &VirAbiSignature,
     outcomes: &[Outcome<'a>],
 ) -> Result<Vec<Application<'a>>, Error> {
     let mut calls = vec![];
+    let stored = stored_product(abi, outcomes);
     let index = outcomes
         .iter()
         .map(|o| ((o.alternative, o.world.return_evidence), o))
@@ -269,22 +313,71 @@ pub(super) fn collect<'a>(
                 states.get(i - 1).ok_or(Error::Application)?
             };
             let after = states.get(i).ok_or(Error::Application)?;
-            for instance in &obs.worlds {
-                let outcome = index
-                    .get(&(instance.alternative, instance.return_evidence))
+            let raw = if stored {
+                let transfer = b
+                    .indirect_transfer(i, obs.case_ordinal)
                     .ok_or(Error::Application)?;
-                let actuals = bind(outcome, obs, instance).ok_or(Error::Application)?;
-                let frame = match (before.cases(), after.cases(), obs.worlds.len()) {
-                    ([a], [b], 1)
-                        if before.is_precise()
-                            && after.is_precise()
-                            && obs.case_ordinal == 0
-                            && a.path_condition() == &obs.guard =>
+                if transfer.before.path_condition() != &obs.guard {
+                    return Err(Error::Application);
+                }
+                let rows =
+                    selected(outcomes, transfer.exits, &obs.worlds).ok_or(Error::Application)?;
+                Some((transfer, rows))
+            } else {
+                None
+            };
+            for (ordinal, instance) in obs.worlds.iter().enumerate() {
+                let (outcome, pair) = if let Some((transfer, rows)) = &raw {
+                    (
+                        rows[ordinal],
+                        Some((transfer.before, &transfer.outcomes[ordinal])),
+                    )
+                } else {
+                    let &outcome = index
+                        .get(&(instance.alternative, instance.return_evidence))
+                        .ok_or(Error::Application)?;
+                    let pair = if matches!(
+                        outcome.partition,
+                        Partition::Selection { .. } | Partition::Attachment { .. }
+                    ) && *caller != body.binding.function
                     {
-                        check_stores(outcome, &actuals, b).ok_or(Error::Application)?;
-                        frame(a, b, instance)
-                    }
-                    _ => Frame::Unpaired,
+                        let a = before
+                            .cases()
+                            .get(obs.case_ordinal)
+                            .ok_or(Error::Application)?;
+                        let row = b
+                            .direct_transfer(i, obs.case_ordinal, a)
+                            .ok_or(Error::Application)?;
+                        let (exit, post) = row.get(ordinal).ok_or(Error::Application)?;
+                        if !verified.cfg().closure_audited()
+                            || obs.worlds.len() != row.len()
+                            || *exit != instance.return_evidence
+                            || a.path_condition() != &obs.guard
+                        {
+                            return Err(Error::Application);
+                        }
+                        Some((a, post))
+                    } else {
+                        match (before.cases(), after.cases(), obs.worlds.len()) {
+                            ([a], [b], 1)
+                                if before.is_precise()
+                                    && after.is_precise()
+                                    && obs.case_ordinal == 0
+                                    && a.path_condition() == &obs.guard =>
+                            {
+                                Some((a, b))
+                            }
+                            _ => None,
+                        }
+                    };
+                    (outcome, pair)
+                };
+                let actuals = bind(outcome, obs, instance).ok_or(Error::Application)?;
+                let frame = if let Some((a, b)) = pair {
+                    check_stores(outcome, &actuals, b).ok_or(Error::Application)?;
+                    frame(a, b, instance)
+                } else {
+                    Frame::Unpaired
                 };
                 calls.push(Application {
                     site,
@@ -297,6 +390,48 @@ pub(super) fn collect<'a>(
         }
     }
     Ok(calls)
+}
+
+#[cfg(test)]
+#[test]
+fn branched_refolds_require_the_exact_selected_subsequence_even_for_equal_results() {
+    for key in [14, 15] {
+        let v = super::tests::preview(
+            "binder",
+            &branched::provider(key),
+            "reader",
+            branched::READER,
+        );
+        let functions = v.verification().unwrap().functions();
+        let call = functions
+            .values()
+            .flat_map(|f| &f.summary().call_uses)
+            .find(|c| c.symbol == "binder::flip")
+            .unwrap();
+        let obs = &call.observation;
+        let id = obs.dependency.as_ref().unwrap().function;
+        let t = observe(&v, id).unwrap();
+        let exits = if key == 14 { &[0, 1][..] } else { &[1][..] };
+        let check = |worlds: &[_]| selected(&t.outcomes, exits, worlds).is_some();
+        assert!(check(&obs.worlds));
+        let mut bad = obs.worlds.clone();
+        bad.pop();
+        assert!(!check(&bad));
+        bad.push(obs.worlds[0].clone());
+        bad.last_mut().unwrap().return_evidence = 0;
+        assert!(!check(&bad));
+        bad = obs.worlds.clone();
+        bad[0].alternative += 1;
+        assert!(!check(&bad));
+        if key == 14 {
+            bad = obs.worlds.clone();
+            bad.reverse();
+            assert!(!check(&bad));
+            assert!(selected(&t.outcomes, &[1, 0], &bad).is_none());
+            bad[1] = bad[0].clone();
+            assert!(selected(&t.outcomes, &[1, 1], &bad).is_none());
+        }
+    }
 }
 
 #[cfg(test)]

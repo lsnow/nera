@@ -198,7 +198,9 @@ pub(super) fn analyze(
                     for summary in BTreeMap::<String, FunctionSummary>::values_mut(&mut ready) {
                         domain::record(summary, &audit);
                     }
-                    if !published.publish_component(&mut ready, &candidates) {
+                    if !published.publish_component(&mut ready, &candidates, |id| {
+                        Some(observed.get(&id)?.cfg())
+                    }) {
                         audit.outcome = SccOutcome::NotCovered;
                         break;
                     }

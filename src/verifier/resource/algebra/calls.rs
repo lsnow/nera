@@ -1,4 +1,5 @@
-//! Pair only precise single-world calls. Rebind formal coordinates to actual
+//! Stored products pair each incoming case and each raw outcome. Other
+//! transports require a unique pair. Rebind formal coordinates to actual
 //! SSA and sealed slots; the substitution printed in an audit is not authority.
 use super::*;
 use crate::verifier::summary::{
@@ -9,14 +10,39 @@ use crate::{
 };
 use boundary::{Application, Destination, Frame, Outcome, Partition};
 
+mod lifetime;
 mod positions;
+mod transport;
+pub(crate) use lifetime::Lifetime;
+use transport::Transport;
+
+#[cfg(test)]
+fn preview(lib: &str, src: &str, client: &str, app: &str) -> VerificationPreview {
+    use crate::{
+        SourceFile,
+        session::CompilerSession,
+        source::{SourceDatabase, SourceInput},
+    };
+    let files = [(lib, src), (client, app)]
+        .map(|(n, s)| SourceInput::new(n, SourceFile::from_text(format!("{n}.nera"), s)));
+    let v = CompilerSession::modules(
+        SourceDatabase::new(files.into()).unwrap(),
+        Default::default(),
+        format!("{client}::main"),
+    )
+    .unwrap()
+    .verify(client)
+    .unwrap();
+    assert!(v.is_checked());
+    v
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Source<'a> {
     Independent(&'a VerificationPreview),
     Linked(&'a crate::session::LinkedApplication<'a>),
 }
-pub(super) fn capture(
+pub(in crate::verifier) fn capture(
     state: &ResourceState,
     memory: &VirMemorySchema,
     b: &mut LogicBudget,
@@ -55,9 +81,16 @@ struct Pair<'a> {
 }
 
 impl Pair<'_> {
-    fn buffer(&self, id: Id, slot: usize, output: u32) -> Check<(VirValueId, VirValueId)> {
-        let pointer = *self.args.get(slot).ok_or(E::Storage)?;
-        let src = *self.args.get(slot + 1).ok_or(E::Storage)?;
+    fn buffer(
+        &self,
+        id: Id,
+        port: PredicateBinding,
+        output: u32,
+    ) -> Check<(VirValueId, VirValueId)> {
+        let PredicateBinding {
+            pointer,
+            permission: src,
+        } = port;
         let dest = self.results.get(output as usize).ok_or(E::Storage)?.id;
         let Some(AbstractValue::Pointer(p)) = self.before.value(pointer).copied() else {
             return Err(E::Storage);
@@ -96,15 +129,24 @@ impl Pair<'_> {
         participants: &BTreeSet<Id>,
         input: &ResourceFootprint,
         output: &ResourceFootprint,
+        fresh: &BTreeSet<Id>,
     ) -> Check<()> {
-        if !self
-            .before
-            .allocations()
-            .keys()
-            .eq(self.after.allocations().keys())
+        if fresh
+            .iter()
+            .any(|id| self.before.allocation(*id).is_some() || self.after.allocation(*id).is_none())
+            || !self.before.allocations().keys().eq(self
+                .after
+                .allocations()
+                .keys()
+                .filter(|id| !fresh.contains(id)))
             || self.before.loans() != self.after.loans()
             || self.before.values().len() + self.results.len() != self.after.values().len()
-            || output.buffers.len() != self.results.len()
+            || output.buffers.len()
+                != self
+                    .results
+                    .iter()
+                    .filter(|r| r.ty == crate::VirType::Permission)
+                    .count()
         {
             return Err(E::Effect);
         }
@@ -199,7 +241,7 @@ fn effects(
 }
 
 fn bind(
-    a: &Application<'_>,
+    transport: &Transport<'_>,
     o: &Outcome<'_>,
     pair: &Pair<'_>,
     input: &mut ResourceFootprint,
@@ -215,8 +257,9 @@ fn bind(
         parameter,
         payload_offsets: vec![],
     };
-    let actual = |name: &Name| a.actuals.get(name).copied().ok_or(E::Storage);
-    for s in &a.instance.resources {
+    let actual = |name: &Name| transport.actuals.get(name).copied().ok_or(E::Storage);
+    let port = |parameter: &usize| transport.ports.get(parameter).copied().ok_or(E::Storage);
+    for s in &transport.rows {
         let id = s.allocation;
         if !participants.insert(id)
             || s.base != 0
@@ -259,7 +302,7 @@ fn bind(
         let id = actual(formal)?;
         match destination {
             Destination::Storage { permission } if payload_offsets.is_empty() => {
-                let (old, new) = pair.buffer(id, *parameter, permission)?;
+                let (old, new) = pair.buffer(id, port(parameter)?, permission)?;
                 input.buffers.insert(id, old);
                 output.buffers.insert(id, new);
                 returned_buffers.insert(id, new);
@@ -267,9 +310,7 @@ fn bind(
             Destination::Stored { buffer, key } => {
                 let row = input.owners.get(&id).ok_or(E::Source(id))?;
                 match (payload_offsets.as_slice(), row.carrier) {
-                    ([], Carrier::Direct(binding))
-                        if pair.args.get(*parameter) == Some(&binding.pointer)
-                            && pair.args.get(*parameter + 1) == Some(&binding.permission) => {}
+                    ([], Carrier::Direct(binding)) if port(parameter)? == binding => {}
                     ([offset], Carrier::Stored(storage, slot))
                         if storage == actual(&root(*parameter))?
                             && slot.offset_bytes() == *offset =>
@@ -307,7 +348,10 @@ fn bind(
             return Err(E::Source(id));
         }
     }
-    pair.frame(&participants, input, output)?;
+    if output.buffers.len() != pair.results.len() {
+        return Err(E::Storage);
+    }
+    pair.frame(&participants, input, output, &BTreeSet::new())?;
     if routes.is_empty() || routes.len() + returned_buffers.len() != participants.len() {
         return Err(E::Unsupported);
     }
@@ -336,12 +380,12 @@ fn bind(
             .filter(|id| !participants.contains(id))
             .copied()
             .collect(),
-        accesses: effects(&a.instance.resources, &o.world.effects, b)?,
+        accesses: effects(&transport.rows, &o.world.effects, b)?,
         invalidated: BTreeSet::new(),
     })
 }
 
-/// Check all actual, uniquely paired applications of a packed redistribution
+/// Check every uniquely paired world of a packed redistribution
 /// in this preview. A successful report does not authorize the next call.
 pub fn calls(v: &VerificationPreview, callee: VirFunctionId, b: &mut LogicBudget) -> Check<Report> {
     verify(Source::Independent(v), callee, b)
@@ -389,7 +433,11 @@ pub(super) fn walk(
     let unit = v.validated_unit().ok_or(E::Unsupported)?;
     let runtime = unit.runtime();
     let resolved = unit.resolve().map_err(|_| E::Unpaired)?;
-    let verified = v.verification().ok_or(E::Unsupported)?.functions();
+    let report = v.verification().ok_or(E::Unsupported)?;
+    let verified = report.functions();
+    let mut coverage = boundary::stored_product(t.abi, &t.outcomes)
+        .then(|| transport::Coverage::new(&resolved, report, callee))
+        .transpose()?;
     for a in &t.applications {
         let Frame::Compared { changed, .. } = &a.frame else {
             return Err(E::Unpaired);
@@ -413,8 +461,43 @@ pub(super) fn walk(
         } else {
             &states[i - 1]
         };
-        let ([before], [after]) = (before.cases(), states[i].cases()) else {
-            return Err(E::Unpaired);
+        let (before, after, at, o) = if let Some(coverage) = &mut coverage {
+            let case = a.case_ordinal;
+            let (ordinal, exit) = coverage.take(a.site, case)?;
+            let posts = cfg.indirect_outcomes(i, case).ok_or(E::Unpaired)?;
+            let formal = t
+                .outcomes
+                .iter()
+                .find(|o| o.world.return_evidence == exit)
+                .ok_or(E::Unpaired)?;
+            let at = if before.cases().len() == 1 && posts.len() == 1 {
+                Boundary::Application(a.site)
+            } else {
+                Boundary::ApplicationWorld {
+                    site: a.site,
+                    case,
+                    outcome: ordinal,
+                }
+            };
+            (
+                before.cases().get(case).ok_or(E::Unpaired)?,
+                &posts[ordinal],
+                at,
+                formal,
+            )
+        } else {
+            let ([before], [after]) = (before.cases(), states[i].cases()) else {
+                return Err(E::Unpaired);
+            };
+            let o = t
+                .outcomes
+                .iter()
+                .find(|o| {
+                    o.alternative == a.instance.alternative
+                        && o.world.return_evidence == a.instance.return_evidence
+                })
+                .ok_or(E::Unpaired)?;
+            (before, after, Boundary::Application(a.site), o)
         };
         let op = &runtime
             .functions
@@ -441,25 +524,13 @@ pub(super) fn walk(
             args,
             results,
         };
-        let o = t
-            .outcomes
-            .iter()
-            .find(|o| {
-                o.alternative == a.instance.alternative
-                    && o.world.return_evidence == a.instance.return_evidence
-            })
-            .ok_or(E::Unpaired)?;
-        charge(
-            b,
-            1 + before.allocations().len() + before.values().len() + a.instance.resources.len(),
-        )?;
+        charge(b, 1 + before.allocations().len() + before.values().len())?;
+        let summary = verified[&callee].summary();
+        let transport = pair.recover(&t, o, summary, runtime.memory, a)?;
+        charge(b, transport.rows.len())?;
         match o.partition {
             Partition::Positions { .. } => {
-                let summary = verified[&callee].summary();
                 let proof = summary.graft.as_ref().ok_or(E::Unsupported)?;
-                if !boundary::matches_instance(summary, before, after, args, results, a.instance) {
-                    return Err(E::Unpaired);
-                }
                 match source {
                     Source::Linked(_) => {
                         if proof.exits.get(o.world.return_evidence).is_none() {
@@ -498,23 +569,18 @@ pub(super) fn walk(
         let mut output = snapshot(after)?;
         if matches!(source, Source::Linked(_)) && matches!(o.partition, Partition::Positions { .. })
         {
-            positions::check(&t, a, o, &input, &output, b)?;
+            positions::check(&t, &transport.actuals, o, &input, &output, b)?;
             before.closed_frame(after, b)?;
         }
-        let delta = bind(a, o, &pair, &mut input, &mut output, b)?;
+        let delta = bind(&transport, o, &pair, &mut input, &mut output, b)?;
         if matches!(sink, ledger::Sink::Gather(_)) {
             physical::initialized(before, &input, b)?;
             physical::initialized(after, &output, b)?;
         }
-        ledger::record(
-            sink,
-            Boundary::Application(a.site),
-            &mut input,
-            &output,
-            delta,
-            &BTreeSet::new(),
-            b,
-        )?;
+        ledger::record(sink, at, &mut input, &output, delta, &BTreeSet::new(), b)?;
+    }
+    if let Some(coverage) = coverage {
+        coverage.finish()?;
     }
     Ok(())
 }

@@ -10,6 +10,10 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod returns;
+pub(crate) use returns::retirement_returns;
+pub(super) use returns::{frozen_returns, segment_returns};
+
 /// Project finalized must facts and the independent canonical may-event journal.
 /// Event loss or an opaque call never becomes an empty write footprint.
 pub(crate) fn project(
@@ -98,21 +102,7 @@ pub(crate) fn project(
         std::borrow::Cow::Borrowed(cfg.function_entry_state())
     };
     let entry = &*entry_view;
-    let mut projector = Projector {
-        function,
-        path_parameters: abi
-            .parameters()
-            .iter()
-            .map(|binding| binding.parameter_slots().first().map(|slot| *slot as usize))
-            .collect(),
-        aliases: aliases(function),
-        result_aliases: BTreeMap::new(),
-        result_offset_aliases: BTreeMap::new(),
-        names: BTreeMap::new(),
-        loans: BTreeMap::new(),
-        stored_loans: BTreeMap::new(),
-        losses: BTreeSet::new(),
-    };
+    let mut projector = Projector::new(function, abi);
     for (index, parameter) in entry_block.parameters.iter().enumerate() {
         if let Some(value) = entry.value(parameter.id) {
             projector.discover(
@@ -131,22 +121,9 @@ pub(crate) fn project(
         }
     }
     projector.discover_stored_loans(entry, program.runtime().memory);
-    let inputs: Vec<ValueMapping> = entry_block
-        .parameters
-        .iter()
-        .enumerate()
-        .map(|(index, parameter)| ValueMapping {
-            coordinate: ValueReference {
-                epoch: ValueEpoch::Pre,
-                coordinate: ValueCoordinate::Parameter(index),
-            },
-            value: projector.value(
-                *entry.value(parameter.id).unwrap(),
-                Some(parameter.id),
-                entry,
-            ),
-        })
-        .collect();
+    let inputs = projector
+        .parameters(&entry_block.parameters, entry, ValueEpoch::Pre)
+        .ok_or(SummaryValidationError::Resource)?;
     let input_resources = projector.resources(entry, None);
     let input_shape = input_resources.iter().map(|r| r.name.clone()).collect();
     let input_names = projector.names.clone();
@@ -202,16 +179,16 @@ pub(crate) fn project(
     let mut alternatives: Vec<ReturnAlternative> = Vec::new();
     for (return_evidence, returned) in cfg.returns().iter().enumerate() {
         projector.names = input_names.clone();
-        if cfg.extraction.is_some() {
+        if cfg.extraction.is_some() || cfg.insertion.is_some() {
             let Some(AbstractProvenance::Known(id)) =
                 returned.values().first().copied().map(provenance)
             else {
                 return Err(SummaryValidationError::Resource);
             };
-            projector
-                .names
-                .entry(id)
-                .or_insert(ResourceName::InductiveChild { parameter: 0 });
+            cfg.segment_traces
+                .get(return_evidence)
+                .and_then(|trace| trace.bind_return(abi, &mut projector.names, id))
+                .ok_or(SummaryValidationError::Resource)?;
         }
         for value in returned.values() {
             let next = projector.fresh_index();
@@ -454,20 +431,8 @@ pub(crate) fn project(
                 .iter()
                 .map(|id| projector.scalar_origin(state.word_origin(*id)?))
                 .collect(),
-            post_inputs: entry_block
-                .parameters
-                .iter()
-                .enumerate()
-                .map(|(index, parameter)| {
-                    state.value(parameter.id).map(|value| ValueMapping {
-                        coordinate: ValueReference {
-                            epoch: ValueEpoch::Post,
-                            coordinate: ValueCoordinate::Parameter(index),
-                        },
-                        value: projector.value(*value, Some(parameter.id), state),
-                    })
-                })
-                .collect::<Option<Vec<_>>>()
+            post_inputs: projector
+                .parameters(&entry_block.parameters, state, ValueEpoch::Post)
                 .map(Knowledge::Known)
                 .unwrap_or(Knowledge::Unknown),
             resources,
@@ -769,7 +734,7 @@ fn conditional_borrow_world_matches(
         })
 }
 
-struct Projector<'a> {
+pub(super) struct Projector<'a> {
     function: &'a VirFunction,
     /// Nominal parameter anchors use logical ABI ordinals, while exported
     /// coordinates use physical VIR signature slots.
@@ -782,7 +747,155 @@ struct Projector<'a> {
     stored_loans: BTreeMap<crate::VirLoanId, ResourceName>,
     losses: BTreeSet<SummaryLoss>,
 }
-impl Projector<'_> {
+impl<'a> Projector<'a> {
+    pub(super) fn new(function: &'a VirFunction, abi: &VirAbiSignature) -> Self {
+        Self {
+            function,
+            path_parameters: abi
+                .parameters()
+                .iter()
+                .map(|binding| binding.parameter_slots().first().map(|slot| *slot as usize))
+                .collect(),
+            aliases: aliases(function),
+            result_aliases: BTreeMap::new(),
+            result_offset_aliases: BTreeMap::new(),
+            names: BTreeMap::new(),
+            loans: BTreeMap::new(),
+            stored_loans: BTreeMap::new(),
+            losses: BTreeSet::new(),
+        }
+    }
+
+    fn parameters(
+        &mut self,
+        parameters: &[crate::VirValue],
+        state: &ResourceState,
+        epoch: ValueEpoch,
+    ) -> Option<Vec<ValueMapping>> {
+        parameters
+            .iter()
+            .enumerate()
+            .map(|(index, parameter)| {
+                state.value(parameter.id).map(|value| ValueMapping {
+                    coordinate: ValueReference {
+                        epoch,
+                        coordinate: ValueCoordinate::Parameter(index),
+                    },
+                    value: self.value(*value, Some(parameter.id), state),
+                })
+            })
+            .collect()
+    }
+
+    // The caller supplies a physical substitution, never the summary's own
+    // names. Only the projected DTO can expose a proven sealed entry token.
+    pub(super) fn product_entry(
+        &mut self,
+        names: BTreeMap<AbstractAllocationId, ResourceName>,
+        state: &ResourceState,
+        params: &[crate::VirValue],
+        body: &FunctionSummary,
+    ) -> Option<()> {
+        self.names = names;
+        let mut rows = self.resources(state, None);
+        for row in &mut rows {
+            for slot in &mut row.payloads {
+                if let SummaryMovePath::Available { permission, .. } = &mut slot.state {
+                    if permission.availability != PermissionAvailability::Consumed {
+                        return None;
+                    }
+                    permission.availability = PermissionAvailability::Available;
+                }
+            }
+        }
+        (rows == body.input_resources
+            && self.parameters(params, state, ValueEpoch::Pre)? == body.inputs
+            && self.losses.is_empty())
+        .then_some(())
+    }
+
+    fn returned_values(
+        &mut self,
+        before: &ResourceState,
+        exit: &crate::verifier::FunctionReturnState,
+        world: &ReturnWorld,
+    ) -> Option<()> {
+        let state = exit.state();
+        let block = self.function.blocks.iter().find(|b| b.id == exit.block())?;
+        let VirTerminator::Return { values } = &block.terminator.terminator else {
+            return None;
+        };
+        // An entry-cell equation can exclude this entire exit at a later
+        // call, so the interval alone is not a complete result projection.
+        if values.len() != world.values.len()
+            || exit.values().len() != values.len()
+            || !values
+                .iter()
+                .map(|id| self.scalar_origin(state.word_origin(*id)?))
+                .eq(world.value_origins.iter().cloned())
+            || !values
+                .iter()
+                .map(|id| self.bool_origin(state.bool_origin(*id)?))
+                .eq(world.bool_value_origins.iter().cloned())
+        {
+            return None;
+        }
+        for (index, ((id, value), slot)) in values
+            .iter()
+            .zip(exit.values())
+            .zip(&world.values)
+            .enumerate()
+        {
+            if slot.coordinate.epoch != ValueEpoch::Post
+                || slot.coordinate.coordinate != ValueCoordinate::Result(index)
+                || before.value(*id) != Some(value)
+                || self.value(*value, Some(*id), state) != slot.value
+            {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    pub(super) fn product_exit(
+        &mut self,
+        names: BTreeMap<AbstractAllocationId, ResourceName>,
+        cfg: &FunctionCfgAnalysis,
+        before: &ResourceState,
+        binding: &SummaryBinding,
+        outcome: &transition::Outcome<'_>,
+    ) -> Option<()> {
+        let memory = binding.unit.implementation.runtime().memory;
+        self.names = names;
+        let state = outcome.exit.state();
+        let world = outcome.world;
+        let params = &self
+            .function
+            .blocks
+            .iter()
+            .find(|b| b.id == self.function.entry)?
+            .parameters;
+        self.returned_values(before, outcome.exit, world)?;
+        let post = self
+            .parameters(params, state, ValueEpoch::Post)
+            .map(Knowledge::Known)
+            .unwrap_or(Knowledge::Unknown);
+        let guard = self.guard(state);
+        self.losses.remove(&SummaryLoss::GuardProjection);
+        (post == world.post_inputs
+            && guard == outcome.guard
+            && self.resources(state, Some(memory)) == world.resources
+            && links::observe(
+                state,
+                memory,
+                &self.names,
+                binding.config.max_summary_evidence,
+            ) == world.links
+            && self.effects(&cfg.summary_events, &BTreeSet::new()).0 == world.effects
+            && self.losses.is_empty())
+        .then_some(())
+    }
+
     fn discover_stored_loans(&mut self, entry: &ResourceState, memory: &crate::VirMemorySchema) {
         for (storage, name) in &self.names {
             let ResourceName::Input {

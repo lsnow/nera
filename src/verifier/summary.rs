@@ -19,6 +19,7 @@ pub use extraction::ExtractionSummary;
 pub(crate) use extraction::authorized as authorized_extraction;
 pub(super) mod inductive;
 mod instantiate;
+pub(in crate::verifier) use instantiate::fresh_id;
 pub(super) mod links;
 pub use inductive::{InductiveInput, InductiveReturn, InductiveSummary};
 pub(crate) use inductive::{SegmentExit, TreeExit};
@@ -49,11 +50,11 @@ use crate::{
 };
 use std::{fmt, sync::Arc};
 
-pub(crate) use projection::project;
+pub(crate) use projection::{project, retirement_returns};
 pub use validate::SummaryValidationError;
 
-pub const SUMMARY_SCHEMA_VERSION: u32 = 232;
-pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v232";
+pub const SUMMARY_SCHEMA_VERSION: u32 = 246;
+pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v246";
 
 /// Private only. Four probes cover all occupancies of the two observed
 /// positions. Untouched subpackages never enter the physical result ABI.

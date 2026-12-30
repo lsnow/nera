@@ -87,7 +87,7 @@ pub(super) fn refine(
             let id = component.members[0];
             let function = runtime.functions.iter().find(|f| f.id == id)?;
             let mut result = analyze_one(program, id, contracts, config, &registry, unit).ok()?;
-            registry.close(&function.name, &mut result.summary);
+            registry.close(&function.name, &mut result.summary, &result.cfg);
             replay.insert(id, result);
         }
         if runtime

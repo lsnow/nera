@@ -13,10 +13,9 @@ impl PredicateDefinition {
     }
 }
 
+#[cfg(test)]
 impl PredicateInstance {
-    // A change of order or declaration is a new proof of the entire group,
-    // not a coercion. Exclude hidden witnesses, stored owners, lending and
-    // nonuniform layouts. No old facts survive as premises of the new fold.
+    // Historical uniform-layout admission for the repartition oracle.
     pub(super) fn can_relink_to(&self, next: &PredicateDefinition) -> bool {
         let old = &self.definition;
         !self.folded
@@ -32,17 +31,6 @@ impl PredicateInstance {
                 .linked_types
                 .iter()
                 .all(|t| Some(t) == old.linked_types.first())
-    }
-
-    pub(super) fn same_owner_group(&self, new: &[SealedResource]) -> bool {
-        self.resources.first() == new.first()
-            && self.resources.len() == new.len()
-            && self.resources.iter().all(|r| {
-                r.permission.authority() == PermissionAuthority::Owner
-                    && r.carrier.is_some()
-                    && r.storage.is_none()
-                    && new.contains(r)
-            })
     }
 }
 

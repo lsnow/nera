@@ -55,6 +55,49 @@ impl U64Interval {
         self.lower <= value && value <= self.upper
     }
 
+    /// Candidate cells for `pivot op rhs`, with `rhs` in this interval.
+    /// A boundary is a start, not a value to subtract in the word domain.
+    pub(in crate::verifier) fn comparison_cells(
+        self,
+        pivot: u64,
+        op: VirIntegerPredicate,
+    ) -> Vec<Self> {
+        use VirIntegerPredicate::*;
+        let mut cells = Vec::with_capacity(3);
+        let mut lower = self.lower;
+        let mut cut = |start| {
+            if lower < start && start <= self.upper {
+                cells.push(Self {
+                    lower,
+                    upper: start - 1,
+                });
+                lower = start;
+            }
+        };
+        if matches!(op, Equal | NotEqual | LessOrEqual | GreaterThan) {
+            cut(pivot);
+        }
+        if matches!(op, Equal | NotEqual | LessThan | GreaterOrEqual)
+            && let Some(next) = pivot.checked_add(1)
+        {
+            cut(next);
+        }
+        cells.push(Self {
+            lower,
+            upper: self.upper,
+        });
+        cells
+    }
+
+    /// Check the supplied cover independently of any choice of pivots.
+    pub(in crate::verifier) fn partitioned_by(self, cells: &[Self]) -> bool {
+        cells.first().is_some_and(|r| r.lower == self.lower)
+            && cells.last().is_some_and(|r| r.upper == self.upper)
+            && cells
+                .windows(2)
+                .all(|pair| pair[0].upper.checked_add(1) == Some(pair[1].lower))
+    }
+
     /// Least interval containing both inputs.
     #[must_use]
     pub fn join(self, other: Self) -> Self {
