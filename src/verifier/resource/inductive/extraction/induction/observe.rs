@@ -6,15 +6,20 @@ use crate::verifier::{PathCondition, summary::audit::ResourceSubstitution};
 use step::Node;
 mod selection;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::verifier) struct Trace {
     // Nonempty direct suffix, then (only for selection on that suffix)
     // whether its own successor is nonempty. None is not a false test.
     occupied: bool,
+    // Observed from actual pre-load cells, separately from entry slots.
+    prefix: word::Prefix<Node>,
     // From the actual result, in reservation order. The first reservation
     // can be an ABI envelope rather than an in-memory link.
     pub(in crate::verifier::resource::inductive::extraction) transport: Vec<Node>,
-    links: [VirFieldId; 2],
+    pub(in crate::verifier::resource::inductive::extraction) links: [VirFieldId; 2],
     next: Option<bool>,
     pub visits: Vec<(VirBlockId, usize)>,
     pub stores: Vec<Store>,
@@ -40,11 +45,33 @@ impl Trace {
         &self,
         node: Node,
     ) -> Option<bool> {
-        match node {
-            Node::Root => Some(self.occupied),
-            Node::Child => self.next,
-            _ => None,
+        Some(self.prefix.read(node)?.is_some())
+    }
+
+    // Reconcile the access order and actual loaded links with the original
+    // reservations. Occupancy alone must never supply an unread edge.
+    fn input(&self, inverse: bool) -> Option<&[Node]> {
+        use Node::*;
+        let mut required = word::Prefix::new(Root);
+        for &((write, owner, field), _) in &self.accesses {
+            if write || field != self.links[0] {
+                continue;
+            }
+            let next = match owner {
+                Root => self.occupied.then_some(if inverse { Rest } else { Child }),
+                Child if !inverse => self.next?.then_some(Rest),
+                _ => return None,
+            };
+            required.record(owner, next)?;
         }
+        if required != self.prefix
+            || self.successor(Root)? != self.occupied
+            || self.next.is_some() != (!inverse && self.occupied)
+            || self.successor(Child) != self.next
+        {
+            return None;
+        }
+        Some(self.prefix.names())
     }
 
     pub(in crate::verifier) fn occupied(&self) -> bool {
@@ -135,11 +162,7 @@ impl Trace {
         {
             return None;
         }
-        let mut spine = vec![Node::Root];
-        if suffix {
-            spine.push(Node::Rest);
-        }
-        let cut = Cut::recover(&spine, &[Node::Child], &self.transport)?;
+        let cut = Cut::recover(self.input(true)?, &[Node::Child], &self.transport)?;
         let expected = step::Boundary::insertion(suffix, cut)?;
         if self.accesses.iter().any(|&((write, owner, field), _)| {
             !write && (owner != Node::Root || field != self.links[0])
@@ -214,6 +237,7 @@ impl Path {
         };
         Some(Trace {
             occupied,
+            prefix: word::Prefix::new(Node::Root),
             transport: vec![],
             links: [self.layout.forward, self.layout.backward],
             next,
@@ -365,8 +389,46 @@ impl Path {
         } else {
             return None;
         };
+        if trace.cut.is_some() {
+            let incidence = (role == Node::Root && field == self.layout.forward)
+                || (role == Node::Child && field == self.layout.backward);
+            if write || !incidence || !self.linked(self.root, self.member)? {
+                return None;
+            }
+        } else if !write && field == self.layout.backward {
+            let parent = match role {
+                Node::Child => self.root,
+                Node::Rest => self.member,
+                _ => return None,
+            };
+            if self.inverse || !self.linked(parent, owner)? {
+                return None;
+            }
+        }
+        if !write && field == self.layout.forward {
+            let ptr = self
+                .state
+                .allocation(owner)?
+                .address_content(range, access)?;
+            let next = if ptr.is_exact_null() {
+                None
+            } else {
+                let target = id(ptr.provenance())?;
+                if ptr != self.address(target) || self.state.allocation(target).is_none() {
+                    return None;
+                }
+                Some(if target == self.member {
+                    Node::Child
+                } else if target == REST {
+                    Node::Rest
+                } else {
+                    return None;
+                })
+            };
+            trace.prefix.record(role, next)?;
+        }
         let input = |i: usize| Some(*abi.parameters().get(i)?.parameter_slots().first()? as usize);
-        let resource = if owner == self.root || (self.case.is_none() && owner == self.member) {
+        let resource = if owner == self.root || (self.inverse && owner == self.member) {
             ResourceName::Input {
                 parameter: input(usize::from(owner != self.root))?,
                 payload_offsets: vec![],
@@ -452,7 +514,50 @@ impl Path {
         {
             return None;
         }
+        // Independently check the entire surviving head and every old
+        // suffix alias. The child itself is not a replacement allocation.
+        let mut head = before.allocation(child)?.clone();
+        if detached {
+            head.forget_scalar_contents(self.forward);
+        }
+        if self.state.allocation(child)? != &head || self.slots.len() != 1 {
+            return None;
+        }
+        for (&key, &value) in before.values() {
+            if key == *p {
+                continue;
+            }
+            let expected = match value {
+                AbstractValue::Pointer(ptr)
+                    if detached && ptr.provenance() == AbstractProvenance::Known(REST) =>
+                {
+                    crate::verifier::transfer::unknown_value(VirType::Pointer {
+                        access: ptr.memory_access()?,
+                    })
+                }
+                _ => value,
+            };
+            if self.state.value(key)? != &expected {
+                return None;
+            }
+        }
+        if self.state.values().len() != before.values().len().checked_add(results.len())? {
+            return None;
+        }
+        self.check_forest()?;
         let exposed = if detached {
+            // The wrapper edge conveys an owner, not a memory link. Check
+            // the separate member now, even if it is never read by the body.
+            for range in [self.forward, self.backward] {
+                if !self
+                    .state
+                    .allocation(result)?
+                    .address_content(range, self.layout.raw)?
+                    .is_exact_null()
+                {
+                    return None;
+                }
+            }
             if self.state.allocation(REST).is_some()
                 || self.slots.get(&result) != Some(&token)
                 || before.allocation(result).is_some()

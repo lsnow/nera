@@ -213,6 +213,126 @@ fn standalone_provider_checks_source_field_names_without_strengthening_the_inter
 }
 
 #[test]
+fn observed_prefix_preserves_each_original_context_at_shared_take_and_insert_returns() {
+    let lib = shared_insert(&returned_edge(&reread_frame(&shared_take(RELOCATE))));
+    let provider = CompilerSession::new(db(&[("relocate", &lib)]), Default::default()).unwrap();
+    let signed = provider.verify_provider("relocate").unwrap();
+    let v = rehome(&lib, REHOME_MATCH).verify("rehome").unwrap();
+    for (name, public, local) in [
+        (
+            "take",
+            SequenceSpec::first_internal(Selector::Field("key")),
+            SequenceSpec::first_internal(key(&v)),
+        ),
+        (
+            "insert",
+            SequenceSpec::after_root(),
+            SequenceSpec::after_root(),
+        ),
+    ] {
+        let report = provider
+            .verify_provider_sequence(&signed, name, public.clone(), &mut LogicBudget::default())
+            .unwrap();
+        let full = prove(&v, name, &local);
+        assert!(
+            report
+                .equations
+                .iter()
+                .all(|e| e.site == report.equations[0].site)
+        );
+        assert_eq!(report.decompositions, full.decompositions);
+        for i in 0..report.equations.len() {
+            for j in 0..i {
+                assert_ne!(report.decompositions[i], report.decompositions[j]);
+            }
+        }
+        let mut short = LogicBudget::default();
+        short
+            .charge(MAX_SUBSTITUTION_NODES - report.logic_steps + 1)
+            .unwrap();
+        assert_eq!(
+            provider.verify_provider_sequence(&signed, name, public, &mut short),
+            Err(SequenceError::Replay(ExtractionFailure::Budget))
+        );
+    }
+}
+
+#[test]
+fn returned_edge_round_trip_is_not_an_extra_link_in_either_sequence() {
+    for src in [
+        returned_edge(RELOCATE),
+        returned_edge(&reread_frame(&shared_take(RELOCATE))),
+    ] {
+        let v = rehome(&src, REHOME_MATCH).verify("rehome").unwrap();
+        assert!(v.is_checked());
+        extraction(&v, "take", key(&v));
+    }
+    let lib = returned_edge(ENCLOSED);
+    let s = CompilerSession::new(db(&[("enclosed", &lib)]), Default::default()).unwrap();
+    let p = s.verify_provider("enclosed").unwrap();
+    let r = s
+        .verify_provider_sequence(
+            &p,
+            "take",
+            SequenceSpec::first_internal(Selector::Address),
+            &mut LogicBudget::default(),
+        )
+        .unwrap();
+    assert_eq!(r.equations.len(), 5);
+}
+
+#[test]
+fn strict_frame_checks_the_same_word_and_address_sequences_after_recursion() {
+    for src in [
+        reread_frame(RELOCATE),
+        reread_frame(&read_predecessor(&shared_take(RELOCATE))),
+    ] {
+        let v = rehome(&src, REHOME_MATCH).verify("rehome").unwrap();
+        assert!(v.is_checked());
+        extraction(&v, "take", key(&v));
+    }
+    let lib = reread_frame(ENCLOSED);
+    let session = CompilerSession::new(db(&[("enclosed", &lib)]), Default::default()).unwrap();
+    let p = session.verify_provider("enclosed").unwrap();
+    let spec = SequenceSpec::first_internal(Selector::Address);
+    let r = session
+        .verify_provider_sequence(&p, "take", spec, &mut LogicBudget::default())
+        .unwrap();
+    assert_eq!(r.equations.len(), 5);
+}
+
+#[test]
+fn demanded_inputs_preserve_both_sequence_policies_with_an_observed_predecessor() {
+    let lib = read_predecessor(RELOCATE);
+    for src in [
+        lib.clone(),
+        lib.replace("let a=item.prev;", "let saved=root.next; let a=item.prev;"),
+        lib.replace("let a=item.prev;", "")
+            .replace("if item.key==key {", "if item.key==key { let a=item.prev;"),
+        lib.replace(
+            "let next=detach_owner(item,right);",
+            "let next=detach_owner(item,right); let original=next.prev;",
+        ),
+    ] {
+        let v = rehome(&src, REHOME_MATCH).verify("rehome").unwrap();
+        assert!(v.is_checked());
+        extraction(&v, "take", key(&v));
+    }
+    let lib = read_predecessor(ENCLOSED);
+    let s = CompilerSession::new(db(&[("enclosed", &lib)]), Default::default()).unwrap();
+    let p = s.verify_provider("enclosed").unwrap();
+    let report = s
+        .verify_provider_sequence(
+            &p,
+            "take",
+            SequenceSpec::first_internal(Selector::Address),
+            &mut LogicBudget::default(),
+        )
+        .unwrap();
+    assert_eq!(report.equations.len(), 5);
+}
+
+#[test]
 fn demanded_branches_preserve_first_internal_only_for_the_real_comparison() {
     for lib in [
         early_comparison(RELOCATE),
@@ -265,6 +385,32 @@ fn ordered_word_selection_does_not_prove_first_equal_even_on_a_coincident_hit() 
             ),
             Err(SequenceError::Unsupported)
         );
+    }
+}
+
+#[test]
+fn consumed_comparison_alone_justifies_the_sequence_even_with_an_ordered_decoy() {
+    for (bit, op, actual, unused) in [
+        ("by_rank", "==", "rank", "key"),
+        ("by_key", "==", "key", "rank"),
+        ("by_key", ">=", "key", "rank"),
+    ] {
+        let lib = two_comparisons(bit, op);
+        let s = CompilerSession::new(db(&[("relocate", &lib)]), Default::default()).unwrap();
+        let signed = s.verify_provider("relocate").unwrap();
+        for field in [actual, unused] {
+            let result = s.verify_provider_sequence(
+                &signed,
+                "take",
+                SequenceSpec::first_internal(Selector::Field(field)),
+                &mut LogicBudget::default(),
+            );
+            if field == actual {
+                assert_eq!(result.unwrap().equations.len(), 5);
+            } else {
+                assert!(matches!(result, Err(SequenceError::Selector { .. })));
+            }
+        }
     }
 }
 

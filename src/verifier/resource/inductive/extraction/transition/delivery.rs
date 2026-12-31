@@ -137,13 +137,16 @@ pub(crate) fn check_delivery(
     after: &ResourceState,
     args: &[VirValueId],
     results: &[VirValue],
-    partition: Partition,
+    (body, partition): (&crate::verifier::summary::FunctionSummary, Partition),
     observed: &WorldInstantiation,
     budget: &mut LogicBudget,
 ) -> Result<(), Error> {
     let ([pointer, permission, rest @ ..], [out, token]) = (args, results) else {
         return Err(Error::Profile);
     };
+    if crate::verifier::summary::transition::direct_world(body, observed) != Some(partition) {
+        return Err(Error::Profile);
+    }
     let binding = PredicateBinding {
         pointer: *pointer,
         permission: *permission,
@@ -260,7 +263,7 @@ pub(crate) fn check_delivery(
         separate: detached,
         state: post,
     };
-    let at = if let Partition::Selection { case, .. } = partition {
+    let at = if let Partition::Selection { .. } = partition {
         let selected = if detached.is_some() {
             Some(
                 input
@@ -275,9 +278,32 @@ pub(crate) fn check_delivery(
         } else {
             None
         };
-        if Some(case) != Case::at(input.len(), selected) {
+        // Recheck the particular cell against the actual closed spine.
+        // Neither a diagnostic substitution nor the outer case identifies
+        // a deeper original, even if every public effect agrees.
+        let proof = body.extraction.as_ref().ok_or(Error::Profile)?;
+        let [selector] = rest else {
+            return Err(Error::Profile);
+        };
+        if before.value(*selector) != after.value(*selector)
+            || !proof.plan.covers_cases(&proof.exits)
+        {
             return Err(Error::Profile);
         }
+        let members = input
+            .iter()
+            .map(|n| Ok(step_of(n)?.pointer))
+            .collect::<Result<Vec<_>, Error>>()?;
+        proof
+            .plan
+            .confirms(
+                before,
+                *before.value(*selector).ok_or(Error::Profile)?,
+                members.into_iter(),
+                selected.unwrap_or(0),
+                observed.return_evidence,
+            )
+            .ok_or(Error::Profile)?;
         selected
     } else {
         if detached.is_some()
@@ -289,7 +315,14 @@ pub(crate) fn check_delivery(
         {
             return Err(Error::Profile);
         }
-        Some(originals.placement(delivered)?.left)
+        let actual = originals.placement(delivered)?;
+        let proof = body.insertion.as_ref().ok_or(Error::Profile)?;
+        if !proof.covers_suffix()
+            || proof.plan.expand(observed.return_evidence, input.len()) != Some(actual)
+        {
+            return Err(Error::Profile);
+        }
+        Some(actual.left)
     };
     originals.verify(delivered, at, budget)?;
     let reservation = if item.is_some() {

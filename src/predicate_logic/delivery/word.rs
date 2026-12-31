@@ -29,6 +29,23 @@ impl Cut {
         })
     }
 
+    /// A single original between two nonempty contexts. Check the entire
+    /// submitted domain before using its coordinates to build an equation.
+    pub(crate) fn interior<T>(self, input: &[T]) -> Option<&T> {
+        if self.left == 0
+            || self.right == 0
+            || self.middle != 1
+            || self
+                .left
+                .checked_add(self.middle)?
+                .checked_add(self.right)?
+                != input.len()
+        {
+            return None;
+        }
+        input.get(self.left)
+    }
+
     /// Positions of the old leaves in the joint product (A · C) * B.
     pub(crate) fn split(self) -> Equation {
         let Self {
@@ -56,6 +73,107 @@ impl Cut {
             .chain((left..left + right).map(|i| (0, i)))
             .collect();
         Equation { sources }
+    }
+}
+
+/// First reads of a separated spine. The last exposed operand is opaque
+/// until its own successor has actually been observed, even if it is the
+/// only operand. This is an order witness, never authority to dereference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Prefix<T> {
+    names: Vec<T>,
+    closed: bool,
+}
+
+impl<T: Copy + Eq> Prefix<T> {
+    pub(crate) fn new(root: T) -> Self {
+        Self {
+            names: vec![root],
+            closed: false,
+        }
+    }
+
+    pub(crate) fn names(&self) -> &[T] {
+        &self.names
+    }
+    pub(crate) fn closed(&self) -> bool {
+        self.closed
+    }
+
+    // Outer None: unread. Inner None: observed the end.
+    pub(crate) fn read(&self, owner: T) -> Option<Option<T>> {
+        let i = self.names.iter().position(|&x| x == owner)?;
+        let next = self.names.get(i + 1).copied();
+        (next.is_some() || self.closed).then_some(next)
+    }
+
+    pub(crate) fn record(&mut self, owner: T, next: Option<T>) -> Option<()> {
+        if let Some(old) = self.read(owner) {
+            return (old == next).then_some(());
+        }
+        if self.names.last()? != &owner {
+            return None;
+        }
+        match next {
+            Some(n) if self.names.contains(&n) => return None,
+            Some(n) => self.names.push(n),
+            None => self.closed = true,
+        }
+        Some(())
+    }
+}
+
+/// Substitution for two successive, nonempty Step applications. The first
+/// head stays in the frame; the second owns its entire continuation. This
+/// describes the binding only, not a permission to call or to unfold it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Strict<T> {
+    pub parent: T,
+    pub child: T,
+    pub tail: T,
+}
+
+impl<T: Copy + Eq> Strict<T> {
+    pub(crate) fn bind(parent: T, next: impl Fn(T) -> Option<T>) -> Option<Self> {
+        let child = next(parent)?;
+        let tail = next(child)?;
+        (parent != child && parent != tail && child != tail).then_some(Self {
+            parent,
+            child,
+            tail,
+        })
+    }
+
+    /// Re-close a strict application under its untouched prefix. On a
+    /// changed result the old tail is existentially hidden, not dropped:
+    /// it may contain the returned member. Keep the direct head opaque.
+    /// The result name must be fresh *in this view*, not a new allocation.
+    pub(crate) fn reclose(self, input: &[T], returned: T) -> Option<&[T]> {
+        let (tail, prefix) = input.split_last()?;
+        let frame = prefix.strip_suffix(&[self.parent, self.child])?;
+        if *tail != self.tail
+            || self.parent == self.child
+            || prefix.contains(tail)
+            || frame.iter().any(|&x| x == self.parent || x == self.child)
+        {
+            return None;
+        }
+        if returned == self.child {
+            Some(input)
+        } else {
+            (!input.contains(&returned)).then_some(prefix)
+        }
+    }
+
+    pub(crate) fn map<U: Copy + Eq>(self, f: impl Fn(T) -> U) -> Option<Strict<U>> {
+        let parent = f(self.parent);
+        let child = f(self.child);
+        let tail = f(self.tail);
+        (parent != child && parent != tail && child != tail).then_some(Strict {
+            parent,
+            child,
+            tail,
+        })
     }
 }
 
@@ -113,6 +231,78 @@ pub(crate) fn expose<T: Copy + Ord>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn observed_prefix_never_conflates_an_unread_successor_with_a_closed_end() {
+        let mut p = Prefix::new(0);
+        for i in 0..32 {
+            assert_eq!(p.read(i), None);
+            let old = p.clone();
+            for n in 0..=i {
+                assert!(p.record(i, Some(n)).is_none());
+            }
+            assert!(p.record(i + 1, None).is_none());
+            assert_eq!(p, old);
+            p.record(i, Some(i + 1)).unwrap();
+            assert!(p.record(i, None).is_none());
+            assert_eq!(p.read(i), Some(Some(i + 1)));
+        }
+        p.record(32, None).unwrap();
+        let closed = p.clone();
+        for i in (0..=32).rev() {
+            p.record(i, (i < 32).then_some(i + 1)).unwrap();
+            assert!(p.record(i, Some(33)).is_none());
+        }
+        assert_eq!(p, closed);
+        assert_eq!(p.names(), (0..=32).collect::<Vec<_>>());
+        assert!(p.closed());
+    }
+
+    #[test]
+    fn returned_edge_recloses_only_the_bound_tail_and_preserves_an_arbitrary_prefix() {
+        for len in 3..=32 {
+            let input: Vec<usize> = (0..len).collect();
+            for head in 0..len {
+                let binding = Strict::bind(head, |n| Some(n + 1)).unwrap();
+                for result in 0..=len {
+                    let expected = match (head == len - 3, result) {
+                        (true, i) if i == len - 2 => Some(input.as_slice()),
+                        (true, i) if i == len => Some(&input[..len - 1]),
+                        _ => None,
+                    };
+                    assert_eq!(binding.reclose(&input, result), expected);
+                }
+                let cut = Cut {
+                    left: head,
+                    middle: 1,
+                    right: len - head - 1,
+                };
+                assert_eq!(
+                    cut.interior(&input).copied(),
+                    (head != 0 && head < len - 1).then_some(head)
+                );
+                for bad in [
+                    Cut {
+                        left: usize::MAX,
+                        ..cut
+                    },
+                    Cut { middle: 2, ..cut },
+                    Cut {
+                        right: usize::MAX,
+                        ..cut
+                    },
+                ] {
+                    assert_eq!(bad.interior(&input), None);
+                }
+            }
+            let bound = Strict::bind(len - 3, |n| Some(n + 1)).unwrap();
+            for i in 0..len - 1 {
+                let mut wrong = input.clone();
+                wrong.swap(i, len - 1);
+                assert!(bound.reclose(&wrong, len).is_none());
+            }
+        }
+    }
+
     #[test]
     fn renewal_follows_tail_and_predecessor_not_the_number_of_edited_leaves() {
         // Compare with a local dependency recurrence on every pair of

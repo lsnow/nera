@@ -168,12 +168,88 @@ pub fn two_words(field: &str) -> String {
     )
 }
 
+// Both comparisons execute before the terminal test. The selected bit
+// crosses a block boundary; neither evaluation order nor equality wins.
+#[allow(dead_code)]
+pub fn two_comparisons(condition: &str, rank_op: &str) -> String {
+    two_words("key")
+        .replace(
+            "let right=item.next;",
+            &format!(
+                "let by_key=item.key==key; let by_rank=item.rank{rank_op}key; let right=item.next;"
+            ),
+        )
+        .replace(
+            "let k=item.key; let r=item.rank;\n    if k==key {",
+            &format!("if {condition} {{"),
+        )
+}
+
 // A second, physically disjoint four-node chain already contains a match.
 pub fn matching_destination() -> String {
     let (prefix, factories) = RELOCATE.split_once("pub fn create()").unwrap();
     let (create, rest) = factories.split_once("pub fn empty()").unwrap();
     let (_, operations) = rest.split_once("pub fn take(").unwrap();
     format!("{prefix}pub fn create(){create}pub fn empty(){create}pub fn take({operations}")
+}
+
+// Inspect the surviving child's incoming edge only after its ownership
+// returns. On a hit, use the address to unpack an already attached root.
+pub fn returned_edge(lib: &str) -> String {
+    let (prefix, body) = lib.split_once("fn take(").unwrap();
+    let (body, rest) = body.split_once("\n}").unwrap();
+    let holder = if body.contains("let mut output=root;") {
+        "output"
+    } else {
+        "root"
+    };
+    let miss = format!("attach_owner({holder},answer);");
+    let hit = format!("attach_owner({holder},rest);");
+    let packed = format!("attach_owner(answer,{holder});");
+    assert!(body.contains(&miss) && body.contains(&hit) && body.contains(&packed));
+    let body = body
+        .replace(&miss, &format!("let parent=answer.prev; {miss}"))
+        .replace(&hit, &format!("let back=rest.prev; {hit}"))
+        .replace(
+            &packed,
+            &format!("{packed} let again=detach_owner(answer,back); attach_owner(answer,again);"),
+        );
+    format!("{prefix}fn take({body}\n}}{rest}")
+}
+
+// Recover the child address from the retained parent's field, not a copy
+// saved before recursion. The owner must still come from the result.
+pub fn reread_frame(lib: &str) -> String {
+    let (prefix, body) = lib.split_once("fn take(").unwrap();
+    let (body, rest) = body.split_once("\n}").unwrap();
+    let holder = if body.contains("let mut output=root;") {
+        "output"
+    } else {
+        "root"
+    };
+    assert!(body.contains("addr==middle") && body.contains("detach_owner(answer,middle)"));
+    let body = body
+        .replace(
+            "let addr=&raw mut *answer;",
+            &format!("let anchor={holder}.next; let addr=&raw mut *answer;"),
+        )
+        .replace("addr==middle", "addr==anchor")
+        .replace("detach_owner(answer,middle)", "detach_owner(answer,anchor)");
+    format!("{prefix}fn take({body}\n}}{rest}")
+}
+
+// Obtain the store value through the declared predecessor of the actual
+// child. No saved raw address of the parent is available in this version.
+pub fn read_predecessor(lib: &str) -> String {
+    let (prefix, body) = lib.split_once("fn take(").unwrap();
+    let (body, rest) = body.split_once("\n}").unwrap();
+    assert!(body.contains("let a=&raw mut *root;") && body.contains("next.prev=a;"));
+    let body = body.replace("let a=&raw mut *root;", "").replacen(
+        "let right=item.next;",
+        "let a=item.prev; let right=item.next;",
+        1,
+    );
+    format!("{prefix}fn take({body}\n}}{rest}")
 }
 
 // The comparison is real even on the terminal child. Only a later

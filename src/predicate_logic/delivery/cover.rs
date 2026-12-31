@@ -58,44 +58,60 @@ pub(crate) fn complete<K: Copy + Ord>(
     remaining == 0
 }
 
+/// The leaf retains the supplied row ordinal, not an encoding of the
+/// answers. Forks can be suspended until a later result is available.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Branch<K> {
+    Leaf(usize),
+    Fork(K, [usize; 2]),
+}
+
+pub(crate) struct Tree<K>(Vec<Branch<K>>);
+
+impl<K: Copy> Tree<K> {
+    pub(crate) fn at(&self, index: usize) -> Option<Branch<K>> {
+        self.0.get(index).copied()
+    }
+}
+
 /// Check an adaptive binary partition from *observed* question paths.
 /// The next question may differ between branches but not between witnesses
 /// with the same prefix. Both answers must be present. A leaf consumes its
 /// entire prefix: neither duplicates nor extensions can use it again.
 /// Callers must independently bind each question and answer to its source.
-pub(crate) fn branches<K: Copy + Eq>(
+pub(crate) fn tree<K: Copy + Eq>(
     paths: impl IntoIterator<Item = impl IntoIterator<Item = (K, bool)>>,
-) -> bool {
-    enum Node<K> {
-        Empty,
-        Leaf,
-        Fork(K, usize), // adjacent negative and positive children
-    }
-    let mut nodes = vec![Node::Empty];
-    for path in paths {
+) -> Option<Tree<K>> {
+    let mut nodes = vec![None];
+    for (ordinal, path) in paths.into_iter().enumerate() {
         let mut at = 0;
         for (depth, (key, answer)) in path.into_iter().enumerate() {
             if depth >= MAX_LOGIC_PARAMETERS {
-                return false;
+                return None;
             }
-            let base = match nodes[at] {
-                Node::Empty if nodes.len() < 2 * MAX_SUBSTITUTION_NODES - 1 => {
-                    let first = nodes.len();
-                    nodes[at] = Node::Fork(key, first);
-                    nodes.extend([Node::Empty, Node::Empty]);
-                    first
+            let arms = match nodes[at] {
+                None if nodes.len() < 2 * MAX_SUBSTITUTION_NODES - 1 => {
+                    let arms = [nodes.len(), nodes.len() + 1];
+                    nodes[at] = Some(Branch::Fork(key, arms));
+                    nodes.extend([None, None]);
+                    arms
                 }
-                Node::Fork(actual, first) if actual == key => first,
-                _ => return false,
+                Some(Branch::Fork(actual, arms)) if actual == key => arms,
+                _ => return None,
             };
-            at = base + usize::from(answer);
+            at = arms[usize::from(answer)];
         }
-        if !matches!(nodes[at], Node::Empty) {
-            return false;
+        if nodes[at].replace(Branch::Leaf(ordinal)).is_some() {
+            return None;
         }
-        nodes[at] = Node::Leaf;
     }
-    nodes.iter().all(|n| !matches!(n, Node::Empty))
+    nodes.into_iter().collect::<Option<Vec<_>>>().map(Tree)
+}
+
+pub(crate) fn branches<K: Copy + Eq>(
+    paths: impl IntoIterator<Item = impl IntoIterator<Item = (K, bool)>>,
+) -> bool {
+    tree(paths).is_some()
 }
 
 /// Independent positions are keyed by the whole coordinate, not a field
@@ -181,6 +197,39 @@ pub(crate) fn select<T: Eq>(rows: impl IntoIterator<Item = T>, actual: T) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consumed_comparison_tree_preserves_leaf_ordinals_in_every_order() {
+        let rows = [
+            vec![(3, false)],
+            vec![(3, true), (7, false)],
+            vec![(3, true), (7, true)],
+        ];
+        for a in 0..3 {
+            for b in 0..3 {
+                for c in 0..3 {
+                    let order = [a, b, c];
+                    let t = tree(order.map(|i| rows[i].iter().copied()));
+                    if a == b || b == c || a == c {
+                        assert!(t.is_none());
+                        continue;
+                    }
+                    let t = t.unwrap();
+                    for (i, r) in order.into_iter().enumerate() {
+                        let mut cursor = 0;
+                        for &(key, value) in &rows[r] {
+                            let Some(Branch::Fork(actual, arms)) = t.at(cursor) else {
+                                panic!()
+                            };
+                            assert_eq!(key, actual);
+                            cursor = arms[usize::from(value)];
+                        }
+                        assert_eq!(t.at(cursor), Some(Branch::Leaf(i)));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn demanded_branches_agree_only_until_the_first_different_answer() {

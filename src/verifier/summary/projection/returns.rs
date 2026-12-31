@@ -61,6 +61,17 @@ pub(in crate::verifier::summary) fn segment_returns(
     {
         return None;
     }
+    if body.extraction.is_some() {
+        let program = body.binding.unit.implementation.resolve().ok()?;
+        crate::verifier::resource_steps::audit_descent(
+            &program,
+            function,
+            body,
+            cfg,
+            body.binding.config,
+            &mut Default::default(),
+        )?;
+    }
     let mut projector = Projector::new(function, abi);
     let initial = cfg.function_entry_state();
     for (parameter, p) in entry.parameters.iter().enumerate() {

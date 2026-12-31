@@ -152,7 +152,7 @@ enum Origin {
     Input,
     Cell(VirFieldId, VirMemoryAccess, u64),
     Member(Operand),
-    Comparison(VirValueId, bool),
+    Comparison(VirValueId, bool, Probe),
 }
 
 impl Trace {
@@ -170,7 +170,7 @@ impl Trace {
         }
         let mut known = BTreeMap::from([(source, Input)]);
         let mut accesses = self.accesses.iter();
-        let mut evaluated = None;
+        let mut consumed = None;
         let mut questions = step::Questions::default();
         for (i, &(id, _)) in self.visits.iter().enumerate() {
             let b = blocks.get(&id)?;
@@ -207,6 +207,26 @@ impl Trace {
                             return None;
                         }
                         if matches!(result.ty, VirType::Pointer { .. }) {
+                            let [forward, backward] = self.links;
+                            if actual == backward {
+                                // Reading the declared predecessor consumes no
+                                // answer. Its origin is the earlier Step.
+                                let parent = match owner {
+                                    Node::Child => Node::Root,
+                                    Node::Rest => Node::Child,
+                                    _ => return None,
+                                };
+                                if questions.present(parent) != Some(true) {
+                                    return None;
+                                }
+                                if parent == Node::Child {
+                                    known.insert(result.id, Member(Operand::Address));
+                                }
+                                continue;
+                            }
+                            if actual != forward {
+                                return None;
+                            }
                             questions.link(*owner, result.id, self.successor(*owner)?)?;
                         }
                         let probe = match (owner, result.ty) {
@@ -243,12 +263,8 @@ impl Trace {
                             _ => continue,
                         };
                         let probe = Probe::comparison(operand, predicate, target_left)?;
-                        if Some(probe) != expected {
-                            return None;
-                        }
                         let positive = predicate != VirIntegerPredicate::NotEqual;
-                        evaluated = Some(probe);
-                        known.insert(result.id, Comparison(result.id, positive));
+                        known.insert(result.id, Comparison(result.id, positive, probe));
                     }
                     I::Call { ref results, .. } => {
                         questions.descend(results.first()?.id, self.cut.as_ref()?.outcome()?)?;
@@ -267,8 +283,11 @@ impl Trace {
                     else_target,
                 } => {
                     let yes = next == then_target.block;
-                    if let Some(Comparison(source, positive)) = known.get(condition) {
-                        questions.decide(*source, id, *condition, yes == *positive)?;
+                    if let Some(&Comparison(source, positive, by)) = known.get(condition) {
+                        if consumed.replace(by).is_some_and(|old| old != by) {
+                            return None;
+                        }
+                        questions.decide(source, id, *condition, yes == positive)?;
                     }
                     if yes { then_target } else { else_target }
                 }
@@ -282,7 +301,7 @@ impl Trace {
                 .filter_map(|(p, a)| Some((p.id, *known.get(a)?)))
                 .collect();
         }
-        (questions.case() == Some(case) && evaluated == expected && accesses.next().is_none())
+        (questions.case() == Some(case) && consumed == expected && accesses.next().is_none())
             .then_some(questions)
     }
 }
@@ -297,7 +316,7 @@ impl Plan<Case> {
         target: AbstractValue,
         members: impl ExactSizeIterator<Item = AbstractPointer>,
         returned: usize,
-        case: Case,
+        evidence: usize,
     ) -> Option<()> {
         let by = self.probe()?;
         if !matches!(
@@ -309,18 +328,20 @@ impl Plan<Case> {
         }
         let n = members.len();
         let hit = (returned != 0).then_some(returned);
-        if Case::at(n, hit)? != case {
+        if n == 0 || hit.is_some_and(|i| i >= n - 1) {
             return None;
         }
-        for (i, member) in members
-            .enumerate()
-            .skip(1)
-            .take(hit.unwrap_or(n.saturating_sub(2)))
-        {
-            if by.accepts(input, member, target)? != (Some(i) == hit) {
+        let mut skipped = 0;
+        for (i, member) in members.enumerate().skip(1).take_while(|(i, _)| *i < n - 1) {
+            let matched = by.accepts(input, member, target)?;
+            if matched != (Some(i) == hit) {
                 return None;
             }
+            if matched {
+                break;
+            }
+            skipped += 1;
         }
-        Some(())
+        (self.result_row(n, hit, skipped)? == evidence).then_some(())
     }
 }

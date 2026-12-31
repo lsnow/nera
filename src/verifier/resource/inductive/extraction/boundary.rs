@@ -81,11 +81,9 @@ pub(in crate::verifier) fn begin(
     transfers
         .into_iter()
         .map(|mut t| {
-            let evidence = crate::predicate_logic::delivery::cover::select(
-                interface.exits.iter().map(|e| e.0),
-                t.case,
-            )
-            .ok_or(Error::Profile)?;
+            // The bound plan already paired each leaf with its return row.
+            // A diagnostic case is not a lookup key for evidence.
+            let evidence = t.evidence;
             let head = root.construction.step().ok_or(Error::Profile)?;
             let mut before = input.clone();
             *before

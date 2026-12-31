@@ -1,4 +1,6 @@
-//! Optional, bounded resource-step replay on an immutable checked preview.
+//! Bounded resource-step replay. Public tapes operate on checked previews;
+//! strict segment delivery also requires a tape-free frozen replay before
+//! publication, without constructing or assuming a checked preview.
 //!
 //! A plan is an editable proposal, not a capability. The checker follows the
 //! program's own sites, partitions and SSA; it never uses a proposed operation,
@@ -6,6 +8,7 @@
 //! either a plan or a replay report.
 mod local;
 mod structural;
+pub(in crate::verifier) use structural::audit_descent;
 #[cfg(test)]
 mod tests;
 
@@ -172,6 +175,7 @@ pub fn replay(
 }
 
 enum Tape<'a> {
+    Audit,
     Record(&'a mut Vec<Step>),
     Check(&'a Plan),
 }
@@ -250,6 +254,7 @@ impl Cursor<'_> {
     fn emit(&mut self, site: Site, rule: Rule) -> Result<(), E> {
         self.charge()?;
         match &mut self.tape {
+            Tape::Audit => (),
             Tape::Record(steps) => steps.push(Step { site, rule }),
             Tape::Check(plan) => {
                 let proposed = plan.steps.get(self.report.steps).ok_or(E::Missing(site))?;

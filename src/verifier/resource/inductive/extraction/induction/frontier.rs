@@ -5,6 +5,7 @@
 use super::*;
 use crate::predicate_logic::delivery::word::Side;
 use step::{Node, Slot};
+mod opening;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -42,18 +43,42 @@ impl Path {
         ))
     }
 
-    pub(super) fn expose(&mut self, root: AbstractPermission) -> Option<()> {
-        if self.expected_token(self.root)? != root || !self.slots.is_empty() {
+    pub(super) fn expose(
+        &mut self,
+        unit: &ResolvedVirUnit<'_>,
+        questions: &step::Questions,
+        root: AbstractPermission,
+        budget: &mut LogicBudget,
+    ) -> Option<()> {
+        let [decl] = unit.as_unit().specs.predicates() else {
+            return None;
+        };
+        let Some(crate::PredicateBody::Inductive(definition)) = &decl.representation else {
+            return None;
+        };
+        let opening = opening::Opening::derive(
+            unit.runtime().memory,
+            definition,
+            self.layout,
+            questions,
+            self.inverse,
+            budget,
+        )?;
+        if opening.slots != self.boundary.input
+            || opening.cells != self.boundary.before
+            || self.expected_token(self.root)? != root
+            || !self.slots.is_empty()
+        {
             return None;
         }
         // Each attached input denotes one additional *formal* separated
         // operand. A preexisting physical input must not be reintroduced.
-        for (&parent, &slot) in &self.boundary.input {
+        for (&parent, &slot) in &opening.slots {
             let Slot::Attached(child) = slot else {
                 continue;
             };
             let (from, to) = (self.original(parent), self.original(child));
-            if from == to || !self.boundary.input.contains_key(&child) {
+            if from == to || !opening.slots.contains_key(&child) {
                 return None;
             }
             self.state
@@ -69,16 +94,15 @@ impl Path {
                 return None;
             }
         }
-        if self.boundary.input.len() != self.state.allocations.len()
-            || self
-                .boundary
-                .input
+        if opening.slots.len() != self.state.allocations.len()
+            || opening
+                .slots
                 .keys()
                 .any(|&n| self.state.allocation(self.original(n)).is_none())
         {
             return None;
         }
-        for (&(node, side), &value) in &self.boundary.before {
+        for (&(node, side), &value) in &opening.cells {
             let pointer =
                 value.map_or_else(AbstractPointer::null, |n| self.address(self.original(n)));
             let id = self.original(node);
@@ -89,6 +113,15 @@ impl Path {
                 return None;
             }
         }
+        // Retain the substitution of the evaluated Step applications, not
+        // the proposed route's names. This is not another owner ledger.
+        self.direct = match Strict::bind(Node::Root, |n| match opening.slots.get(&n)? {
+            Slot::Attached(next) => Some(*next),
+            _ => None,
+        }) {
+            Some(binding) => Some(binding.map(|n| self.original(n))?),
+            None => None,
+        };
         Some(())
     }
 
@@ -139,6 +172,7 @@ impl Path {
     }
 
     pub fn export(&self, values: &[VirValueId]) -> Option<BTreeSet<AbstractAllocationId>> {
+        self.check_forest()?;
         let [address, permission] = values else {
             return None;
         };

@@ -237,6 +237,91 @@ fn choice_preview() -> crate::verification::VerificationPreview {
 }
 
 #[test]
+fn strict_frame_requires_both_complete_frozen_routes_not_just_the_call_journal() {
+    use crate::predicate_logic::LogicBudget;
+    let v = choice_preview();
+    let program = v.validated_unit().unwrap().resolve().unwrap();
+    let runtime = program.runtime();
+    let f = runtime
+        .functions
+        .iter()
+        .find(|f| f.name == "relocate::take")
+        .unwrap();
+    let proof = &v.verification().unwrap().functions()[&f.id];
+    let cfg = proof.cfg();
+    let check = |c: &FunctionCfgAnalysis| {
+        crate::verifier::summary::transition::direct_abi(
+            proof.summary(),
+            &runtime.abis.function(f.id).unwrap().signature,
+            c,
+            &mut LogicBudget::default(),
+        )
+    };
+    assert!(check(cfg).is_some());
+    let audit = |b: &mut LogicBudget| {
+        crate::verifier::resource_steps::audit_descent(
+            &program,
+            f,
+            proof.summary(),
+            cfg,
+            v.config(),
+            b,
+        )
+    };
+    let mut budget = LogicBudget::default();
+    audit(&mut budget).unwrap();
+    for extra in [0, 1] {
+        let mut cap = LogicBudget::default();
+        cap.charge(budget.remaining() + extra).unwrap();
+        assert_eq!(audit(&mut cap).is_some(), extra == 0);
+    }
+    // Leave the return states, journal, traces and summary copies intact.
+    let VirLocation::Instruction { block, ordinal, .. } = cfg.extraction.as_ref().unwrap().descent
+    else {
+        panic!()
+    };
+    let i = ordinal as usize;
+    let pre = &cfg.blocks[&block].instruction_conditional_states[i - 1];
+    let post = &cfg.blocks[&block].instruction_conditional_states[i];
+    assert_eq!(pre.cases().len(), 2);
+    assert_eq!(pre.cases()[0], pre.cases()[1]);
+    assert_ne!(post.cases()[0], post.cases()[1]);
+    for row in 0..2 {
+        for fault in 0..8 {
+            let mut bad = cfg.clone();
+            let b = bad.blocks.get_mut(&block).unwrap();
+            let observed = match fault {
+                0 => &mut b.entry_conditional_state,
+                1 | 2 => &mut b.instruction_conditional_states[i - 1],
+                3..=6 => &mut b.instruction_conditional_states[i],
+                _ => &mut b.exit_conditional_state,
+            };
+            let mut cases = observed.cases().to_vec();
+            match fault {
+                1 | 3 => {
+                    let root = *cfg
+                        .function_entry_state()
+                        .allocations()
+                        .keys()
+                        .next()
+                        .unwrap();
+                    cases[row].allocation_mut(root).unwrap().mark_dead();
+                }
+                4 => cases[row] = post.cases()[1 - row].clone(),
+                5 => cases[row] = pre.cases()[row].clone(),
+                6 => cases.push(cases[row].clone()),
+                _ => {
+                    cases.remove(row);
+                }
+            }
+            *observed =
+                ConditionalResourceState::routes(cases, v.config().guarded_limits()).unwrap();
+            assert!(check(&bad).is_none(), "row {row} fault {fault}");
+        }
+    }
+}
+
+#[test]
 fn recovered_envelopes_require_the_actual_final_cfg_and_every_exported_pair() {
     let v = choice_preview();
     let runtime = v.validated_unit().unwrap().runtime();

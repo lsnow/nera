@@ -1,6 +1,93 @@
 use super::*;
 
 #[test]
+fn demanded_inputs_reveal_only_the_read_edge_and_never_restore_a_detached_slot() {
+    use walk::Choices;
+    let mut frame = Frame::start(false);
+    let mut choices = walk::supplied([vec![true, true]]);
+    assert!(choices.start());
+    assert_eq!(frame.slots, Slots::from([(Root, Opaque)]));
+    assert!(frame.boundary.before.is_empty());
+    assert!(frame.read_link(Root, false, &mut choices).is_none());
+    assert!(frame.read_link(Child, true, &mut choices).is_none());
+    assert!(frame.read_link(Root, true, &mut choices) == Some(Address(Child)));
+    assert!(!frame.slots.contains_key(&Rest));
+    assert_eq!(frame.slots.insert(Root, Empty), Some(Attached(Child)));
+    for _ in 0..3 {
+        assert!(frame.read_link(Root, true, &mut choices) == Some(Address(Child)));
+        assert!(frame.read_link(Child, false, &mut choices) == Some(Address(Root)));
+    }
+    assert_eq!(frame.slots[&Root], Empty);
+    assert!(frame.read_link(Child, true, &mut choices) == Some(Address(Rest)));
+    assert!(choices.exhausted());
+    assert!(frame.read_link(Rest, false, &mut choices) == Some(Address(Child)));
+    assert!(frame.read_link(Rest, true, &mut choices).is_none());
+    assert_eq!(frame.slots[&Rest], Opaque);
+    assert!(!frame.boundary.recursive());
+}
+
+#[test]
+fn bound_rows_follow_real_slots_not_a_fixed_three_operand_window() {
+    for (a, b) in [
+        (Child, Rest),
+        (Rest, Child),
+        (Selected, Rest),
+        (Child, Selected),
+    ] {
+        // Synthetic alpha-renamings exercise substitution, not admission of new predicates.
+        let mut boundary = Boundary::start(false);
+        boundary.input = Slots::from([(Root, Attached(a)), (a, Attached(b)), (b, Opaque)]);
+        assert_eq!(
+            boundary.operands(10..20, None).unwrap(),
+            BTreeMap::from([(Root, 10), (a, 11), (b, 12)])
+        );
+        assert!(boundary.operands(10..12, None).is_none());
+        assert!(boundary.operands(10..13, Some(90)).is_none());
+        boundary.input.insert(b, Empty);
+        assert!(boundary.operands(10..20, None).is_none());
+        assert!(boundary.operands(10..13, None).is_some());
+        boundary.input.insert(b, Attached(a));
+        assert!(boundary.operands(10..20, None).is_none());
+        boundary.input.insert(a, Empty);
+        assert!(boundary.operands(10..12, Some(90)).is_none());
+        boundary.input.insert(b, Empty);
+        assert!(boundary.operands(10..12, None).is_none());
+        assert_eq!(boundary.operands(10..12, Some(90)).unwrap()[&b], 90);
+    }
+}
+
+#[test]
+fn strict_frame_reads_only_the_preserved_edge_and_never_reopens_the_tail() {
+    for hit in [false, true] {
+        let mut f = Frame::start(false);
+        f.boundary = Boundary::premise(Case::ThereMiss);
+        f.slots = f.boundary.input.clone();
+        f.slots.insert(Root, Empty);
+        for key in f.boundary.before.clone().keys() {
+            let value = f.boundary.before.remove(key).unwrap();
+            assert!(f.boundary.descend(&mut f.slots, hit).is_none());
+            f.boundary.before.insert(*key, value);
+        }
+        f.boundary.descend(&mut f.slots, hit).unwrap();
+        f.called = true;
+        let slots = f.slots.clone();
+        let mut answers = walk::supplied([]);
+        for node in [Root, Child, Rest, Selected] {
+            for forward in [false, true] {
+                assert!(
+                    f.read_link(node, forward, &mut answers)
+                        == (node == Root && forward).then_some(Address(Child))
+                );
+            }
+        }
+        assert_eq!(f.slots, slots);
+        assert_eq!(slots[&Root], Empty);
+        assert_eq!(slots.contains_key(&Rest), !hit);
+        assert_eq!(slots.contains_key(&Selected), hit);
+    }
+}
+
+#[test]
 fn demanded_branches_open_the_child_only_at_the_strict_call() {
     for case in Case::propose() {
         for hit in [false, true] {
@@ -59,7 +146,7 @@ fn deferred_cuts_require_all_reservations_and_the_exact_opaque_endpoint() {
                 slots.insert(node, slot);
             }
             for returned in nodes {
-                if let Some((resolved, cut)) = premise.resolve(case, returned, &slots) {
+                if let Some((resolved, cut)) = premise.resolve(returned, &slots) {
                     assert_eq!(resolved.result, Some(returned));
                     assert_eq!(resolved.output, slots);
                     assert_eq!(cut.is_some(), case == Case::Here);
@@ -108,7 +195,8 @@ fn constructor_products_and_legacy_equations_agree_on_every_exposed_cell_and_exi
         backward: VirFieldId::new(2),
     };
     let resolved = |case| {
-        let mut frame = Frame::new(case);
+        let mut frame = Frame::start(false);
+        frame.case = Some(case);
         assert!(frame.boundary.output.is_empty() && frame.boundary.writes.is_empty());
         let cut = (case == Case::Here).then_some(crate::predicate_logic::delivery::word::Cut {
             left: 1,
@@ -129,6 +217,7 @@ fn constructor_products_and_legacy_equations_agree_on_every_exposed_cell_and_exi
             row.descend(id(5), hit).unwrap();
         }
         frame.boundary = Boundary::frontier(&row, cut).unwrap();
+        frame.slots = frame.boundary.input.clone();
         frame
     };
     let mut cases: Vec<_> = [
@@ -144,7 +233,9 @@ fn constructor_products_and_legacy_equations_agree_on_every_exposed_cell_and_exi
     // Compare each cell with the old oracle *after* a complete transport.
     // A pending input deliberately has no output equation yet.
     let joined = |suffix| {
-        let mut f = Frame::insertion(suffix);
+        let mut f = Frame::start(true);
+        f.boundary = Boundary::pending(suffix);
+        f.slots = f.boundary.input.clone();
         let mut slots = Slots::from([(Root, Attached(Child)), (Child, Empty)]);
         if suffix {
             slots.insert(Child, Attached(Rest));

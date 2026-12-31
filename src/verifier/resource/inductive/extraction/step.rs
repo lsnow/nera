@@ -6,7 +6,7 @@ mod partition;
 mod product;
 #[cfg(test)]
 mod tests;
-pub(super) use partition::Questions;
+pub(super) use partition::{Question, Questions};
 pub(super) use product::Boundary;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,8 +70,10 @@ impl Case {
 }
 
 pub(super) struct Frame {
-    // None: inverse step. Child is the independent input; Rest is the
-    // previous direct successor, whose own slot remains opaque.
+    // In the inverse step Child is the independent input. No path label
+    // or supposed return value is available during execution.
+    inverse: bool,
+    #[cfg(test)]
     case: Option<Case>,
     boundary: Boundary,
     values: BTreeMap<VirValueId, Term>,
@@ -82,20 +84,11 @@ pub(super) struct Frame {
 }
 
 impl Frame {
-    pub(super) fn new(case: Case) -> Self {
-        let boundary = Boundary::premise(case);
+    pub(super) fn start(inverse: bool) -> Self {
+        let boundary = Boundary::start(inverse);
         Self {
-            case: Some(case),
-            values: BTreeMap::new(),
-            slots: boundary.input.clone(),
-            boundary,
-            called: false,
-            writes: BTreeMap::new(),
-        }
-    }
-    pub(super) fn insertion(suffix: bool) -> Self {
-        let boundary = Boundary::pending(suffix);
-        Self {
+            inverse,
+            #[cfg(test)]
             case: None,
             values: BTreeMap::new(),
             slots: boundary.input.clone(),
@@ -162,20 +155,39 @@ impl Frame {
             _ => None,
         }
     }
-    fn read_next(&self, node: Node) -> Option<Term> {
-        if self.called || !self.writes.is_empty() {
+    fn read_link(
+        &mut self,
+        node: Node,
+        forward: bool,
+        choices: &mut impl walk::Choices,
+    ) -> Option<Term> {
+        if !self.writes.is_empty() || (self.inverse && (node != Root || !forward)) {
             return None;
         }
-        // Read the constructor field, not the current (possibly empty)
-        // permission slot. Detach never changes a byte in the object.
-        if self.case.is_none() && node != Root {
-            return None;
+        if self.called {
+            // Parent.next is framed. The other side, Child.prev, can
+            // only be used once the returned child is independently held.
+            // A reservation in the result is not yet that owner.
+            if !forward && !self.values.values().any(|&v| v == Owner(node)) {
+                return None;
+            }
+            return self.boundary.framed_link(node, forward);
         }
-        match self.boundary.input.get(&node)? {
-            Empty => Some(Null),
-            Attached(child) => Some(Address(*child)),
-            Opaque => None,
+        // A predecessor is a consequence of the step that exposed this
+        // operand. It is never a new question or a permission to detach.
+        if forward && self.boundary.input.get(&node) == Some(&Opaque) {
+            let slot = self.slots.get_mut(&node)?;
+            if *slot != Opaque {
+                return None;
+            }
+            *slot = self.boundary.reveal(node, choices.answer(false)?)?;
+            if let Attached(next) = *slot
+                && self.slots.insert(next, Opaque).is_some()
+            {
+                return None;
+            }
         }
+        self.boundary.read(node, forward)
     }
     // Both directions defer link equations until the actual owner chain
     // is known. A second write to the same incidence is never a repair.
@@ -223,7 +235,12 @@ impl Frame {
         };
         (expected == value && self.writes.insert((node, field), value).is_none()).then_some(())
     }
-    fn descend(&mut self, arguments: &[VirValueId], results: &[VirValue]) -> Option<()> {
+    fn descend(
+        &mut self,
+        arguments: &[VirValueId],
+        results: &[VirValue],
+        choices: &mut impl walk::Choices,
+    ) -> Option<()> {
         let [pointer, permission, selector] = arguments else {
             return None;
         };
@@ -233,22 +250,35 @@ impl Frame {
         // The *direct* child is still a whole, nonempty segment with the
         // parent's address as predecessor. Frame the parent and pass only
         // the child. No new premise about the length or target is needed.
-        if self.called
+        let binding = self.boundary.application()?;
+        if self.inverse
+            || self.called
             || !self.writes.is_empty()
-            || self.get(*pointer) != Some(Address(Child))
+            || self.get(*pointer) != Some(Address(binding.child))
             || self.get(*selector) != Some(Target)
-            || self.take(*permission)? != Child
+            || self.take(*permission)? != binding.child
+            || self
+                .values
+                .values()
+                .filter(|v| matches!(v, Owner(_)))
+                .copied()
+                .ne([Owner(binding.parent)])
         {
             return None;
         }
         let result = self
             .boundary
-            .descend(&mut self.slots, self.case?.child_result()?)?;
+            .descend(&mut self.slots, choices.answer(false)?)?;
         self.called = true;
         self.define(*address, Address(result))?;
         self.define(*owner, Owner(result))
     }
-    pub(super) fn apply(&mut self, layout: &Layout, op: &I) -> Option<()> {
+    pub(super) fn apply(
+        &mut self,
+        layout: &Layout,
+        op: &I,
+        choices: &mut impl walk::Choices,
+    ) -> Option<()> {
         match *op {
             I::Constant {
                 result,
@@ -337,8 +367,14 @@ impl Frame {
                 access,
             } if access == layout.raw => {
                 let node = self.owner(permission)?;
-                (self.get(pointer)? == Field(node, layout.forward)).then_some(())?;
-                self.define(result, self.read_next(node)?)
+                let Field(base, field) = self.get(pointer)? else {
+                    return None;
+                };
+                if base != node || (field != layout.forward && field != layout.backward) {
+                    return None;
+                }
+                let value = self.read_link(node, field == layout.forward, choices)?;
+                self.define(result, value)
             }
             I::Write {
                 pointer,
@@ -399,7 +435,7 @@ impl Frame {
                 ref arguments,
                 ref results,
                 ..
-            } => self.descend(arguments, results),
+            } => self.descend(arguments, results, choices),
             _ => None,
         }
     }
@@ -408,11 +444,15 @@ impl Frame {
         block: VirBlockId,
         condition: VirValueId,
         questions: &mut Questions,
+        choices: &mut impl walk::Choices,
     ) -> Option<bool> {
         match self.get(condition)? {
             Guard(truth) => Some(truth),
             Comparison(source, positive) => {
-                let selected = self.case?.take_here()?;
+                let selected = match questions.selected() {
+                    Some(old) => old,
+                    None => choices.answer(true)?,
+                };
                 questions.decide(source, block, condition, selected)?;
                 Some(selected == positive)
             }
@@ -420,17 +460,24 @@ impl Frame {
         }
     }
 
+    pub(super) fn child_result(&self) -> Option<bool> {
+        self.boundary.child_detached()
+    }
+
     pub(super) fn complete(
         &mut self,
         returned: Node,
     ) -> Option<Option<crate::predicate_logic::delivery::word::Cut>> {
-        let (resolved, cut) = if let Some(case) = self.case {
-            self.boundary.resolve(case, returned, &self.slots)?
+        let (resolved, cut) = if !self.inverse {
+            self.boundary.resolve(returned, &self.slots)?
         } else {
             let (resolved, cut) = self.boundary.placement(returned, &self.slots)?;
             (resolved, Some(cut))
         };
-        if resolved.input != self.boundary.input || resolved.recursive() != self.called {
+        if resolved.input != self.boundary.input
+            || resolved.before != self.boundary.before
+            || resolved.recursive() != self.called
+        {
             return None;
         }
         self.boundary = resolved;

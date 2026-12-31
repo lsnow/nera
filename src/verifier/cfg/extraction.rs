@@ -236,7 +236,7 @@ pub(super) fn analyze(
     let mut descent = None;
     let mut segment_traces = vec![];
     let mut position_traces = vec![];
-    for mut path in paths {
+    for (world, mut path) in paths.into_iter().enumerate() {
         if let Route::Graft(p) = &path {
             position_traces.push(p.trace(memory)?);
         }
@@ -470,10 +470,10 @@ pub(super) fn analyze(
                                 if *prior != observation {
                                     return None;
                                 }
-                                // A direct child with a nonempty Rest cannot be a singleton.
-                                // Cover each remaining candidate exit in its own namespace.
+                                // Bind this actual continuation, not an arbitrary
+                                // route returning the same kind of owner.
                                 let detached = segment_traces.last()?.cut.as_ref()?.outcome()?;
-                                for i in interface.plan.child_evidence(detached)? {
+                                for i in interface.plan.child_evidence(world, detached)? {
                                     let mut resources = vec![substitution(
                                         &path.state,
                                         observation.arguments[0].1?,

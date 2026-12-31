@@ -827,6 +827,35 @@ fn check_segment_ledger(lib: &str, app: &str, count: usize, order: u64) {
 }
 
 #[test]
+fn returned_edge_round_trip_preserves_each_original_on_both_continuations() {
+    for (key, order) in [(0, 78134256), (11, 78412536), (42, 78132456)] {
+        let (lib, app) = segment_choices::interval(key);
+        let src = intrusive::returned_edge(&intrusive::reread_frame(&intrusive::shared_take(&lib)));
+        check_segment_ledger(&src, &app, 8, order);
+    }
+}
+
+#[test]
+fn strict_frame_rereads_keep_the_original_cleanup_order_on_both_continuations() {
+    for (key, order) in [(0, 78134256), (11, 78412536), (42, 78132456)] {
+        let (lib, app) = segment_choices::interval(key);
+        let src = intrusive::reread_frame(&intrusive::shared_take(&lib));
+        check_segment_ledger(&src, &app, 8, order);
+    }
+}
+
+#[test]
+fn demanded_inputs_keep_the_original_cleanup_order_after_reading_back_links() {
+    for (key, order) in [(0, 78134256), (11, 78412536), (42, 78132456)] {
+        let (lib, app) = segment_choices::interval(key);
+        let src = intrusive::read_predecessor(&intrusive::early_comparison(
+            &intrusive::shared_take(&lib),
+        ));
+        check_segment_ledger(&src, &app, 8, order);
+    }
+}
+
+#[test]
 fn demanded_branches_release_the_tail_in_place_even_when_its_word_matches() {
     for (key, order) in [(0, 78134256), (11, 78412536), (42, 78132456)] {
         let (lib, app) = segment_choices::interval(key);
@@ -963,6 +992,30 @@ fn ordered_segment_cuts_clean_the_actual_originals_not_the_equal_words() {
         let v = rehome(&lib, &client).verify("rehome").unwrap();
         assert!(v.is_checked());
         assert_program_resource_ledger(v.validated_unit().unwrap(), 6, Some(order));
+    }
+}
+
+#[test]
+fn consumed_comparison_changes_the_original_owner_even_if_both_bits_were_computed() {
+    use intrusive::{REHOME_MATCH, db, two_comparisons};
+    use nera::session::CompilerSession;
+    for (bit, op, order) in [("by_key", ">=", 132456), ("by_rank", "==", 142356)] {
+        let src = two_comparisons(bit, op);
+        let p = CompilerSession::new(db(&[("relocate", &src)]), Default::default())
+            .unwrap()
+            .verify_provider("relocate")
+            .unwrap();
+        let app = CompilerSession::modules(
+            db(&[("rehome", REHOME_MATCH)]),
+            Default::default(),
+            "rehome::main",
+        )
+        .unwrap()
+        .verify_caller("rehome", &[p.root()])
+        .unwrap();
+        let full = intrusive::rehome(&src, REHOME_MATCH);
+        let link = full.link_application(&app, &[], &[&p]).unwrap();
+        assert_program_resource_ledger(link.validated_unit(), 6, Some(order));
     }
 }
 

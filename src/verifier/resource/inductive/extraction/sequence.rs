@@ -5,12 +5,17 @@
 //! insertion uses `Root ++ Tail` (possibly empty Tail); on insertion Member
 //! is the separate second input. These facts never authorize a call.
 mod model;
+mod source;
+#[cfg(test)]
+mod tests;
 use super::step::Node;
 use super::*;
 use crate::VirBasicBlock;
+use crate::predicate_logic::delivery::word::{Prefix, Strict};
 use crate::verification::VerificationPreview;
 use crate::verifier::summary::{SegmentExit, authorized_extraction};
 pub use model::{Decomposition, Example as SequenceExample};
+use source::Source;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Selector<F = VirFieldId> {
@@ -118,93 +123,64 @@ pub struct SequenceReport {
     pub logic_steps: usize,
 }
 
-impl Branch {
-    fn hit(self) -> bool {
-        matches!(self, Self::Extract(Case::Here | Case::ThereHit))
-    }
-
-    // Substitute the *input* split in the requested postcondition. This
-    // never consults the observed successor map or the returned SSA value.
-    fn expand(self, spec: &SequenceSpec, site: VirLocation) -> Result<Equation, SequenceError> {
-        use Atom::*;
-        use Branch::*;
-        use Case::*;
-        let (word, detached) = match (self, spec) {
-            (Extract(_), SequenceSpec::Extract { hit, detached, .. }) if self.hit() => {
-                let item = match detached {
-                    Part::Member => Item,
-                    Part::Root => Head,
-                    _ => return Err(SequenceError::Unsupported),
-                };
-                (hit, Some(item))
-            }
-            (Extract(_), SequenceSpec::Extract { miss, .. }) => (miss, None),
-            (Insert { .. }, SequenceSpec::Insert { output }) => (output, None),
-            _ => return Err(SequenceError::Unsupported),
-        };
-        let mut remaining = vec![];
-        for part in word {
-            let chunk: &[Atom] = match (part, self) {
-                (Part::Root, _) => &[Head],
-                (Part::Member, Insert { .. } | Extract(Here | ThereHit)) => &[Item],
-                (Part::Skipped, Extract(Here)) => &[],
-                (Part::Skipped, Extract(ThereHit)) => &[Next, Prefix],
-                (Part::Tail, Extract(Singleton) | Insert { suffix: false }) => &[],
-                (Part::Tail, Extract(LastChild)) => &[Next],
-                (Part::Tail, Extract(ThereMiss)) => &[Next, Suffix],
-                (Part::Tail, _) => &[Suffix],
-                _ => return Err(SequenceError::Unsupported),
-            };
-            remaining.extend_from_slice(chunk);
-        }
-        Ok(Equation {
-            branch: self,
-            site,
-            remaining,
-            detached,
-        })
-    }
-}
-
 // Logical forward cells are independent of the permission slots. A result
 // attachment is NOT a successor. Only actual stores can change a local cell.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Link {
     End,
     To(Node),
     Reduced,
 }
 struct Frontier {
-    branch: Branch,
+    prefix: Prefix<Node>,
+    separate: Option<Node>,
     next: BTreeMap<Node, Link>,
-    compared: Option<Selector>,
-    descended: bool,
+    computed: BTreeMap<VirValueId, (Selector, VirIntegerPredicate, VirLocation)>,
+    compared: Option<(Selector, bool)>,
+    child_result: Option<Node>,
 }
 
 impl Frontier {
-    fn new(branch: Branch) -> Self {
-        use Link::*;
-        use Node::*;
-        let next = match branch {
-            Branch::Extract(Case::Singleton) => [(Root, End)].into(),
-            Branch::Extract(Case::LastChild) => [(Root, To(Child)), (Child, End)].into(),
-            Branch::Extract(_) => [(Root, To(Child)), (Child, To(Rest))].into(),
-            Branch::Insert { suffix } => {
-                [(Root, if suffix { To(Rest) } else { End }), (Child, End)].into()
-            }
-        };
+    fn new(separate: Option<Node>) -> Self {
+        // The independent insert operand is a single item. Discover
+        // the chain itself from actual forward reads, not the exit label.
+        let mut next = BTreeMap::new();
+        if let Some(item) = separate {
+            next.insert(item, Link::End);
+        }
         Self {
-            branch,
+            prefix: Prefix::new(Node::Root),
+            separate,
             next,
+            computed: BTreeMap::new(),
             compared: None,
-            descended: false,
+            child_result: None,
         }
     }
 
-    fn apply(&mut self, op: &I, frame: &Frame, layout: &Layout) -> Option<()> {
+    fn apply(&mut self, op: &I, frame: &Frame, layout: &Layout, site: VirLocation) -> Option<()> {
         use Node::*;
         use Term::*;
         match *op {
+            I::Load {
+                result, pointer, ..
+            } => {
+                let Field(node, field) = frame.get(pointer)? else {
+                    return None;
+                };
+                if field == layout.forward {
+                    let target = match frame.get(result.id)? {
+                        Address(n) => Some(n),
+                        Null => None,
+                        _ => return None,
+                    };
+                    self.prefix.record(node, target)?;
+                    let link = target.map_or(Link::End, Link::To);
+                    if self.next.insert(node, link).is_some_and(|old| old != link) {
+                        return None;
+                    }
+                }
+            }
             I::Write { pointer, value, .. } => {
                 let Field(node, field) = frame.get(pointer)? else {
                     return None;
@@ -239,49 +215,43 @@ impl Frontier {
                         Address(Child) => Selector::Address,
                         _ => return None,
                     };
-                    // The walk checks the eventual branch, including SSA
-                    // forwarding. Computing a bit on a terminal child does
-                    // not add that child to the sequence being searched.
-                    let positive = match predicate {
-                        VirIntegerPredicate::Equal => true,
-                        VirIntegerPredicate::NotEqual => false,
-                        _ => return None,
-                    };
-                    if self.descended || frame.get(result.id)? != Comparison(result.id, positive) {
-                        return None;
-                    }
-                    match self.branch {
-                        Branch::Extract(Case::LastChild) => return Some(()),
-                        Branch::Extract(Case::Here | Case::ThereHit | Case::ThereMiss) => (),
-                        _ => return None,
-                    }
-                    if self.compared.replace(by).is_some_and(|old| old != by) {
+                    if self
+                        .computed
+                        .insert(result.id, (by, predicate, site))
+                        .is_some()
+                    {
                         return None;
                     }
                 }
             }
-            I::Call { ref arguments, .. } => {
+            I::Call {
+                ref arguments,
+                ref results,
+                ..
+            } => {
                 // Frame::descend checks the strict child, unmodified selector,
                 // parent frame and unique self-call. Apply the stronger word IH
                 // only there, never at an arbitrary call returning an owner.
                 let [child, _, selector] = arguments.as_slice() else {
                     return None;
                 };
-                if self.descended
-                    || self.compared.is_none()
-                    || frame.get(*child)? != Address(Child)
+                let strict = Strict::bind(Root, |n| self.prefix.read(n)?)?;
+                let Address(returned) = frame.get(results.first()?.id)? else {
+                    return None;
+                };
+                if self.child_result.is_some()
+                    || !matches!(self.compared, Some((_, false)))
+                    || frame.get(*child)? != Address(strict.child)
                     || frame.get(*selector)? != Target
+                    || self.next.get(&strict.child) != Some(&Link::To(strict.tail))
                 {
                     return None;
                 }
-                self.descended = true;
-                match self.branch {
-                    Branch::Extract(Case::ThereMiss) => (),
-                    Branch::Extract(Case::ThereHit) => {
-                        self.next.insert(Child, Link::Reduced);
-                        self.next.insert(Selected, Link::End);
-                    }
-                    _ => return None,
+                strict.reclose(self.prefix.names(), returned)?;
+                self.child_result = Some(returned);
+                if returned != strict.child {
+                    self.next.insert(strict.child, Link::Reduced);
+                    self.next.insert(returned, Link::End);
                 }
             }
             _ => (),
@@ -289,39 +259,33 @@ impl Frontier {
         Some(())
     }
 
-    fn equation(&self, frame: &Frame, result: VirValueId, site: VirLocation) -> Option<Equation> {
-        use Node::*;
-        let recursive = matches!(
-            self.branch,
-            Branch::Extract(Case::ThereHit | Case::ThereMiss)
-        );
-        if self.descended != recursive
-            || self.compared.is_some() != (recursive || self.branch.hit())
+    fn equation(
+        &self,
+        questions: &step::Questions,
+        frame: &Frame,
+        result: VirValueId,
+        site: VirLocation,
+    ) -> Option<(Source, Equation)> {
+        let decision = self.compared.map(|(_, answer)| answer);
+        let source = Source::derive(&self.prefix, self.separate, decision, self.child_result)?;
+        if decision != questions.selected()
+            || self.child_result.map(|_| source.detached.is_some()) != questions.child_result()
+            || questions.links().ne(self
+                .prefix
+                .names()
+                .iter()
+                .filter_map(|&n| Some((n, self.prefix.read(n)?.is_some()))))
         {
             return None;
         }
-        let atom = |node| match node {
-            Root => Atom::Head,
-            Child
-                if matches!(
-                    self.branch,
-                    Branch::Extract(Case::Here) | Branch::Insert { .. }
-                ) =>
-            {
-                Atom::Item
-            }
-            Child => Atom::Next,
-            Selected => Atom::Item,
-            Rest => Atom::Suffix,
-        };
         let Term::Address(mut node) = frame.get(result)? else {
             return None;
         };
-        let detached = if self.branch.hit() {
+        let detached = if node != Node::Root {
             if !matches!(self.next.get(&node)?, Link::End) {
                 return None;
             }
-            let member = atom(node);
+            let member = source.atom(node)?;
             node = frame.attached(node)?;
             Some(member)
         } else {
@@ -333,8 +297,9 @@ impl Frontier {
             if !seen.insert(node) {
                 return None;
             }
-            remaining.push(atom(node));
-            if node == Rest {
+            let atom = source.atom(node)?;
+            remaining.push(atom);
+            if atom == Atom::Suffix {
                 break;
             }
             match *self.next.get(&node)? {
@@ -353,12 +318,23 @@ impl Frontier {
                 }
             }
         }
-        Some(Equation {
-            branch: self.branch,
-            site,
-            remaining,
-            detached,
-        })
+        // Only now classify the observation for display and exit pairing.
+        let branch = if self.separate.is_some() {
+            Branch::Insert {
+                suffix: questions.present(Node::Root)?,
+            }
+        } else {
+            Branch::Extract(questions.case()?)
+        };
+        Some((
+            source,
+            Equation {
+                branch,
+                site,
+                remaining,
+                detached,
+            },
+        ))
     }
 }
 
@@ -410,44 +386,60 @@ pub(crate) fn check(
     // Each term is substituted at most once per world. The ordinary replay
     // charges for every visited instruction and edge, including repeats.
     let mut equations = vec![];
+    let mut sources = vec![];
     let mut frontier = None;
     let mut visits = 0;
     let mut selector = None;
-    let mut visit = |branch, frame: &Frame, block: &VirBasicBlock, layout: &Layout| {
-        visits += 1;
-        let path = frontier.get_or_insert_with(|| Frontier::new(branch));
-        if path.branch != branch {
-            return Err(Error::Profile);
-        }
-        for (i, op) in block.instructions.iter().enumerate() {
-            let site = VirLocation::Instruction {
-                function,
-                block: block.id,
-                ordinal: i as u64,
-            };
-            let compared = path.compared;
-            path.apply(&op.instruction, frame, layout)
-                .ok_or(Error::Instruction(site))?;
-            if compared.is_none()
-                && let Some(by) = path.compared
-            {
-                selector.get_or_insert((by, site));
+    let separate = summary.insertion.as_ref().map(|_| Node::Child);
+    let visit =
+        |questions: &step::Questions, frame: &Frame, block: &VirBasicBlock, layout: &Layout| {
+            visits += 1;
+            let path = frontier.get_or_insert_with(|| Frontier::new(separate));
+            for (i, op) in block.instructions.iter().enumerate() {
+                let site = VirLocation::Instruction {
+                    function,
+                    block: block.id,
+                    ordinal: i as u64,
+                };
+                path.apply(&op.instruction, frame, layout, site)
+                    .ok_or(Error::Instruction(site))?;
             }
-        }
-        if let T::Return { values } = &block.terminator.terminator {
-            let site = VirLocation::Terminator {
-                function,
-                block: block.id,
-            };
-            let result = *values.first().ok_or(Error::Edge(site))?;
-            equations.push(
-                path.equation(frame, result, site)
-                    .ok_or(Error::Edge(site))?,
-            );
-            frontier = None;
-        }
-        Ok(())
-    };
+            if let T::Branch { condition, .. } = &block.terminator.terminator
+                && let Some(Term::Comparison(source, positive)) = frame.get(*condition)
+            {
+                let &(by, predicate, site) = path.computed.get(&source).ok_or(Error::Profile)?;
+                let expected = if positive {
+                    VirIntegerPredicate::Equal
+                } else {
+                    VirIntegerPredicate::NotEqual
+                };
+                let decision = (by, questions.selected().ok_or(Error::Profile)?);
+                if path.child_result.is_some()
+                    || predicate != expected
+                    || path
+                        .compared
+                        .replace(decision)
+                        .is_some_and(|old| old != decision)
+                    || selector.get_or_insert((by, site)).0 != by
+                {
+                    return Err(Error::Instruction(site));
+                }
+            }
+            if let T::Return { values } = &block.terminator.terminator {
+                let site = VirLocation::Terminator {
+                    function,
+                    block: block.id,
+                };
+                let result = *values.first().ok_or(Error::Edge(site))?;
+                let (source, equation) = path
+                    .equation(questions, frame, result, site)
+                    .ok_or(Error::Edge(site))?;
+                sources.push(source);
+                equations.push(equation);
+                frontier = None;
+            }
+            Ok(())
+        };
     let canonical = match spec {
         SequenceSpec::Extract { by, .. } if authorized_extraction(summary) => {
             let proof = summary.extraction.as_ref().ok_or(Unchecked)?;
@@ -460,12 +452,21 @@ pub(crate) fn check(
             let Some(crate::PredicateBody::Inductive(d)) = &decl.representation else {
                 return Err(Unsupported);
             };
-            let (actual, _) = replay(unit, function, d, budget, |case, frame, block, layout| {
-                visit(Branch::Extract(case), frame, block, layout)
-            })?;
-            if proof.predicate != decl.id
-                || actual.descent != proof.descent
-                || actual.effects != proof.effects
+            // Replay demands without search. Neither the proposed label
+            // nor an index into the proof is passed to the observer.
+            let (descent, plan) = check_cases(
+                unit,
+                function,
+                d,
+                walk::supplied(proof.plan.answers()),
+                budget,
+                visit,
+            )?;
+            if plan != proof.plan
+                || !plan.covers_cases(&proof.exits)
+                || proof.predicate != decl.id
+                || descent != proof.descent
+                || plan.effects() != &proof.effects
                 || equations
                     .iter()
                     .map(|e| (e.branch, e.site))
@@ -489,14 +490,7 @@ pub(crate) fn check(
                 return Err(Unsupported);
             }
             let proof = summary.insertion.as_ref().ok_or(Unchecked)?;
-            let actual = induction::insert::observe_insertion(
-                unit,
-                f,
-                budget,
-                |suffix, frame, block, layout| {
-                    visit(Branch::Insert { suffix }, frame, block, layout)
-                },
-            )?;
+            let actual = induction::insert::observe_insertion(unit, f, budget, &proof.plan, visit)?;
             if actual != *proof
                 || equations
                     .iter()
@@ -516,18 +510,19 @@ pub(crate) fn check(
     };
     // Close the stronger IH in every world BEFORE checking a user's claim.
     // In particular a bad residual equation cannot prove itself recursively.
-    for actual in &equations {
+    for (source, actual) in sources.iter().zip(&equations) {
         charge(budget, 1 + actual.remaining.len())?;
-        if actual.branch.expand(&canonical, actual.site)? != *actual {
+        let (remaining, detached) = source.expand(&canonical)?;
+        if remaining != actual.remaining || detached != actual.detached {
             return Err(Unchecked);
         }
     }
     let law = model::lemma(budget)?;
-    let decompositions = model::check(&equations, law, budget)?;
-    for (actual, model) in equations.iter().zip(&decompositions) {
+    let decompositions = model::check(&sources, &equations, law, budget)?;
+    for ((source, actual), model) in sources.iter().zip(&equations).zip(&decompositions) {
         let terms = match spec {
             SequenceSpec::Extract { miss, hit, .. } => {
-                if actual.branch.hit() {
+                if source.detached.is_some() {
                     hit.len()
                 } else {
                     miss.len()
@@ -537,8 +532,8 @@ pub(crate) fn check(
         };
         charge(budget, 1 + terms)?;
         let expected = model.requested(actual, spec, law, budget)?;
-        // Keep the previous independent substitution as a migration oracle.
-        if expected != actual.branch.expand(spec, actual.site)? {
+        let (remaining, detached) = source.expand(spec)?;
+        if remaining != expected.remaining || detached != expected.detached {
             return Err(Unchecked);
         }
         if *actual != expected {

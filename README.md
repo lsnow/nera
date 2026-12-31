@@ -175,8 +175,10 @@ interior node by key and insert that same node into the other list. The
 session API can verify the client without the provider's source. Linking
 then checks the actual implementation and the identity of each moved node.
 Clients match `Miss(intact)` or `Hit(rest,item)` without comparing raw addresses.
-The verifier checks all five removal paths and both insertion paths, even
-when the library uses a single `return` for both insertion cases.
+The verifier follows the actual link reads, branches and recursive results
+on all five removal paths and both insertion paths, even when they share a
+`return`. A provider can compare several fields. The branch that selects the
+node determines which comparison matters.
 An [optional Rust API check](tests/intrusive/sequence.rs) verifies which node
 was removed and how reinsertion affects the order of the remaining nodes.
 It does not add guarantees to the imported interface.

@@ -321,8 +321,16 @@ identifies the selected node:
 
 - `two_words` reads both `key` and `rank`. Changing only the comparison can
   select a different original node even when the program still returns `42`.
+- `two_comparisons` computes tests on both `key` and `rank`. Only the test
+  used by the selection branch determines which node to remove.
 - `early_comparison` computes the match before checking the next link. Even
   if the tail matches, the search must leave it in place.
+- `read_predecessor` reads `item.prev` while holding `item`. Repairing the
+  next node's back link still requires ownership of that next node.
+- `reread_frame` reads the retained root's unchanged `next` after recursion.
+  The address identifies the child but does not recover its ownership.
+- `returned_edge` reads the child's `prev` after recovering its owner. On a
+  hit, the search must first detach the shortened list from the returned node.
 - `shared_take` returns through one local variable. The five paths still
   have separate obligations for the returned owner and its attached list.
 - `shared_insert` puts the final attach and return after the conditional.

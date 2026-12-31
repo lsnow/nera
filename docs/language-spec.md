@@ -1003,7 +1003,7 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. The resource summary profile is v246;
+execution alone is not a resource proof. The resource summary profile is v253;
 providers issued under earlier profiles must be reissued. The public summary
 format is V4 and the relation kernel is v174. HIR is V71, VIR is V75, and the
 runtime dump is `runtime-vir-v29`.
@@ -1138,8 +1138,24 @@ load order, identifies the selected field. A provider may compute
 `let found=item.key==key;` before testing whether `item.next` is null. The
 read still requires permission and initialization. If this is the last node,
 the provider must restore the list without using `found` to select that node.
-The verifier checks both answers to each applicable question against the
-actual loads, branches and recursive results, even at a shared return.
+Several comparisons may be computed, but only one may control selection.
+An unused ordering comparison does not change an equality search.
+
+The verifier checks each observed link against the recursive predicate's
+step or base case. An unread successor is not evidence of a null link. Each
+applicable question needs both answers, and each path must discharge all
+its obligations. For example, if the child passed to recursion already has
+a known successor, the single-node case cannot apply. Every remaining child
+result must match exactly one parent continuation. The verifier replays
+recursive removal from the original entry and checks the recorded states
+before publication, issuance and linking. Exit names do not establish coverage.
+
+After recursion the provider may reread the retained root's unchanged `next`.
+That address does not restore the child permission. On a miss the returned
+owner is the child. On a hit the provider must first recover the shortened
+child segment from the returned member with `detach_owner`. Only while
+holding that child may the provider read its preserved `prev` link. The
+predecessor address does not confer ownership of the parent.
 
 A call may have several incoming states. Within one state, the verifier can
 split an uncertain word selector into disjoint intervals that cover its entire
@@ -1189,8 +1205,10 @@ implementation in its original provider session. `SequenceSpec::first_internal`
 selects the first matching interior node, excluding both endpoints. A miss
 preserves the sequence; a hit removes that exact node and preserves the order
 of the others. `SequenceSpec::after_root` checks insertion immediately after
-the destination root. The checker derives the equations from the implementation,
-not from caller-supplied paths or indices. A mismatch or exhausted logic budget
+the destination root. The checker derives the input sequence from the links
+actually read, any separate input member, the selection decision and the
+recursive result. It checks the output against the returned owner and current
+links, not against an order inferred from exit names. A mismatch or exhausted logic budget
 leaves the safety result unchanged. A `SequenceReport` grants no call rights.
 
 A [branching predicate](../spec/cases/verify/intrusive-compose.nera) assigns

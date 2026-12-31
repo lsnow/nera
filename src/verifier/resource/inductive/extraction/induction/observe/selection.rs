@@ -64,14 +64,8 @@ impl Trace {
         if self.returned != Some(carrier) {
             return None;
         }
-        let mut input = vec![Root];
-        if self.occupied {
-            input.push(Child);
-        }
-        let open = self.next == Some(true);
-        if open {
-            input.push(Rest);
-        }
+        let input = self.input(false)?;
+        let open = !self.prefix.closed();
         let mut before = Cells::new();
         let mut after = Cells::new();
         let mut local = None;
@@ -81,23 +75,26 @@ impl Trace {
             descent = Some(hit);
             // The IH owns all internal changes. On a hit, the former tail
             // is no longer nameable and the direct child is opaque again.
+            let binding = Strict::bind(Root, |n| self.prefix.read(n)?)?;
+            let returned = if hit { Selected } else { binding.child };
+            let remaining = binding.reclose(input, returned)?;
             if hit {
-                if carrier != Selected || input.pop()? != Rest || held != input {
+                if carrier != returned || held != remaining {
                     return None;
                 }
-            } else if self.transport != input {
+            } else if self.transport != remaining {
                 return None;
             }
         } else {
-            word::expose(&mut before, &input, true, open)?;
+            word::expose(&mut before, input, true, open)?;
             if carrier == Root {
                 if self.transport != input {
                     return None;
                 }
                 after.clone_from(&before);
             } else {
-                let gap = word::Cut::recover(held, &[carrier], &input)?;
-                if gap.left == 0 || gap.right == 0 {
+                let gap = word::Cut::recover(held, &[carrier], input)?;
+                if gap.interior(input)? != &carrier {
                     return None;
                 }
                 word::expose(&mut after, held, true, open)?;
@@ -105,9 +102,12 @@ impl Trace {
                 local = Some(gap);
             }
         }
+        if open != (local.is_some() || descent.is_some()) {
+            return None;
+        }
         self.check_stores(before, after)?;
         Some((
-            Case::observed(self.occupied, self.next, local.is_some(), descent)?,
+            Case::classify(self.successor(Root)?, local.is_some(), descent),
             local,
         ))
     }

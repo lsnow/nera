@@ -125,19 +125,19 @@ pub(in crate::verifier) fn insert(
     factory::check_frame(&out).map_err(|e| resource(InductiveCheckError::Resource(e)))?;
     let mut before = input.clone();
     *before.value_mut(*p).ok_or(Error::Profile)? = AbstractValue::Permission(head.permission);
-    let mut window = vec![root, item];
-    window.extend(path.get(1).copied());
-    let suffix = path.len() > 1;
     proof.plan.bind(f, &proof.exits, &proof.effects, budget)?;
     if !proof.covers_suffix() {
         return Err(Error::Profile);
     }
-    let (evidence, route) = proof.plan.route(suffix)?;
+    let (evidence, route, boundary) = proof.plan.insertion(path.len() > 1).ok_or(Error::Profile)?;
     let cut = proof
         .plan
         .expand(evidence, path.len())
         .ok_or(Error::Profile)?;
-    apply_stores(&mut out, runtime.memory, &window, f, &route.stores)?;
+    let bound = boundary
+        .operands(path.iter().copied(), Some(item))
+        .ok_or(Error::Profile)?;
+    apply_stores(&mut out, runtime.memory, &bound, f, &route.stores)?;
     *out.value_mut(*q).ok_or(Error::Profile)? = AbstractValue::Permission(
         moved
             .permission

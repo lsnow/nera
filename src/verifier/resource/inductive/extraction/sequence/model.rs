@@ -147,34 +147,38 @@ fn word(parts: &[Atom], law: Associative, b: &mut LogicBudget) -> Result<Seq<Ato
 }
 
 fn decompose(
-    branch: Branch,
+    source: &Source,
     law: Associative,
     b: &mut LogicBudget,
 ) -> Result<Decomposition, LogicError> {
-    use Atom::*;
-    use Branch::*;
-    use Case::*;
-    // Recursive miss keeps the complete child. Recursive hit has one known
-    // nonmatching child followed by the still symbolic skipped prefix.
-    let (source, left, right): (&[Atom], &[Atom], &[Atom]) = match branch {
-        Extract(Singleton) | Insert { suffix: false } => (&[Head], &[Head], &[]),
-        Extract(LastChild) => (&[Head, Next], &[Head], &[Next]),
-        Extract(ThereMiss) => (&[Head, Next, Suffix], &[Head], &[Next, Suffix]),
-        Extract(Here) => (&[Head, Item, Suffix], &[Head], &[Suffix]),
-        Extract(ThereHit) => (
-            &[Head, Next, Prefix, Item, Suffix],
-            &[Head, Next, Prefix],
-            &[Suffix],
-        ),
-        Insert { suffix: true } => (&[Head, Suffix], &[Head], &[Suffix]),
+    let separate = source.separate;
+    let detached = source.detached;
+    let parts = source.input.as_slice();
+    if parts.first() != Some(&Atom::Head)
+        || parts.iter().collect::<BTreeSet<_>>().len() != parts.len()
+        || separate.is_some_and(|item| detached.is_some() || parts.contains(&item))
+    {
+        return Err(LogicError::Unproved);
+    }
+    // Remove the unique interior singleton, or use the empty gap after
+    // the head for the identity and insertion specifications.
+    let (left, right) = if let Some(item) = detached {
+        let i = parts
+            .iter()
+            .position(|&a| a == item)
+            .ok_or(LogicError::Unbound)?;
+        if i == 0 || i + 1 == parts.len() {
+            return Err(LogicError::Unproved);
+        }
+        (&parts[..i], &parts[i + 1..])
+    } else {
+        parts.split_at(1)
     };
-    let input = word(source, law, b)?;
+    let input = word(parts, law, b)?;
     let context = Context {
         left: word(left, law, b)?,
         right: word(right, law, b)?,
     };
-    let separate = matches!(branch, Insert { .. }).then_some(Item);
-    let detached = branch.hit().then_some(Item);
     let old = detached.map_or_else(Seq::empty, |x| Seq::piece(piece(x)));
     let new = separate.map_or_else(Seq::empty, |x| Seq::piece(piece(x)));
     let remaining = context.replace(&input, &old, &new, law, b)?;
@@ -209,14 +213,19 @@ fn decompose(
 }
 
 pub(super) fn check(
+    sources: &[Source],
     equations: &[Equation],
     law: Associative,
     b: &mut LogicBudget,
 ) -> Result<Vec<Decomposition>, SequenceError> {
-    equations
+    if sources.len() != equations.len() {
+        return Err(SequenceError::Unchecked);
+    }
+    sources
         .iter()
-        .map(|observed| {
-            let model = decompose(observed.branch, law, b).map_err(failure)?;
+        .zip(equations)
+        .map(|(source, observed)| {
+            let model = decompose(source, law, b).map_err(failure)?;
             if observed.detached != model.detached
                 || word(&observed.remaining, law, b).map_err(failure)? != model.remaining
             {

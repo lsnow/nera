@@ -9,8 +9,7 @@ use crate::verifier::{
 };
 
 pub(super) fn check(
-    proof: &FunctionVerification,
-    config: CfgAnalysisConfig,
+    proof: &Frozen<'_>,
     contract: &InstantiatedContract,
     site: Site,
     op: &I,
@@ -22,10 +21,9 @@ pub(super) fn check(
     else {
         return Err(E::Unsupported);
     };
-    let cfg = proof.cfg();
+    let Frozen { body, cfg, config } = *proof;
     let before = path.state();
-    let call = proof
-        .summary()
+    let call = body
         .call_uses
         .iter()
         .find(|c| {
@@ -35,7 +33,7 @@ pub(super) fn check(
         .ok_or(E::Transfer(site))?;
     let observed = &call.observation;
     if call.outcome != CallSummaryOutcome::Inductive
-        || observed.dependency.as_ref() != Some(&proof.summary().binding)
+        || observed.dependency.as_ref() != Some(&body.binding)
         || observed.mapping_loss.is_some()
         || observed
             .arguments
@@ -73,7 +71,7 @@ pub(super) fn check(
             // The input has a nonempty remainder; Singleton is impossible.
             // A miss carries the remainder. A hit returns the selected member.
             resources.push(if hit { returned } else { rest });
-            interface.plan.child_evidence(hit).ok_or(fail)?
+            interface.plan.child_evidence(site.world, hit).ok_or(fail)?
         }
         Route::Positions(p) => {
             let interface = cfg.drain.as_ref().ok_or(fail)?;

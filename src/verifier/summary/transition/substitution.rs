@@ -198,7 +198,7 @@ fn events(
 // corresponding *private* guard holds, even for ABI-identical alternatives.
 fn guard(
     body: &FunctionSummary,
-    partition: Partition,
+    (evidence, partition): (usize, Partition),
     before: &ResourceState,
     args: &[VirValueId],
     inputs: &Inputs<'_>,
@@ -235,12 +235,16 @@ fn guard(
             if rows.len() != width(owner(0)?) {
                 return None;
             }
-            body.extraction.as_ref()?.plan.confirms(
+            let proof = body.extraction.as_ref()?;
+            if !proof.plan.covers_cases(&proof.exits) || proof.exits.get(evidence)?.0 != case {
+                return None;
+            }
+            proof.plan.confirms(
                 before,
                 target,
                 rows.iter().map(|row| row.pointer),
                 returned?,
-                case,
+                evidence,
             )
         }
         Partition::Attachment { occupied, .. } => {
@@ -476,7 +480,15 @@ pub(in crate::verifier) fn substitute(
             _ => return None,
         }
     }
-    guard(body, partition, before, args, &inputs, &rows, returned)?;
+    guard(
+        body,
+        (evidence, partition),
+        before,
+        args,
+        &inputs,
+        &rows,
+        returned,
+    )?;
     Some(Instance {
         events: events(&rows, &formal.effects, after)?,
         indirect: inputs

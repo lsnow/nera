@@ -53,7 +53,7 @@ pub struct ExtractionTransfer {
     pub(super) projected_frame: PredicateLedger,
     pub(super) comparison: (VirLocation, bool),
     pub(super) elimination: Elimination,
-    pub(super) case: Case,
+    pub(super) evidence: usize,
     #[cfg(test)]
     pub(super) members: Vec<AbstractPointer>,
 }
@@ -395,9 +395,12 @@ pub(super) fn transfer_with(
     let mut transfers = Vec::with_capacity(selectors.len());
     for cell in selectors {
         let plan::Selection {
-            case,
+            evidence,
             selected,
             stores,
+            local,
+            start,
+            ..
         } = plan.select(
             path.len(),
             |i| {
@@ -413,9 +416,13 @@ pub(super) fn transfer_with(
             out.restrict_word_case(key, interval)
                 .ok_or(Error::Profile)?;
         }
-        if let Some(x) = selected {
-            apply_stores(&mut out, runtime.memory, &path[x - 1..=x + 1], body, stores)?;
-        }
+        let bound = local
+            .operands(
+                path.get(start..).ok_or(Error::Profile)?.iter().copied(),
+                None,
+            )
+            .ok_or(Error::Profile)?;
+        apply_stores(&mut out, runtime.memory, &bound, body, stores)?;
         let (sites, branch, result) = match selected {
             Some(i) => (hit_sites.clone(), hit, step_of(path[i])?),
             None => (miss_sites.clone(), miss, head),
@@ -510,7 +517,7 @@ pub(super) fn transfer_with(
             projected_frame,
             comparison: (compare, then_target == branch),
             elimination,
-            case,
+            evidence,
             #[cfg(test)]
             members: path
                 .iter()
@@ -642,18 +649,13 @@ fn check_body<'u>(
 fn apply_stores(
     state: &mut ResourceState,
     memory: &VirMemorySchema,
-    window: &[&InductiveInstance],
+    bound: &BTreeMap<Node, &InductiveInstance>,
     body: &VirFunction,
     stores: &[plan::Store],
 ) -> Result<(), Error> {
     for store in stores {
         let pair = store::pair(body, store.block, store.index).ok_or(Error::Profile)?;
-        let owner = |n| match n {
-            Node::Root => step_of(window[0]),
-            Node::Child => step_of(window[1]),
-            Node::Rest => step_of(window.get(2).ok_or(Error::Profile)?),
-            Node::Selected => Err(Error::Profile),
-        };
+        let owner = |n| step_of(bound.get(&n).ok_or(Error::Profile)?);
         let h = owner(store.owner)?;
         let address = match store.address {
             Some(n) => owner(n)?.pointer,

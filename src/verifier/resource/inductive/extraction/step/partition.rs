@@ -1,10 +1,10 @@
 //! Record a question when it is used. The body, not a table indexed by
 //! exit names, fixes the producer, consumer and order of observations.
-use super::{Case, Node, VirBlockId, VirValueId};
+use super::{Boundary, Case, Node, VirBlockId, VirValueId};
 use crate::predicate_logic::delivery::cover;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Question {
+pub(in crate::verifier::resource::inductive::extraction) enum Question {
     Link(Node, VirValueId),
     Decision {
         source: VirValueId,
@@ -39,9 +39,9 @@ impl Questions {
         if let Some(old) = self.selected() {
             return (answer == old).then_some(());
         }
-        if self.present(Node::Child) != Some(true) {
-            return None;
-        }
+        // The question is enabled by an exposed interior, not by the
+        // mere presence of a computed boolean or a prospective exit tag.
+        Boundary::observed_prefix(self)?.application()?;
         self.0.push((
             Decision {
                 source,
@@ -59,10 +59,17 @@ impl Questions {
         self.0.push((Descent(source), detached));
         Some(())
     }
+    pub fn links(&self) -> impl Iterator<Item = (Node, bool)> + '_ {
+        self.0.iter().filter_map(|&(q, present)| match q {
+            Link(n, _) => Some((n, present)),
+            _ => None,
+        })
+    }
+    pub fn answers(&self) -> Vec<bool> {
+        self.0.iter().map(|&(_, answer)| answer).collect()
+    }
     pub fn present(&self, owner: Node) -> Option<bool> {
-        self.0
-            .iter()
-            .find_map(|&(q, v)| matches!(q, Link(n,_) if n==owner).then_some(v))
+        self.links().find_map(|(n, v)| (n == owner).then_some(v))
     }
     pub fn selected(&self) -> Option<bool> {
         self.0
@@ -74,18 +81,48 @@ impl Questions {
             .iter()
             .find_map(|&(q, v)| matches!(q, Descent(_)).then_some(v))
     }
-    pub fn case(&self) -> Option<Case> {
-        let choice = self.selected();
-        let child = self.child_result();
-        if (choice == Some(false)) != child.is_some() {
+    // A full binary tree does not establish enabledness. Replay the supplied
+    // questions in order, without any exit labels or prefilled answers. A
+    // repeated Load or Branch may reuse an answer during execution but must
+    // not create a second independent fork in the submitted evidence.
+    pub(super) fn premise(&self, inverse: bool) -> Option<Boundary> {
+        let mut input = Boundary::start(inverse);
+        let mut closed = false;
+        let mut decision = None;
+        let mut descended = false;
+        for &(question, answer) in &self.0 {
+            match question {
+                Link(owner, _) if decision.is_none() && !closed => {
+                    input.reveal(owner, answer)?;
+                    closed = !answer;
+                }
+                Decision { .. } if !inverse && decision.is_none() => {
+                    input.application()?;
+                    decision = Some(answer);
+                }
+                Descent(_) if decision == Some(false) && !descended => descended = true,
+                _ => return None,
+            }
+        }
+        input.read(Node::Root, true)?;
+        if !inverse && (closed == decision.is_some() || descended != (decision == Some(false))) {
             return None;
         }
-        Case::observed(
+        Some(input)
+    }
+
+    pub fn case(&self) -> Option<Case> {
+        self.premise(false)?;
+        Some(Case::classify(
             self.present(Node::Root)?,
-            self.present(Node::Child),
-            choice == Some(true),
-            child,
-        )
+            self.selected() == Some(true),
+            self.child_result(),
+        ))
+    }
+
+    pub fn suffix(&self) -> Option<bool> {
+        self.premise(true)?;
+        self.present(Node::Root)
     }
     #[cfg(test)]
     pub fn corrupt(&mut self, fault: usize) {
@@ -103,18 +140,23 @@ impl Questions {
         }
     }
 
+    pub fn tree<'a>(rows: impl IntoIterator<Item = &'a Self>) -> Option<cover::Tree<Question>> {
+        cover::tree(rows.into_iter().map(|r| r.0.iter().copied()))
+    }
+
     pub fn covers<'a>(rows: impl IntoIterator<Item = &'a Self>) -> bool {
         cover::branches(rows.into_iter().map(|r| r.0.iter().copied()))
     }
 }
 
 impl Case {
+    #[cfg(test)]
     pub(in crate::verifier::resource::inductive::extraction) fn propose() -> Vec<Self> {
         Self::LABELS.to_vec()
     }
 
-    // Only label integrity. The executed questions must separately prove
-    // coverage, both in the symbolic walk and in the physical replay.
+    // Historical label inventory, only a differential oracle.
+    #[cfg(test)]
     pub(in crate::verifier) fn covers(cases: impl IntoIterator<Item = Self>) -> bool {
         let mut unused = Self::LABELS.to_vec();
         for c in cases {
@@ -126,7 +168,7 @@ impl Case {
         unused.is_empty()
     }
 
-    // A dictionary for the public diagnostic names, not route order.
+    #[cfg(test)]
     const LABELS: [Self; 5] = [
         Self::Singleton,
         Self::LastChild,
@@ -135,16 +177,21 @@ impl Case {
         Self::ThereHit,
     ];
 
-    // Candidate inputs to symbolic execution, not evidence for the plan.
+    // Historical projection for differential tests only. No production
+    // constructor or comparison answer can be obtained from a label.
+    #[cfg(test)]
     pub(in crate::verifier) fn has_child(self) -> bool {
         self != Self::Singleton
     }
+    #[cfg(test)]
     pub(super) fn has_suffix(self) -> bool {
         self.has_child() && self != Self::LastChild
     }
+    #[cfg(test)]
     pub(in crate::verifier::resource::inductive::extraction) fn take_here(self) -> Option<bool> {
         self.has_suffix().then_some(self == Self::Here)
     }
+    #[cfg(test)]
     pub(super) fn child_result(self) -> Option<bool> {
         (self.take_here() == Some(false)).then_some(self == Self::ThereHit)
     }
@@ -166,41 +213,136 @@ impl Case {
         (!evidence.is_empty()).then_some(evidence)
     }
 
-    // Encode independently recovered facts. Missing is not false.
-    pub(in crate::verifier::resource::inductive::extraction) fn observed(
+    // Encode independently recovered facts. This projection is total: it
+    // cannot establish enabledness, a completed route, or coverage.
+    pub(in crate::verifier::resource::inductive::extraction) fn classify(
         child: bool,
-        suffix: Option<bool>,
         local: bool,
         descent: Option<bool>,
-    ) -> Option<Self> {
-        match (child, suffix, local, descent) {
-            (false, None, false, None) => Some(Self::Singleton),
-            (true, Some(false), false, None) => Some(Self::LastChild),
-            (true, Some(true), true, None) => Some(Self::Here),
-            (true, Some(true), false, Some(hit)) => {
-                Some(if hit { Self::ThereHit } else { Self::ThereMiss })
-            }
-            _ => None,
+    ) -> Self {
+        if let Some(hit) = descent {
+            if hit { Self::ThereHit } else { Self::ThereMiss }
+        } else if local {
+            Self::Here
+        } else if child {
+            Self::LastChild
+        } else {
+            Self::Singleton
         }
     }
 
+    #[cfg(test)]
     pub(in crate::verifier) fn at(length: usize, selected: Option<usize>) -> Option<Self> {
         if length == 0 || selected.is_some_and(|i| i == 0 || i >= length - 1) {
             return None;
         }
         let local = selected == Some(1);
-        Self::observed(
+        Some(Self::classify(
             length > 1,
-            (length > 1).then_some(length > 2),
             local,
             (length > 2 && !local).then_some(selected.is_some()),
-        )
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn constructor_domain_requires_each_enabled_fork_exactly_once_and_in_order() {
+        use Node::*;
+        let id = VirValueId::new(0);
+        let alphabet = [
+            Link(Root, id),
+            Link(Child, id),
+            Link(Rest, id),
+            Link(Selected, id),
+            Decision {
+                source: id,
+                block: VirBlockId::new(0),
+                condition: id,
+            },
+            Descent(id),
+        ];
+        let mut accepted = [0, 0];
+        // Independent syntax oracle: every word over six kinds of question
+        // and both answers, through the longest admitted constructor path.
+        for len in 0..=4 {
+            for mut value in 0..12usize.pow(len) {
+                let symbols: Vec<_> = (0..len)
+                    .map(|_| {
+                        let n = value % 12;
+                        value /= 12;
+                        n
+                    })
+                    .collect();
+                let row = Questions(
+                    symbols
+                        .iter()
+                        .map(|&n| (alphabet[n / 2], n % 2 == 1))
+                        .collect(),
+                );
+                let take = match symbols.as_slice() {
+                    [0] => Some(Case::Singleton),
+                    [1, 2] => Some(Case::LastChild),
+                    [1, 3, 9] => Some(Case::Here),
+                    [1, 3, 8, 10] => Some(Case::ThereMiss),
+                    [1, 3, 8, 11] => Some(Case::ThereHit),
+                    _ => None,
+                };
+                let insert = match symbols.as_slice() {
+                    [0] => Some(false),
+                    [1] => Some(true),
+                    _ => None,
+                };
+                assert_eq!(row.case(), take, "{row:?}");
+                assert_eq!(row.suffix(), insert, "{row:?}");
+                accepted[0] += usize::from(take.is_some());
+                accepted[1] += usize::from(insert.is_some());
+            }
+        }
+        assert_eq!(accepted, [5, 2]);
+    }
+
+    #[test]
+    fn constructor_domain_rejects_an_extra_full_fork_even_when_the_tree_is_complete() {
+        let id = VirValueId::new(1);
+        let root = Link(Node::Root, id);
+        let child = Link(Node::Child, id);
+        let choose = Decision {
+            source: id,
+            block: VirBlockId::new(2),
+            condition: id,
+        };
+        let descend = Descent(id);
+        let mut rows = vec![
+            Questions(vec![(root, false)]),
+            Questions(vec![(root, true), (child, false)]),
+            Questions(vec![(root, true), (child, true), (choose, true)]),
+        ];
+        for answer in [false, true] {
+            rows.push(Questions(vec![
+                (root, true),
+                (child, true),
+                (choose, false),
+                (descend, answer),
+            ]));
+        }
+        assert!(Questions::covers(&rows));
+        assert!(rows.iter().all(|row| row.premise(false).is_some()));
+        for i in 0..rows.len() {
+            for extra in [root, child, choose, descend] {
+                let mut extended = rows.clone();
+                let mut sibling = extended[i].clone();
+                extended[i].0.push((extra, false));
+                sibling.0.push((extra, true));
+                assert!(sibling.premise(false).is_none() && extended[i].premise(false).is_none());
+                extended.push(sibling);
+                assert!(Questions::covers(&extended));
+            }
+        }
+    }
+
     #[test]
     fn strict_child_cases_pay_for_each_parent_outcome_once() {
         use Case::*;

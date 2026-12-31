@@ -30,18 +30,17 @@ fn split(
     unit: &ResolvedVirUnit<'_>,
     f: &VirFunction,
     budget: &mut LogicBudget,
-    visit: impl FnMut(bool, &Frame, &VirBasicBlock, &Layout) -> Result<(), Error>,
+    visit: impl FnMut(&step::Questions, &Frame, &VirBasicBlock, &Layout) -> Result<(), Error>,
 ) -> Result<Split, Error> {
-    let guards = crate::predicate_logic::delivery::cover::propose::<1>(2).ok_or(Error::Profile)?;
-    check_cases(unit, f, guards, budget, visit)
+    check_cases(unit, f, walk::propose(), budget, visit)
 }
 
 fn check_cases(
     unit: &ResolvedVirUnit<'_>,
     f: &VirFunction,
-    guards: Vec<[bool; 1]>,
+    choices: impl walk::Choices,
     budget: &mut LogicBudget,
-    visit: impl FnMut(bool, &Frame, &VirBasicBlock, &Layout) -> Result<(), Error>,
+    visit: impl FnMut(&step::Questions, &Frame, &VirBasicBlock, &Layout) -> Result<(), Error>,
 ) -> Result<Split, Error> {
     let initial = budget.remaining();
     let vir = unit.as_unit();
@@ -81,20 +80,11 @@ fn check_cases(
     if args.keys().copied().ne(0..f.signature.parameters.len()) {
         return Err(Error::Profile);
     }
-    if !crate::predicate_logic::delivery::cover::product([predicate], guards.iter().copied()) {
-        return Err(Error::Profile);
-    }
-    let traversal = walk::prove(
+    let traversal = walk::prove::<bool>(
         unit,
         f,
         &layout,
-        guards.into_iter().map(|[suffix]| {
-            (
-                suffix,
-                Frame::insertion(suffix),
-                args.values().copied().collect(),
-            )
-        }),
+        (args.into_values().collect(), choices),
         budget,
         |site| {
             vir.source_map
@@ -175,6 +165,53 @@ fn check_cases(
 
 #[cfg(test)]
 #[test]
+fn bound_rows_bind_the_independent_receipt_outside_the_opaque_suffix() {
+    let v = frontier::tests::preview();
+    let unit = v.validated_unit().unwrap().resolve().unwrap();
+    let f = unit
+        .runtime()
+        .functions
+        .iter()
+        .find(|f| crate::vir::inductive_interface::insertion_predicate(unit.as_unit(), f).is_some())
+        .unwrap();
+    for first in [true, false] {
+        let plan = check_cases(
+            &unit,
+            f,
+            walk::supplied([vec![first], vec![!first]]),
+            &mut LogicBudget::default(),
+            |_, _, _, _| Ok(()),
+        )
+        .unwrap()
+        .proof
+        .plan;
+        for width in 1..=32 {
+            let occupied = width > 1;
+            let (index, route, premise) = plan.insertion(occupied).unwrap();
+            assert_eq!(index, usize::from(first != occupied));
+            let bound = premise.operands(0..width, Some(90)).unwrap();
+            assert_eq!(bound[&Child], 90);
+            assert_eq!(bound.get(&Rest).copied(), occupied.then_some(1));
+            assert_eq!(bound[&Root], 0);
+            assert!(route.stores.iter().all(|s| bound.contains_key(&s.owner)
+                && s.address.is_none_or(|a| bound.contains_key(&a))));
+            assert!(premise.operands(0..width, None).is_none());
+            assert!(plan.expand(1 - index, width).is_none());
+            for swap in [true, false] {
+                let mut changed = plan.clone();
+                if swap {
+                    changed.exchange_guards(0, 1);
+                } else {
+                    changed.exchange_questions(0, 1);
+                }
+                assert!(changed.insertion(occupied).is_none());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn explicit_suffix_premises_require_both_physical_paths_even_in_reverse_order() {
     let v = frontier::tests::preview();
     let unit = v.validated_unit().unwrap().resolve().unwrap();
@@ -185,7 +222,15 @@ fn explicit_suffix_premises_require_both_physical_paths_even_in_reverse_order() 
         .find(|f| crate::vir::inductive_interface::insertion_predicate(unit.as_unit(), f).is_some())
         .unwrap();
     let mut budget = LogicBudget::default();
-    let run = |guards, b: &mut LogicBudget| check_cases(&unit, f, guards, b, |_, _, _, _| Ok(()));
+    let run = |guards: Vec<[bool; 1]>, b: &mut LogicBudget| {
+        check_cases(
+            &unit,
+            f,
+            walk::supplied(guards.into_iter().map(Vec::from)),
+            b,
+            |_, _, _, _| Ok(()),
+        )
+    };
     let proof = run(vec![[true], [false]], &mut budget).unwrap().proof;
     assert_eq!(proof.exits.map(|x| x.0), [true, false]);
     assert_eq!(proof.plan.route(true).unwrap().1.stores.len(), 4);
@@ -214,18 +259,20 @@ pub(in crate::verifier) fn insertion_paths(
     f: &VirFunction,
     entry: &ResourceState,
 ) -> Option<(Insertion, Vec<Path>)> {
-    let split = split(unit, f, &mut LogicBudget::default(), |_, _, _, _| Ok(())).ok()?;
+    let mut budget = LogicBudget::default();
+    let split = split(unit, f, &mut budget, |_, _, _, _| Ok(())).ok()?;
     let [(root, token), (item, _)] = operands(unit, f, entry, &split.layout)?;
     let mut paths = vec![];
-    for (evidence, (suffix, blocks)) in split.proof.plan.paths().enumerate() {
+    for row in split.proof.plan.insertions() {
+        let (route, boundary) = row?;
         let mut path = Path {
+            inverse: true,
+            #[cfg(test)]
             case: None,
-            boundary: step::Boundary::insertion(
-                suffix,
-                split.proof.plan.placement(evidence, suffix)?,
-            )?,
+            boundary,
             member: item,
-            blocks: blocks.to_vec(),
+            direct: None,
+            blocks: route.blocks.clone(),
             state: entry.clone(),
             slots: BTreeMap::new(),
             root,
@@ -234,7 +281,7 @@ pub(in crate::verifier) fn insertion_paths(
             forward: split.forward,
             layout: split.layout,
         };
-        path.expose(token)?;
+        path.expose(unit, &route.questions, token, &mut budget)?;
         paths.push(path);
     }
     Some((split.proof, paths))
@@ -244,7 +291,8 @@ pub(in crate::verifier::resource::inductive::extraction) fn observe_insertion(
     unit: &ResolvedVirUnit<'_>,
     f: &VirFunction,
     budget: &mut LogicBudget,
-    visit: impl FnMut(bool, &Frame, &VirBasicBlock, &Layout) -> Result<(), Error>,
+    plan: &Plan<bool>,
+    visit: impl FnMut(&step::Questions, &Frame, &VirBasicBlock, &Layout) -> Result<(), Error>,
 ) -> Result<Insertion, Error> {
-    Ok(split(unit, f, budget, visit)?.proof)
+    Ok(check_cases(unit, f, walk::supplied(plan.answers()), budget, visit)?.proof)
 }

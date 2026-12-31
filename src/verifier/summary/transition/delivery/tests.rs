@@ -454,6 +454,52 @@ fn ordered_comparisons_and_returned_roles_are_not_interchangeable_at_publication
 }
 
 #[test]
+fn consumed_comparison_cannot_be_replaced_by_another_real_comparison_before_publication() {
+    let src = include_str!("../../../../../spec/cases/modules/intrusive/relocate.nera");
+    let [equal, ordered] = ["eq_bit", "ord_bit"].map(|bit| {
+        let src = src
+            .replace(
+                "let right=item.next;",
+                "let eq_bit=item.key==key; let ord_bit=item.key>=key; let right=item.next;",
+            )
+            .replace("if item.key==key {", &format!("if {bit} {{"));
+        preview(
+            "relocate",
+            &src,
+            "rehome",
+            include_str!("../../../../../spec/cases/modules/intrusive/rehome.nera"),
+        )
+    });
+    for (v, other) in [(&equal, &ordered), (&ordered, &equal)] {
+        let name = "relocate::take";
+        let id = v
+            .validated_unit()
+            .unwrap()
+            .runtime()
+            .functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .id;
+        let s = v.verification().unwrap().functions()[&id].summary();
+        let alt = other.verification().unwrap().functions()[&id].summary();
+        let mut bad = s.clone();
+        let proof = bad.extraction.as_mut().unwrap();
+        let shape = bad.extraction_shape.as_mut().unwrap();
+        proof.plan.replace_probe(
+            &alt.extraction.as_ref().unwrap().plan,
+            &mut shape.segment_traces,
+            false,
+        );
+        shape.proof = proof.clone();
+        assert!(proof.plan.observed(&shape.segment_traces));
+        assert!(proof.plan.covers_cases(&proof.exits));
+        assert!(!bad.delivery_profile());
+        assert!(!publisher(v)(name, s, &bad));
+    }
+}
+
+#[test]
 fn simultaneous_probe_and_load_swaps_do_not_rewrite_the_controlling_comparison() {
     let src = include_str!("../../../../../spec/cases/modules/intrusive/relocate.nera");
     let mut src = src.replace("key:u64, }", "key:u64, rank:u64, }");
@@ -647,7 +693,8 @@ fn delivery_products_replace_the_three_legacy_world_judgments() {
                     assert_eq!(widths, [2, 4]);
                 }
                 // Swap labels alone, then move their questions too. The
-                // second forgery restores coverage but not the physical path.
+                // second forgery restores question coverage but not the
+                // return operands or their physical paths.
                 for i in 0..s.return_count {
                     for j in i + 1..s.return_count {
                         let mut changed = s.clone();
@@ -674,9 +721,11 @@ fn delivery_products_replace_the_three_legacy_world_judgments() {
                         assert!(changed.validate_structure(&unit, f.id, v.config()).is_err());
                         if let Some(p) = &mut changed.extraction {
                             p.plan.exchange_questions(i, j);
-                            // Two descent arms agree on the probe and local cut.
+                            // Both descent arms agree on the probe and local
+                            // cut, but only one returns an independent member.
                             if observed[i].cut.is_some() && observed[j].cut.is_some() {
-                                assert!(p.plan.covers_cases(&p.exits));
+                                assert!(p.plan.question_coverage(&p.exits));
+                                assert!(!p.plan.covers_cases(&p.exits));
                             }
                             changed.extraction_shape.as_mut().unwrap().proof = p.clone();
                         } else {

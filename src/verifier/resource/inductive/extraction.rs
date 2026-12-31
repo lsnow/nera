@@ -18,7 +18,7 @@ pub use caller::{ExtractionBoundary, OutputSites, replay_extraction_boundary};
 pub(in crate::verifier) use induction::{
     Path, Trace,
     insert::{Insertion, insertion_paths},
-    paths,
+    open_paths, paths,
 };
 pub(in crate::verifier) use plan::{Plan, Store};
 pub mod sequence;
@@ -232,7 +232,8 @@ pub fn replay_segment_extraction(
     definition: &InductiveDefinition<VirMemoryAccess>,
     budget: &mut LogicBudget,
 ) -> Result<ExtractionReplay, Error> {
-    replay(unit, function, definition, budget, |_, _, _, _| Ok(())).map(|(report, _)| report)
+    let (descent, plan) = replay(unit, function, definition, budget, |_, _, _, _| Ok(()))?;
+    plan.report(descent)
 }
 
 // The caller receives a private route plan, never a mutable public report.
@@ -241,21 +242,21 @@ fn replay(
     function: VirFunctionId,
     definition: &InductiveDefinition<VirMemoryAccess>,
     budget: &mut LogicBudget,
-    visit: impl FnMut(Case, &Frame, &crate::VirBasicBlock, &Layout) -> Result<(), Error>,
-) -> Result<(ExtractionReplay, Plan<Case>), Error> {
-    check_cases(unit, function, definition, Case::propose(), budget, visit)
+    visit: impl FnMut(&step::Questions, &Frame, &crate::VirBasicBlock, &Layout) -> Result<(), Error>,
+) -> Result<(VirLocation, Plan<Case>), Error> {
+    check_cases(unit, function, definition, walk::propose(), budget, visit)
 }
 
-// Explicit internal guidance supplies labels only. It cannot supply entry
-// states, routes, outcomes or a descent hypothesis. Never search on failure.
+// Explicit guidance supplies answers in demand order, never labels,
+// permission states, field coordinates or descent hypotheses.
 fn check_cases(
     unit: &ResolvedVirUnit<'_>,
     function: VirFunctionId,
     definition: &InductiveDefinition<VirMemoryAccess>,
-    cases: Vec<Case>,
+    choices: impl walk::Choices,
     budget: &mut LogicBudget,
-    visit: impl FnMut(Case, &Frame, &crate::VirBasicBlock, &Layout) -> Result<(), Error>,
-) -> Result<(ExtractionReplay, Plan<Case>), Error> {
+    visit: impl FnMut(&step::Questions, &Frame, &crate::VirBasicBlock, &Layout) -> Result<(), Error>,
+) -> Result<(VirLocation, Plan<Case>), Error> {
     let initial = budget.remaining();
     charge(budget, unit.runtime().functions.len())?;
     let f = unit
@@ -265,19 +266,14 @@ fn check_cases(
         .find(|f| f.id == function)
         .ok_or(Error::Profile)?;
     let layout = layout(unit, f, definition, budget)?;
-    if !Case::covers(cases.iter().copied()) {
-        return Err(Error::Profile);
-    }
     let walk::Traversal {
         routes,
         descent: cut,
-    } = walk::prove(
+    } = walk::prove::<Case>(
         unit,
         f,
         &layout,
-        cases
-            .into_iter()
-            .map(|c| (c, Frame::new(c), Frame::entry())),
+        (Frame::entry(), choices),
         budget,
         |_| true,
         visit,
@@ -293,14 +289,6 @@ fn check_cases(
         // input's descendant domain. One substitution is a fixed point.
         events.insert((false, field));
     }
-    // Historical named diagnostics are a projection, not the premises
-    // or the source of the private partition.
-    let exit = |case| {
-        routes
-            .iter()
-            .find_map(|r| (r.guard == case).then_some(r.exit))
-            .ok_or(Error::Profile)
-    };
     let memory = unit.runtime().memory;
     let node = memory.layout(layout.node.layout).ok_or(Error::Profile)?;
     let size = memory
@@ -341,20 +329,12 @@ fn check_cases(
         }
         Ok(Knowledge::Known(result))
     };
-    let report = ExtractionReplay {
-        effects: SummaryEffects {
-            may_read: project(reads)?,
-            may_write: project(writes)?,
-            may_free: Knowledge::Known(vec![]),
-        },
-        descent: cut.ok_or(Error::Profile)?,
-        singleton: exit(Case::Singleton)?,
-        last_child: exit(Case::LastChild)?,
-        local_hit: exit(Case::Here)?,
-        deeper_miss: exit(Case::ThereMiss)?,
-        deeper_hit: exit(Case::ThereHit)?,
+    let effects = SummaryEffects {
+        may_read: project(reads)?,
+        may_write: project(writes)?,
+        may_free: Knowledge::Known(vec![]),
     };
-    let plan = Plan::new(f, routes, &report.effects, initial - budget.remaining());
+    let plan = Plan::new(f, routes, &effects, initial - budget.remaining());
     plan.probe().ok_or(Error::Profile)?;
-    Ok((report, plan))
+    Ok((cut.ok_or(Error::Profile)?, plan))
 }

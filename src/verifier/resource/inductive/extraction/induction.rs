@@ -2,18 +2,22 @@
 //! equation and all branch choices. Independently, each path transports typed
 //! SSA tokens and runs ordinary memory transfers on the exposed components.
 use super::*;
+use crate::predicate_logic::delivery::word::Strict;
 use crate::verifier::summary::ExtractionSummary;
 mod frontier;
 mod observe;
 pub(in crate::verifier) use observe::Trace;
 
 pub(in crate::verifier) struct Path {
-    pub case: Option<Case>,
+    inverse: bool,
+    #[cfg(test)]
+    case: Option<Case>,
     pub blocks: Vec<VirBlockId>,
     pub state: ResourceState,
     // Only exposed slots. The unobserved suffix remains inside the Rest
     // premise (and, on an IH hit, inside the returned child premise).
     slots: BTreeMap<AbstractAllocationId, AbstractPermission>,
+    direct: Option<Strict<AbstractAllocationId>>,
     root: AbstractAllocationId,
     member: AbstractAllocationId,
     boundary: step::Boundary,
@@ -159,17 +163,51 @@ pub(in crate::verifier) fn paths(
         return None;
     }
     let mut budget = LogicBudget::default();
-    let (checked, plan) = replay(unit, f.id, d, &mut budget, |_, _, _, _| Ok(())).ok()?;
+    let (descent, plan) = replay(unit, f.id, d, &mut budget, |_, _, _, _| Ok(())).ok()?;
+    let paths = open_paths(unit, f, entry, &plan, &mut budget)?;
+    let exits = plan
+        .paths()
+        .map(|(case, blocks)| Some((case, *blocks.last()?)))
+        .collect::<Option<_>>()?;
+    let summary = ExtractionSummary {
+        effects: plan.effects().clone(),
+        plan,
+        predicate: decl.id,
+        descent,
+        exits,
+    };
+    Some((summary, paths))
+}
+
+// Only the approved plan, not the searcher, may supply answers during
+// frozen replay. Rebuild its physical inputs from the actual declaration.
+pub(in crate::verifier) fn open_paths(
+    unit: &ResolvedVirUnit<'_>,
+    f: &VirFunction,
+    entry: &ResourceState,
+    plan: &Plan<Case>,
+    budget: &mut LogicBudget,
+) -> Option<Vec<Path>> {
+    let [decl] = unit.as_unit().specs.predicates() else {
+        return None;
+    };
+    let Some(crate::PredicateBody::Inductive(d)) = &decl.representation else {
+        return None;
+    };
     let mut paths = Vec::new();
-    for (case, blocks) in plan.paths() {
-        let layout = layout(unit, f, d, &mut budget).ok()?;
+    for frontier in plan.frontiers() {
+        let (route, boundary) = frontier?;
+        let layout = layout(unit, f, d, budget).ok()?;
         let [(root, token)] = operands(unit, f, entry, &layout)?;
         let (forward, backward) = ranges(unit, &layout)?;
         let mut path = Path {
-            case: Some(case),
-            boundary: plan.frontier(case)?,
+            inverse: false,
+            #[cfg(test)]
+            case: Some(route.guard),
+            boundary,
             member: CHILD,
-            blocks: blocks.to_vec(),
+            direct: None,
+            blocks: route.blocks.clone(),
             state: entry.clone(),
             slots: BTreeMap::new(),
             root,
@@ -178,20 +216,10 @@ pub(in crate::verifier) fn paths(
             forward,
             layout,
         };
-        path.expose(token)?;
+        path.expose(unit, &route.questions, token, budget)?;
         paths.push(path);
     }
-    let summary = ExtractionSummary {
-        plan,
-        predicate: decl.id,
-        descent: checked.descent,
-        effects: checked.effects,
-        exits: paths
-            .iter()
-            .map(|p| (p.case.unwrap(), *p.blocks.last().unwrap()))
-            .collect(),
-    };
-    Some((summary, paths))
+    Some(paths)
 }
 
 pub(super) mod insert;
@@ -212,16 +240,6 @@ impl Path {
         )
         .with_memory_access(Some(self.layout.node))
     }
-    fn cell(
-        &mut self,
-        node: AbstractAllocationId,
-        range: ByteRange,
-        value: AbstractPointer,
-    ) -> Option<()> {
-        let a = self.state.allocation_mut(node)?;
-        a.record_address_content(range, self.layout.raw, value);
-        (a.address_content(range, self.layout.raw) == Some(value)).then_some(())
-    }
     fn permission(&self, v: VirValueId) -> Option<AbstractPermission> {
         let AbstractValue::Permission(p) = *self.state.value(v)? else {
             return None;
@@ -236,14 +254,50 @@ impl Path {
             AbstractValue::Permission(p.with_availability(PermissionAvailability::Consumed));
         Some(p)
     }
+    // Each exposed original is reached exactly once, starting at a live
+    // SSA owner and following actual reservations (not memory edges).
+    // A detached cycle, duplicate owner or spent reservation has no proof.
+    fn check_forest(&self) -> Option<()> {
+        if !self.state.loans.is_empty() {
+            return None;
+        }
+        let mut reached = BTreeSet::new();
+        for value in self.state.values.values() {
+            let AbstractValue::Permission(mut token) = *value else {
+                continue;
+            };
+            if token.availability() != PermissionAvailability::Available {
+                continue;
+            }
+            loop {
+                let node = id(token.provenance())?;
+                if !reached.insert(node) || token != self.expected_token(node)? {
+                    return None;
+                }
+                let Some(next) = self.slots.get(&node) else {
+                    break;
+                };
+                token = *next;
+            }
+        }
+        (reached.len() == self.state.allocations.len()
+            && self.slots.keys().all(|node| reached.contains(node)))
+        .then_some(())
+    }
+
     pub fn transport(&mut self, op: &I) -> Option<()> {
+        self.check_forest()?;
         match *op {
             I::PermissionAttach { parent, child } => {
                 let parent = id(self.permission(parent)?.provenance())?;
-                let child = self.take(child)?;
-                if parent == id(child.provenance())? || self.slots.insert(parent, child).is_some() {
+                if parent == id(self.permission(child)?.provenance())?
+                    || self.slots.contains_key(&parent)
+                {
                     return None;
                 }
+                // Both are distinct roots. Commit only after all checks.
+                let token = self.take(child)?;
+                self.slots.insert(parent, token);
             }
             I::PermissionDetach {
                 result,
@@ -251,7 +305,7 @@ impl Path {
                 pointer,
             } => {
                 let parent = id(self.permission(parent)?.provenance())?;
-                let child = self.slots.remove(&parent)?;
+                let child = *self.slots.get(&parent)?;
                 if self.state.value(pointer)
                     != Some(&AbstractValue::Pointer(
                         self.address(id(child.provenance())?),
@@ -262,30 +316,60 @@ impl Path {
                 self.state
                     .define_value(result.id, AbstractValue::Permission(child))
                     .ok()?;
+                self.slots.remove(&parent);
             }
             _ => return None,
         }
         Some(())
     }
     pub fn remainder(&self) -> Option<AbstractValue> {
-        let rest = id(self.slots.get(&CHILD)?.provenance())?;
-        Some(AbstractValue::Pointer(self.address(rest)))
+        let binding = self.direct?;
+        let token = *self.slots.get(&binding.child)?;
+        (token == self.expected_token(binding.tail)?)
+            .then_some(AbstractValue::Pointer(self.address(binding.tail)))
     }
     pub fn descend(&mut self, arguments: &[VirValueId], results: &[VirValue]) -> Option<()> {
+        self.check_forest()?;
         let [a, p, _] = arguments else { return None };
         let [address, permission] = results else {
             return None;
         };
-        let token = self.take(*p)?;
-        if id(token.provenance())? != CHILD
-            || self.state.value(*a) != Some(&AbstractValue::Pointer(self.address(CHILD)))
+        let Strict {
+            parent,
+            child,
+            tail,
+        } = self.direct?;
+        let token = self.permission(*p)?;
+        let suffix = *self.slots.get(&child)?;
+        let framed = self.expected_token(parent)?;
+        let mut available = self.state.values.iter().filter_map(|(&k, &v)| match v {
+            AbstractValue::Permission(t)
+                if t.availability() == PermissionAvailability::Available && k != *p =>
+            {
+                Some(t)
+            }
+            _ => None,
+        });
+        if parent != self.root
+            || self.member != child
+            || token != self.expected_token(child)?
+            || suffix != self.expected_token(tail)?
+            || available.next() != Some(framed)
+            || available.next().is_some()
+            || self.state.value(*a) != Some(&AbstractValue::Pointer(self.address(child)))
             || self.slots.len() != 1
-            || id(self.slots.get(&CHILD)?.provenance())? != REST
-            || !self.linked(self.root, CHILD)?
-            || !self.linked(CHILD, REST)?
+            || !self.linked(parent, child)?
+            || !self.linked(child, tail)?
+            || !self.state.loans.is_empty()
         {
             return None;
         }
+        // Construct the entire substitution in isolation. Even a late SSA
+        // collision must leave both the child and its reservation untouched.
+        let mut post = self.state.clone();
+        let mut slots = self.slots.clone();
+        *post.value_mut(*p)? =
+            AbstractValue::Permission(token.with_availability(PermissionAvailability::Consumed));
         let returned = match self.boundary.child_detached()? {
             false => token,
             true => {
@@ -293,30 +377,33 @@ impl Path {
                 // The existential selected member may be its very first node.
                 // It is NOT a fresh heap object and the residual suffix remains
                 // attached inside the IH's unopened Child.
-                let suffix = self.slots.remove(&CHILD)?;
-                self.state.allocations.remove(&REST)?;
-                for value in self.state.values.values_mut() {
-                    if matches!(value,AbstractValue::Pointer(p) if p.provenance()==AbstractProvenance::Known(REST))
+                slots.remove(&child)?;
+                post.allocations.remove(&tail)?;
+                for (&key, &value) in &self.state.values {
+                    if let AbstractValue::Pointer(ptr) = value
+                        && ptr.provenance() == AbstractProvenance::Known(tail)
                     {
-                        *value = crate::verifier::transfer::unknown_value(VirType::Pointer {
-                            access: self.layout.node,
-                        });
+                        *post.value_mut(key)? =
+                            crate::verifier::transfer::unknown_value(VirType::Pointer {
+                                access: ptr.memory_access()?,
+                            });
                     }
                 }
-                // The IH fixes the first node and its outside predecessor;
-                // forget the changed forward cell but preserve that exact edge.
-                let back = self
-                    .state
-                    .allocation(CHILD)?
-                    .address_content(self.backward, self.layout.raw)?;
-                *self.state.allocation_mut(CHILD)? = self.prototype.clone();
-                self.cell(CHILD, self.backward, back)?;
-                self.state
-                    .define_allocation(SELECTED, self.prototype.clone())
-                    .ok()?;
-                self.cell(SELECTED, self.forward, AbstractPointer::null())?;
-                self.cell(SELECTED, self.backward, AbstractPointer::null())?;
-                self.slots.insert(SELECTED, token);
+                // The direct head survives: forget just the changed forward
+                // observation. In particular, don't reinstall a prototype
+                // over the predecessor, unrelated fields or their revisions.
+                post.allocation_mut(child)?
+                    .forget_scalar_contents(self.forward);
+                let mut selected = self.prototype.clone();
+                for range in [self.forward, self.backward] {
+                    selected.record_address_content(
+                        range,
+                        self.layout.raw,
+                        AbstractPointer::null(),
+                    );
+                }
+                post.define_allocation(SELECTED, selected).ok()?;
+                slots.insert(SELECTED, token);
                 AbstractPermission::new(
                     AbstractProvenance::Known(SELECTED),
                     suffix.range(),
@@ -325,15 +412,19 @@ impl Path {
                 )
             }
         };
-        self.state
-            .define_value(
-                address.id,
-                AbstractValue::Pointer(self.address(id(returned.provenance())?)),
-            )
+        post.define_value(
+            address.id,
+            AbstractValue::Pointer(self.address(id(returned.provenance())?)),
+        )
+        .ok()?;
+        post.define_value(permission.id, AbstractValue::Permission(returned))
             .ok()?;
-        self.state
-            .define_value(permission.id, AbstractValue::Permission(returned))
-            .ok()?;
+        if post.allocation(parent)? != self.state.allocation(parent)? {
+            return None;
+        }
+        self.state = post;
+        self.slots = slots;
+        self.direct = None;
         Some(())
     }
     fn linked(&self, parent: AbstractAllocationId, child: AbstractAllocationId) -> Option<bool> {

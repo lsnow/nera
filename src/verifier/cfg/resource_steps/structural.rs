@@ -83,6 +83,66 @@ fn routes(
     ))
 }
 
+struct Frozen<'a> {
+    cfg: &'a FunctionCfgAnalysis,
+    body: &'a summary::FunctionSummary,
+    config: CfgAnalysisConfig,
+}
+
+/// Mandatory before SCC publication and at the module boundary. This is
+/// neither an optional preview nor a call-site search. Re-open only the
+/// submitted constructor premises and compare every actual transfer.
+pub(in crate::verifier) fn audit_descent(
+    program: &ResolvedVirUnit<'_>,
+    f: &VirFunction,
+    body: &summary::FunctionSummary,
+    cfg: &FunctionCfgAnalysis,
+    config: CfgAnalysisConfig,
+    budget: &mut LogicBudget,
+) -> Option<()> {
+    let proof = cfg.extraction.as_ref()?;
+    let [decl] = program.as_unit().specs.predicates() else {
+        return None;
+    };
+    if cfg.drain.is_some()
+        || cfg.graft.is_some()
+        || cfg.pool.is_some()
+        || cfg.insertion.is_some()
+        || proof.predicate != decl.id
+        || !proof.plan.covers_cases(&proof.exits)
+        || !proof.plan.matches(f, &proof.exits, &proof.effects)
+        || !proof.plan.observed_selection(
+            &cfg.segment_traces,
+            &program.runtime().abis.function(f.id)?.signature,
+            program.runtime().memory,
+        )
+    {
+        return None;
+    }
+    let paths =
+        extraction::open_paths(program, f, cfg.function_entry_state(), &proof.plan, budget)?;
+    let paths = paths
+        .into_iter()
+        .map(Box::new)
+        .map(Route::Segment)
+        .collect();
+    let mut cursor = Cursor {
+        tape: Tape::Audit,
+        budget,
+        report: ReplayReport::default(),
+    };
+    check_routes(
+        program,
+        f,
+        &Frozen { body, cfg, config },
+        proof.predicate,
+        paths,
+        &mut cursor,
+    )
+    .ok()?;
+    (cursor.report.worlds == cfg.returns().len()).then_some(())
+}
+
 pub(super) fn walk(
     program: &ResolvedVirUnit<'_>,
     f: &VirFunction,
@@ -90,7 +150,30 @@ pub(super) fn walk(
     config: CfgAnalysisConfig,
     cursor: &mut Cursor<'_>,
 ) -> Result<(), E> {
-    let cfg = proof.cfg();
+    let (predicate, paths) = routes(program, f, proof, config).ok_or(E::Unsupported)?;
+    check_routes(
+        program,
+        f,
+        &Frozen {
+            body: proof.summary(),
+            cfg: proof.cfg(),
+            config,
+        },
+        predicate,
+        paths,
+        cursor,
+    )
+}
+
+fn check_routes(
+    program: &ResolvedVirUnit<'_>,
+    f: &VirFunction,
+    proof: &Frozen<'_>,
+    predicate: VirPredicateId,
+    paths: Vec<Route>,
+    cursor: &mut Cursor<'_>,
+) -> Result<(), E> {
+    let Frozen { cfg, config, .. } = *proof;
     if program
         .as_unit()
         .specs
@@ -100,8 +183,10 @@ pub(super) fn walk(
     {
         return Err(E::Unsupported);
     }
-    let (predicate, paths) = routes(program, f, proof, config).ok_or(E::Unsupported)?;
-    if paths.len() != cfg.returns().len() || paths.len() > config.max_guarded_cases_per_block {
+    if paths.len() != cfg.returns().len()
+        || paths.len() > config.max_guarded_cases_per_block
+        || cfg.blocks().len() != f.blocks.len()
+    {
         return Err(E::Unsupported);
     }
     let runtime = program.runtime();
@@ -113,7 +198,12 @@ pub(super) fn walk(
         .map(|b| (b.id, b))
         .collect::<BTreeMap<_, _>>();
     let mut visits = BTreeMap::<VirBlockId, usize>::new();
+    let mut call_entry = None;
     for (world, mut path) in paths.into_iter().enumerate() {
+        let mut trace = match &path {
+            Route::Segment(p) => Some(p.trace(abi).ok_or(E::Unsupported)?),
+            _ => None,
+        };
         let route = path.blocks();
         if route.first() != Some(&f.entry) {
             return Err(E::Unsupported);
@@ -123,6 +213,9 @@ pub(super) fn walk(
             // Destruction still uses normalized guards. Its collapsed views
             // cannot serve as evidence for a delivery route.
             let ordinal = *visits.entry(id).and_modify(|n| *n += 1).or_default();
+            if let Some(t) = &mut trace {
+                t.visits.push((id, ordinal));
+            }
             let frozen = if cfg.drain.is_none() {
                 let block = cfg.block(id).ok_or(E::Unsupported)?;
                 if block.entry_conditional_state().cases().get(ordinal) != Some(path.state())
@@ -144,6 +237,10 @@ pub(super) fn walk(
                         ordinal: i as u64,
                     },
                 };
+                if let (Route::Segment(p), Some(t)) = (&path, &mut trace) {
+                    p.observe_access(t, abi, runtime.memory, id, i, &op.instruction)
+                        .ok_or(E::State(site))?;
+                }
                 let before = path.state().clone();
                 let check = |state: &ResourceState| {
                     if frozen.is_some_and(|block| {
@@ -163,19 +260,26 @@ pub(super) fn walk(
                     | I::PermissionDetachAt { .. } => {
                         path.transport(&op.instruction).ok_or(E::Transfer(site))?;
                     }
-                    I::Call { target, .. } => {
+                    I::Call {
+                        target,
+                        arguments,
+                        results,
+                    } => {
                         if runtime.call_target_id(target) != Some(f.id) {
                             return Err(E::Transfer(site));
                         }
                         let contract = contracts.get(target.contract).ok_or(E::Transfer(site))?;
-                        let rule = descent::check(
-                            proof,
-                            config,
-                            contract,
-                            site,
-                            &op.instruction,
-                            &mut path,
-                        )?;
+                        let rule =
+                            descent::check(proof, contract, site, &op.instruction, &mut path)?;
+                        if let (Route::Segment(p), Some(t)) = (&path, &mut trace) {
+                            // Both continuations instantiate one call. Equal
+                            // argument DTOs alone do not establish the frame.
+                            if call_entry.get_or_insert_with(|| before.clone()) != &before {
+                                return Err(E::State(site));
+                            }
+                            p.observe_cut(t, site.location, abi, &before, arguments, results)
+                                .ok_or(E::State(site))?;
+                        }
                         check(path.state())?;
                         cursor.report.instructions += 1;
                         cursor.emit(site, rule)?;
@@ -241,6 +345,12 @@ pub(super) fn walk(
                     if yes { then_target } else { else_target }
                 }
                 VirTerminator::Return { values } if next.is_none() => {
+                    if let (Route::Segment(p), Some(t)) = (&path, &mut trace) {
+                        p.observe_return(t, values).ok_or(E::State(site))?;
+                        if cfg.segment_traces.get(world) != Some(t) {
+                            return Err(E::State(site));
+                        }
+                    }
                     let exit = &cfg.returns()[world];
                     if exit.block() != id
                         || exit.observation_state() != path.state()
@@ -293,12 +403,14 @@ pub(super) fn walk(
         for id in blocks.keys() {
             let block = cfg.block(*id).ok_or(E::Unsupported)?;
             let count = visits.get(id).ok_or(E::Unsupported)? + 1;
-            if block.entry_conditional_state().cases().len() != count
+            if !block.entry_conditional_state().is_precise()
+                || !block.exit_conditional_state().is_precise()
+                || block.entry_conditional_state().cases().len() != count
                 || block.exit_conditional_state().cases().len() != count
                 || block
                     .instruction_conditional_states()
                     .iter()
-                    .any(|s| s.cases().len() != count)
+                    .any(|s| !s.is_precise() || s.cases().len() != count)
             {
                 return Err(E::Unsupported);
             }

@@ -3,27 +3,51 @@
 //! and every changed incidence; event counts are not a proof of either.
 use super::*;
 use crate::VirBasicBlock;
+mod choices;
+pub(super) use choices::{Choices, propose, supplied};
+
+// The ABI fixes the independent operands. Only a completed route has a
+// label. Never use a label to seed entry links or a comparison answer.
+pub(super) trait Goal: Copy {
+    const INVERSE: bool;
+    fn label(row: &step::Questions) -> Option<Self>;
+}
+impl Goal for Case {
+    const INVERSE: bool = false;
+    fn label(row: &step::Questions) -> Option<Self> {
+        row.case()
+    }
+}
+impl Goal for bool {
+    const INVERSE: bool = true;
+    fn label(row: &step::Questions) -> Option<Self> {
+        row.suffix()
+    }
+}
 
 pub(super) struct Traversal<K> {
     pub routes: Vec<plan::Route<K>>,
     pub descent: Option<VirLocation>,
 }
 
-pub(super) fn prove<K: Copy>(
+pub(super) fn prove<K: Goal>(
     unit: &ResolvedVirUnit<'_>,
     f: &VirFunction,
     layout: &Layout,
-    premises: impl IntoIterator<Item = (K, Frame, Vec<Term>)>,
+    (entry, mut choices): (Vec<Term>, impl Choices),
     budget: &mut LogicBudget,
     mut check_site: impl FnMut(VirLocation) -> bool,
-    mut visit: impl FnMut(K, &Frame, &VirBasicBlock, &Layout) -> Result<(), Error>,
+    mut visit: impl FnMut(&step::Questions, &Frame, &VirBasicBlock, &Layout) -> Result<(), Error>,
 ) -> Result<Traversal<K>, Error> {
     charge(budget, f.blocks.len())?;
     let blocks: BTreeMap<_, _> = f.blocks.iter().map(|b| (b.id, b)).collect();
     let mut covered = BTreeSet::new();
     let mut descent = None;
     let mut routes = vec![];
-    for (guard, mut frame, mut args) in premises {
+    while choices.start() {
+        let mut frame = Frame::start(K::INVERSE);
+        let mut args = entry.clone();
+        let mut computed = BTreeMap::new();
         let mut probe = None;
         let mut questions = step::Questions::default();
         let mut accesses = vec![];
@@ -58,7 +82,9 @@ pub(super) fn prove<K: Copy>(
                     }
                     descent = Some(site);
                 }
-                frame.apply(layout, &op.instruction).ok_or(error)?;
+                frame
+                    .apply(layout, &op.instruction, &mut choices)
+                    .ok_or(error)?;
                 if let I::Call { results, .. } = &op.instruction {
                     let source = results.first().ok_or(error)?.id;
                     let Some(Term::Address(result)) = frame.get(source) else {
@@ -72,13 +98,13 @@ pub(super) fn prove<K: Copy>(
                     left,
                     right,
                     predicate,
-                    ..
+                    result,
                 }
                 | I::PointerCompare {
                     left,
                     right,
                     predicate,
-                    ..
+                    result,
                 } = op.instruction
                     && let (Some(Term::Target), Some(value)) | (Some(value), Some(Term::Target)) =
                         (frame.get(left), frame.get(right))
@@ -92,7 +118,7 @@ pub(super) fn prove<K: Copy>(
                         frame.get(left) == Some(Term::Target),
                     )
                     .ok_or(error)?;
-                    if probe.replace(by).is_some_and(|old| old != by) {
+                    if computed.insert(result.id, by).is_some() {
                         return Err(error);
                     }
                 }
@@ -109,6 +135,7 @@ pub(super) fn prove<K: Copy>(
                 };
                 if let I::Load { result, access, .. } = op.instruction
                     && access == layout.raw
+                    && field == layout.forward
                 {
                     let present = match frame.get(result.id) {
                         Some(Term::Null) => false,
@@ -119,7 +146,6 @@ pub(super) fn prove<K: Copy>(
                 }
                 accesses.push((write, node, field));
             }
-            visit(guard, &frame, block, layout)?;
             let edge = Error::Edge(VirLocation::Terminator {
                 function: f.id,
                 block: block.id,
@@ -131,8 +157,16 @@ pub(super) fn prove<K: Copy>(
                     then_target,
                     else_target,
                 } => {
+                    // The source survives block-parameter renaming. Only a
+                    // consumed result constrains this route's selector.
+                    if let Some(Term::Comparison(source, _)) = frame.get(*condition) {
+                        let by = *computed.get(&source).ok_or(edge)?;
+                        if probe.replace(by).is_some_and(|old| old != by) {
+                            return Err(edge);
+                        }
+                    }
                     if frame
-                        .branch(block.id, *condition, &mut questions)
+                        .branch(block.id, *condition, &mut questions, &mut choices)
                         .ok_or(edge)?
                     {
                         then_target
@@ -145,7 +179,17 @@ pub(super) fn prove<K: Copy>(
                     else {
                         return Err(edge);
                     };
+                    if !choices.exhausted() {
+                        return Err(Error::Profile);
+                    }
+                    visit(&questions, &frame, block, layout)?;
                     let cut = frame.complete(returned).ok_or(edge)?;
+                    if !K::INVERSE
+                        && (cut.is_some() != (questions.selected() == Some(true))
+                            || frame.child_result() != questions.child_result())
+                    {
+                        return Err(edge);
+                    }
                     if !frame.finish(layout, values) {
                         // A bad incidence belongs to the original store, even
                         // though its obligation was discharged at the exit.
@@ -162,6 +206,7 @@ pub(super) fn prove<K: Copy>(
                         }
                         return Err(edge);
                     }
+                    let guard = K::label(&questions).ok_or(edge)?;
                     routes.push(plan::Route {
                         cut,
                         returned,
@@ -176,6 +221,8 @@ pub(super) fn prove<K: Copy>(
                     break;
                 }
             };
+            // Observe the actual answer, not an ordinal into proposed exits.
+            visit(&questions, &frame, block, layout)?;
             charge(budget, target.arguments.len())?;
             args = frame.forward(&target.arguments).ok_or(edge)?;
             block = *blocks.get(&target.block).ok_or(edge)?;

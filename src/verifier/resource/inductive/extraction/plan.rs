@@ -1,7 +1,14 @@
 //! Frozen constructor routes. A route records the actual, ordered stores
 //! justified by one body proof. It contains neither heap values nor tokens.
 use super::*;
-use crate::{VirBasicBlock, predicate_logic::delivery::word::Cut};
+mod instance;
+use crate::{
+    VirBasicBlock,
+    predicate_logic::delivery::{
+        cover::{Branch, Tree},
+        word::Cut,
+    },
+};
 use std::sync::Arc;
 use step::Node;
 
@@ -205,6 +212,10 @@ impl<K: Copy + Eq> Plan<K> {
             && exact(&self.effects.may_write, &writes)
     }
 
+    pub(super) fn answers(&self) -> impl DoubleEndedIterator<Item = Vec<bool>> + '_ {
+        self.routes.iter().map(|r| r.questions.answers())
+    }
+
     pub(super) fn paths(&self) -> impl Iterator<Item = (K, &[VirBlockId])> {
         self.routes.iter().map(|r| (r.guard, r.blocks.as_slice()))
     }
@@ -277,6 +288,7 @@ impl<K: Copy + Eq> Plan<K> {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn route(&self, guard: K) -> Result<(usize, &Route<K>), Error> {
         let mut found = self
             .routes
@@ -302,7 +314,7 @@ impl Plan<bool> {
             && self
                 .routes
                 .iter()
-                .all(|r| r.questions.present(Node::Root) == Some(r.guard))
+                .all(|r| r.questions.suffix() == Some(r.guard))
     }
 
     pub(in crate::verifier) fn observed_suffix(&self, traces: &[Trace]) -> bool {
@@ -329,7 +341,7 @@ impl Plan<bool> {
                     return false;
                 }
             }
-            row == r.questions && row.present(Node::Root) == Some(r.guard)
+            row == r.questions && row.suffix() == Some(r.guard)
         })
     }
 
@@ -367,12 +379,37 @@ impl Plan<bool> {
         }
     }
 
+    pub(super) fn insertions(
+        &self,
+    ) -> impl Iterator<Item = Option<(&Route<bool>, step::Boundary)>> {
+        self.routes.iter().map(|r| {
+            let occupied = r.questions.suffix()?;
+            let product = step::Boundary::insertion(occupied, r.cut?)?;
+            (r.guard == occupied && r.probe.is_none() && product.result == Some(r.returned))
+                .then_some((r, product))
+        })
+    }
+
+    // Follow the observed Load, not the boolean label of an exit. The
+    // insertion premise admits exactly one question, at the original root.
+    pub(super) fn insertion(
+        &self,
+        occupied: bool,
+    ) -> Option<(usize, &Route<bool>, step::Boundary)> {
+        let tree = step::Questions::tree(self.routes.iter().map(|r| &r.questions))?;
+        let Branch::Fork(step::Question::Link(Node::Root, _), arms) = tree.at(0)? else {
+            return None;
+        };
+        let Branch::Leaf(i) = tree.at(arms[usize::from(occupied)])? else {
+            return None;
+        };
+        let (route, boundary) = self.insertions().nth(i)??;
+        (route.questions.present(Node::Root)? == occupied).then_some((i, route, boundary))
+    }
+
     pub(in crate::verifier) fn placement(&self, evidence: usize, suffix: bool) -> Option<Cut> {
-        let r = self.routes.get(evidence)?;
-        let cut = r.cut?;
-        let product = step::Boundary::insertion(suffix, cut)?;
-        (r.guard == suffix && r.probe.is_none() && product.result == Some(r.returned))
-            .then_some(cut)
+        let (i, route, _) = self.insertion(suffix)?;
+        (i == evidence).then_some(route.cut?)
     }
 
     // The opaque suffix denotes all remaining original members, not one
@@ -391,20 +428,98 @@ impl Plan<bool> {
 }
 
 pub(super) struct Selection<'a> {
+    pub evidence: usize,
+    #[cfg(test)]
     pub case: Case,
     pub selected: Option<usize>,
     pub stores: &'a [Store],
+    pub local: step::Boundary,
+    pub start: usize,
+}
+
+struct Decisions {
+    probe: selector::Probe,
+    tree: Tree<step::Question>,
+    // A child excluded by the strict input has no continuation. Each other
+    // leaf belongs to one actual parent row, in the submitted namespace.
+    parents: Vec<Option<usize>>,
 }
 
 impl Plan<Case> {
     pub(in crate::verifier) fn covers_cases(&self, exits: &[(Case, VirBlockId)]) -> bool {
-        Case::covers(exits.iter().map(|p| p.0))
-            && self.probe().is_some()
+        self.probe().is_some()
             && self
                 .routes
                 .iter()
                 .map(|r| (r.guard, r.exit))
                 .eq(exits.iter().copied())
+    }
+
+    #[cfg(test)]
+    pub(in crate::verifier) fn question_coverage(&self, exits: &[(Case, VirBlockId)]) -> bool {
+        step::Questions::covers(self.routes.iter().map(|r| &r.questions))
+            && self
+                .routes
+                .iter()
+                .map(|r| (r.questions.case(), r.exit))
+                .eq(exits.iter().map(|&(case, block)| (Some(case), block)))
+    }
+
+    #[cfg(test)]
+    pub(super) fn check_child_partition(&self) {
+        let rows = &self.routes;
+        let reject = |p: &Self| {
+            assert!(p.decisions().is_none());
+            for world in 0..p.routes.len() {
+                for hit in [false, true] {
+                    assert!(p.child_evidence(world, hit).is_none());
+                }
+            }
+        };
+        assert_eq!(
+            self.decisions().unwrap().parents,
+            [None, Some(3), Some(4), Some(3), Some(4)]
+        );
+        for mask in 0..(1 << rows.len()) - 1 {
+            let mut partial = self.clone();
+            partial.routes = rows
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, r)| r.clone())
+                .collect();
+            reject(&partial);
+        }
+        for (i, row) in rows.iter().enumerate() {
+            let mut duplicate = self.clone();
+            duplicate.routes.push(row.clone());
+            reject(&duplicate);
+            for j in i + 1..rows.len() {
+                let mut swapped = self.clone();
+                swapped.exchange_guards(i, j);
+                assert!(Case::covers(swapped.routes.iter().map(|r| r.guard)));
+                reject(&swapped);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn check_inactive_comparisons(&self) {
+        let by = self.probe().unwrap();
+        let mut inactive = 0;
+        for (index, route) in self.routes.iter().enumerate() {
+            let mut bad = self.clone();
+            let enabled = route.questions.selected().is_some();
+            inactive += usize::from(!enabled);
+            assert_eq!(route.probe, enabled.then_some(by));
+            bad.routes[index].probe = (!enabled).then_some(by);
+            assert!(bad.probe().is_none());
+            assert!(
+                bad.select(4, |_| panic!(), &mut LogicBudget::default())
+                    .is_err()
+            );
+        }
+        assert_eq!(inactive, 2);
     }
 
     #[cfg(test)]
@@ -488,13 +603,13 @@ impl Plan<Case> {
         }
     }
 
-    pub(super) fn frontier(&self, case: Case) -> Option<step::Boundary> {
-        let (_, route) = self.route(case).ok()?;
-        if route.questions.case()? != case {
-            return None;
-        }
-        let boundary = step::Boundary::frontier(&route.questions, route.cut)?;
-        (boundary.result == Some(route.returned)).then_some(boundary)
+    // Keep the exact row paired with its obligations. Diagnostic labels
+    // are checked separately; they cannot select the physical premise.
+    pub(super) fn frontiers(&self) -> impl Iterator<Item = Option<(&Route<Case>, step::Boundary)>> {
+        self.routes.iter().map(|route| {
+            let boundary = step::Boundary::frontier(&route.questions, route.cut)?;
+            (boundary.result == Some(route.returned)).then_some((route, boundary))
+        })
     }
 
     pub(in crate::verifier) fn equality_selector(&self) -> bool {
@@ -502,34 +617,66 @@ impl Plan<Case> {
             .is_some_and(|p| p.predicate == VirIntegerPredicate::Equal)
     }
 
-    // Child witnesses are paired by the proven return operand, not by a
-    // parent's predicted name for a successful or unsuccessful extraction.
-    pub(in crate::verifier) fn child_evidence(&self, detached: bool) -> Option<Vec<usize>> {
-        let evidence: Vec<_> = self
-            .routes
+    // Partition the entire compatible child domain between the actual
+    // continuations. Neither a result bit alone nor a diagnostic exit name
+    // identifies the strict application. Preserve submitted witness order.
+    pub(in crate::verifier) fn child_evidence(
+        &self,
+        world: usize,
+        detached: bool,
+    ) -> Option<Vec<usize>> {
+        let decisions = self.decisions()?;
+        if self.routes.get(world)?.questions.child_result()? != detached {
+            return None;
+        }
+        let evidence: Vec<_> = decisions
+            .parents
             .iter()
             .enumerate()
-            .filter_map(|(i, r)| {
-                (r.questions.present(Node::Root) == Some(true)
-                    && (r.returned != Node::Root) == detached)
-                    .then_some(i)
-            })
+            .filter_map(|(i, &parent)| (parent == Some(world)).then_some(i))
             .collect();
         (!evidence.is_empty()).then_some(evidence)
     }
 
+    // Materialize legacy named sites only for the read-only replay API.
+    pub(super) fn report(&self, descent: VirLocation) -> Result<ExtractionReplay, Error> {
+        let exit = |case| {
+            let mut sites = self.routes.iter().filter(|r| r.guard == case);
+            let site = sites.next()?.exit;
+            sites.next().is_none().then_some(site)
+        };
+        Ok(ExtractionReplay {
+            effects: self.effects.clone(),
+            descent,
+            singleton: exit(Case::Singleton).ok_or(Error::Profile)?,
+            last_child: exit(Case::LastChild).ok_or(Error::Profile)?,
+            local_hit: exit(Case::Here).ok_or(Error::Profile)?,
+            deeper_miss: exit(Case::ThereMiss).ok_or(Error::Profile)?,
+            deeper_hit: exit(Case::ThereHit).ok_or(Error::Profile)?,
+        })
+    }
+
     pub(super) fn probe(&self) -> Option<selector::Probe> {
-        if !step::Questions::covers(self.routes.iter().map(|r| &r.questions)) {
-            return None;
-        }
+        Some(self.decisions()?.probe)
+    }
+
+    fn decisions(&self) -> Option<Decisions> {
+        let tree = step::Questions::tree(self.routes.iter().map(|r| &r.questions))?;
         let mut active = None;
-        for route in &self.routes {
-            if route.questions.case() != Some(route.guard)
-                || route.cut.is_some() != (route.questions.selected() == Some(true))
-                || route
-                    .cut
-                    .is_some_and(|cut| !step::Boundary::valid_split(&route.questions, cut))
-                || (route.questions.selected().is_some() && route.probe.is_none())
+        let mut continuations = BTreeMap::new();
+        let rows = self.frontiers().collect::<Option<Vec<_>>>()?;
+        let mut strict: Option<&step::Boundary> = None;
+        for (i, (route, boundary)) in rows.iter().enumerate() {
+            let outcome = boundary.child_detached();
+            if route.questions.selected().is_some() != route.probe.is_some()
+                || route.cut.is_some() == route.stores.is_empty()
+                || outcome != route.questions.child_result()
+                || route.guard
+                    != Case::classify(
+                        route.questions.present(Node::Root)?,
+                        route.cut.is_some(),
+                        outcome,
+                    )
             {
                 return None;
             }
@@ -538,8 +685,33 @@ impl Plan<Case> {
             {
                 return None;
             }
+            if let Some(hit) = outcome {
+                let input = *strict.get_or_insert(boundary);
+                if input.input != boundary.input
+                    || input.before != boundary.before
+                    || continuations.insert(hit, i).is_some()
+                {
+                    return None;
+                }
+            }
         }
-        active
+        let strict = strict?;
+        let mut parents = Vec::new();
+        for (_, child) in &rows {
+            parents.push(if strict.admits_child(child)? {
+                Some(*continuations.get(&(child.result? != Node::Root))?)
+            } else {
+                None
+            });
+        }
+        if continuations.values().any(|&i| !parents.contains(&Some(i))) {
+            return None;
+        }
+        Some(Decisions {
+            probe: active?,
+            tree,
+            parents,
+        })
     }
 
     pub(in crate::verifier) fn observed_selection(
@@ -613,84 +785,77 @@ impl Plan<Case> {
         budget: &mut LogicBudget,
     ) -> Result<Selection<'_>, Error> {
         let invalid = Error::Profile;
-        if length == 0
-            || self.probe().is_none()
-            || !Case::covers(self.routes.iter().map(|r| r.guard))
-        {
+        if length == 0 {
             return Err(invalid);
         }
+        let Decisions { tree, parents, .. } = self.decisions().ok_or(invalid)?;
         let mut pending = Vec::new();
-        let (mut route, stores, selected) = loop {
+        let (mut evidence, stores, selected, local, start) = 'step: loop {
             let depth = pending.len();
-            let width = length.checked_sub(depth).ok_or(invalid)?;
-            let enabled = self.routes.iter().filter(|r| {
-                r.questions.present(Node::Root) == Some(width > 1)
-                    && r.questions.present(Node::Child) == (width > 1).then_some(width > 2)
-            });
-            let test = if enabled.clone().any(|r| r.questions.selected().is_some()) {
-                charge(budget, 1)?;
-                Some(matches(depth + 1)?)
-            } else {
-                None
-            };
-            let mut routes = enabled.filter(|r| r.questions.selected() == test);
-            let first = routes.next().ok_or(invalid)?;
-            if let Some(second) = routes.next() {
-                // These are two continuations of the same strict child call,
-                // not two possible choices for the caller. Save both.
-                if routes.next().is_some()
-                    || width <= 1
-                    || !matches!((first.questions.child_result(), second.questions.child_result()), (Some(a),Some(b)) if a != b)
-                    || first.cut.is_some()
-                    || second.cut.is_some()
-                    || !first.stores.is_empty()
-                    || !second.stores.is_empty()
-                {
-                    return Err(invalid);
-                }
-                pending.push([first, second]);
-                continue;
-            }
-            let selected = match (first.returned, first.cut) {
-                (Node::Root, None) if first.stores.is_empty() => None,
-                (Node::Child, Some(cut)) if !first.stores.is_empty() => {
-                    // The final exposed component stands for the entire
-                    // remaining suffix, not one concrete allocation.
-                    if cut.left >= width.saturating_sub(1) {
-                        return Err(invalid);
+            let mut cursor = 0;
+            let mut input = instance::Input::new(depth, length);
+            let mut test = None;
+            // Interpret only questions actually asked on this prefix. A
+            // Link advances through the audited input word. Do not consult
+            // a selector on an endpoint or before exposing the right context.
+            let i = loop {
+                let (question, arms) = match tree.at(cursor).ok_or(invalid)? {
+                    Branch::Leaf(i) => break i,
+                    Branch::Fork(q, arms) => (q, arms),
+                };
+                let answer = match question {
+                    step::Question::Link(owner, _) => input.advance(owner).ok_or(invalid)?,
+                    step::Question::Decision { .. } => {
+                        let member = input.interior().ok_or(invalid)?;
+                        charge(budget, 1)?;
+                        let yes = matches(member)?;
+                        test = Some((member, yes));
+                        yes
                     }
-                    Some(depth + cut.left)
-                }
-                _ => return Err(invalid),
+                    step::Question::Descent(_) => {
+                        if test != Some((depth + 1, false)) {
+                            return Err(invalid);
+                        }
+                        pending.push(arms);
+                        continue 'step;
+                    }
+                };
+                cursor = arms[usize::from(answer)];
             };
-            if first.questions.child_result().is_some()
-                || test.unwrap_or(false) != selected.is_some()
+            let first = self.routes.get(i).ok_or(invalid)?;
+            let selected = first.cut.map(|cut| depth + cut.left);
+            if first.questions.child_result().is_some() || test != selected.map(|i| (i, true)) {
+                return Err(invalid);
+            }
+            break (i, first.stores.as_slice(), selected, input.boundary, depth);
+        };
+        for continuations in pending.into_iter().rev() {
+            let detached = selected.is_some();
+            let child = self.routes.get(evidence).ok_or(invalid)?;
+            if (child.returned != Node::Root) != detached {
+                return Err(invalid);
+            }
+            let Branch::Leaf(i) = tree
+                .at(continuations[usize::from(detached)])
+                .ok_or(invalid)?
+            else {
+                return Err(invalid);
+            };
+            if parents.get(evidence) != Some(&Some(i))
+                || self.routes.get(i).ok_or(invalid)?.questions.child_result() != Some(detached)
             {
                 return Err(invalid);
             }
-            break (first, first.stores.as_slice(), selected);
-        };
-        for continuations in pending.into_iter().rev() {
-            if route.questions.present(Node::Root) != Some(true) {
-                return Err(invalid);
-            }
-            let detached = route.returned != Node::Root;
-            route = continuations
-                .into_iter()
-                .find(|r| r.questions.child_result() == Some(detached))
-                .ok_or(invalid)?;
-            if route.returned != if detached { Node::Selected } else { Node::Root } {
-                return Err(invalid);
-            }
-        }
-        let case = route.guard;
-        if Case::at(length, selected) != Some(case) {
-            return Err(invalid);
+            evidence = i;
         }
         Ok(Selection {
-            case,
+            evidence,
+            #[cfg(test)]
+            case: self.routes[evidence].guard,
             selected,
             stores,
+            local,
+            start,
         })
     }
 }

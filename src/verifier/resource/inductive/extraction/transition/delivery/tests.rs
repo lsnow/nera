@@ -36,6 +36,103 @@ fn changed_base_and_retained_suffix_have_distinct_generation_obligations() {
     );
 }
 
+#[test]
+fn bound_rows_check_the_actual_cell_even_when_two_hits_share_an_outer_leaf() {
+    use crate::verifier::summary::transition::{covered_inputs, segment_choices};
+    let (lib, app) = segment_choices::three(0, u64::MAX);
+    let files = [("relocate", lib), ("rehome", app)]
+        .map(|(n, s)| SourceInput::new(n, SourceFile::from_text(format!("{n}.nera"), s)));
+    let full = CompilerSession::modules(
+        SourceDatabase::new(files.into()).unwrap(),
+        Default::default(),
+        "rehome::main",
+    )
+    .unwrap();
+    let v = full.verify("rehome").unwrap();
+    assert!(v.is_checked());
+    let functions = v.verification().unwrap().functions();
+    let resolved = v.validated_unit().unwrap().resolve().unwrap();
+    let rt = resolved.runtime();
+    let main = &functions[&rt.entry];
+    let obs = main
+        .summary()
+        .call_uses
+        .iter()
+        .map(|c| &c.observation)
+        .find(|o| o.worlds.len() == 5)
+        .unwrap();
+    let Some(VerifierFindingSite::Runtime(VirLocation::Instruction { block, ordinal, .. })) =
+        obs.finding.map(|f| f.site())
+    else {
+        panic!()
+    };
+    let i = ordinal as usize;
+    let I::Call {
+        arguments,
+        results,
+        target,
+    } = &rt
+        .functions
+        .iter()
+        .find(|f| f.id == rt.entry)
+        .unwrap()
+        .blocks
+        .iter()
+        .find(|b| b.id == block)
+        .unwrap()
+        .instructions[i]
+        .instruction
+    else {
+        panic!()
+    };
+    let body = functions[&rt.call_target_id(target).unwrap()].summary();
+    let cfg = main.cfg().block(block).unwrap();
+    let before = &cfg.instruction_conditional_states()[i - 1].cases()[obs.case_ordinal];
+    let row = cfg.direct_transfer(i, obs.case_ordinal, before).unwrap();
+    let inputs = covered_inputs(body, before, arguments, row.iter().map(|(_, s)| s)).unwrap();
+    assert_eq!(row.len(), 5);
+    assert_eq!(row[2].0, row[4].0);
+    assert_ne!(row[2].1.value(results[0].id), row[4].1.value(results[0].id));
+    for ((_, post), world) in row.iter().zip(&obs.worlds) {
+        let part = direct_world(body, world).unwrap();
+        let valid = |pre: &ResourceState, after: &ResourceState, w: &WorldInstantiation| {
+            check_delivery(
+                pre,
+                after,
+                arguments,
+                results,
+                (body, part),
+                w,
+                &mut LogicBudget::default(),
+            )
+            .is_ok()
+        };
+        assert!(!valid(before, post, world));
+        for (j, input) in inputs.iter().enumerate() {
+            let key = arguments[2];
+            assert_eq!(
+                valid(input, post, world),
+                input.value(key) == post.value(key)
+            );
+            // Even synchronizing both selector copies cannot move the
+            // receipt to another member. Distinct true misses remain legal.
+            let mut changed = post.clone();
+            *changed.value_mut(key).unwrap() = *input.value(key).unwrap();
+            assert_eq!(
+                valid(input, &changed, world),
+                row[j].1.value(results[0].id) == post.value(results[0].id)
+            );
+            if input.value(key) == post.value(key) {
+                for id in [0, 1, 2, 3, 4, usize::MAX] {
+                    let mut wrong = world.clone();
+                    wrong.return_evidence = id;
+                    assert_eq!(valid(input, post, &wrong), id == world.return_evidence);
+                }
+            }
+        }
+    }
+}
+
 fn check_routes(source: &str, expected: &[usize]) {
     let files = [
         ("relocate", source),
@@ -109,7 +206,7 @@ fn check_routes(source: &str, expected: &[usize]) {
                      case,
                      world: &WorldInstantiation,
                      b: &mut LogicBudget| {
-            check_delivery(pre, post, arguments, results, case, world, b)
+            check_delivery(pre, post, arguments, results, (body, case), world, b)
         };
         let mut b = LogicBudget::default();
         check(before, after, part, w, &mut b).unwrap();

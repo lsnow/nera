@@ -32,8 +32,14 @@ All notable changes to the public Nera preview are documented here.
   before unpacking. A key comparison may be computed before the tail check,
   but it cannot select the tail. Verification checks the actual branch,
   recursive result, link writes and returned permissions on every path.
+- Allow a list search to compute several comparisons and reread preserved
+  links after recursion while holding the relevant owner. Only the comparison
+  used to select a node determines the search policy.
+- Replay recursive removal paths before issuing or linking a provider. Check
+  each child result against its parent path and derive optional sequence
+  guarantees from observed links and original nodes, not exit names.
 - Restored compatibility with Rust 1.88. Updated HIR to v71, VIR to v75,
-  public summaries to V4 and resource summaries to v246. Providers must be
+  public summaries to V4 and resource summaries to v253. Providers must be
   reissued. The runtime ABI is unchanged.
 
 - Added optional `verifier::proof` APIs for checking typed derivations,

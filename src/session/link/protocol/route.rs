@@ -129,11 +129,11 @@ impl Route<'_> {
                 return Err(fail());
             }
             extraction::check_delivery(
-                self.before,
+                &input,
                 after,
                 self.arguments,
                 self.results,
-                partition,
+                (summary, partition),
                 world,
                 budget,
             )
