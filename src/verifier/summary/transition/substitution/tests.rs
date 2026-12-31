@@ -101,10 +101,15 @@ fn check_targets(v: &VerificationPreview, targets: &[(u64, u64, [bool; 3])]) {
         cases.push(case);
         for &(lo, hi, expected) in targets {
             let mut changed = pre.clone();
-            *changed.value_mut(arguments[2]).unwrap() =
-                AbstractValue::U64(U64Interval::new(lo, hi).unwrap());
+            let cell = AbstractValue::U64(U64Interval::new(lo, hi).unwrap());
+            *changed.value_mut(arguments[2]).unwrap() = cell;
+            // The selector is immutable across the actual call. Changing
+            // only its pre-state cannot justify the old suspended SSA row.
+            assert_eq!(valid(&changed), post.value(arguments[2]) == Some(&cell));
+            let mut suspended = post.clone();
+            *suspended.value_mut(arguments[2]).unwrap() = cell;
             assert_eq!(
-                valid(&changed),
+                matches_instance(body, &changed, &suspended, arguments, results, w),
                 expected[cases.len() - 1],
                 "{case:?} [{lo}, {hi}]"
             );

@@ -11,16 +11,25 @@ pub(in crate::verifier::resource) enum Obligation {
     // Discharged by a proved free or a fresh insertion of this exact owner.
     Detached(PredicateHolder, InductiveInstanceId),
 }
+#[cfg_attr(test, derive(Clone))]
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::verifier::resource) struct Pending {
     holder: PredicateHolder,
     comparison: (VirLocation, bool),
     elimination: transition::Elimination,
+    reservation: transition::Reservation,
     // A private expected post-state in the actual elimination coordinates.
-    // It has no pending state of its own. Never install its SSA or heap.
+    // Compare only. Never install its SSA, heap, ledger or scope.
     expected: ResourceState,
     projected_frame: PredicateLedger,
     scope: u64,
+}
+
+#[cfg(test)]
+impl Pending {
+    pub(super) fn prediction_mut(&mut self) -> &mut ResourceState {
+        &mut self.expected
+    }
 }
 
 pub(in crate::verifier) struct Call {
@@ -98,6 +107,7 @@ pub(in crate::verifier) fn begin(
                     holder,
                     comparison: t.comparison,
                     elimination: t.elimination,
+                    reservation: t.reservation,
                     expected: t.state,
                     projected_frame: t.projected_frame,
                     scope: input.next_predicate_scope,
@@ -125,6 +135,21 @@ impl ResourceState {
             _ => self.pending_result(),
         }
     }
+    pub(in crate::verifier) fn suspends_result(
+        &self,
+        input: PredicateBinding,
+        after: &Self,
+        answer: PredicateBinding,
+        returned: usize,
+    ) -> Option<PredicateHolder> {
+        let Some(Obligation::Pending(p, 0)) = &after.predicates.extraction else {
+            return None;
+        };
+        after.delivery_continuation(p.holder)?;
+        p.reservation
+            .matches_call(p.holder, self, input, after, answer, returned)?;
+        Some(p.holder)
+    }
     pub(super) fn delivery_continuation(&self, holder: PredicateHolder) -> Option<&Self> {
         let Some(Obligation::Pending(p, 0)) = &self.predicates.extraction else {
             return None;
@@ -143,17 +168,48 @@ impl ResourceState {
     // Matching a prefix instruction permits its ordinary transfer, never
     // installation of a value or permission from the look-ahead state.
     pub(in crate::verifier) fn advance_result(&mut self, site: VirLocation, op: &I) -> bool {
-        let Some(Obligation::Pending(p, next)) = &mut self.predicates.extraction else {
+        let Some(Obligation::Pending(p, next)) = &self.predicates.extraction else {
             return false;
         };
-        let Some((at, expected)) = p.elimination.prefix().get(*next) else {
-            return false;
-        };
-        if *at != site || expected != op {
+        if self.next_predicate_scope != p.scope
+            || self.allocations != p.expected.allocations
+            || p.elimination
+                .permits(self, &p.reservation, p.comparison, *next, site, op)
+                .is_none()
+        {
             return false;
         }
-        *next += 1;
+        self.predicates.extraction = Some(Obligation::Pending(Arc::clone(p), next + 1));
         true
+    }
+    // A generic case projection alone must never pay a pending edge.
+    // Advance only the destination, after checking the actual projection.
+    pub(in crate::verifier) fn forward_result_edge(
+        &self,
+        after: &mut Self,
+        site: VirLocation,
+        branch: Option<(VirValueId, bool)>,
+        target: &crate::VirBlockTarget,
+        destination: &crate::VirBasicBlock,
+        renames: &[(VirValueId, VirValueId)],
+    ) -> Option<()> {
+        let Some(Obligation::Pending(p, next)) = &self.predicates.extraction else {
+            return None;
+        };
+        let edge = p.elimination.edge(*next)?;
+        if !edge.matches(site, branch, target, destination)
+            || !after.path_condition().is_reachable()
+            || self.next_predicate_scope != p.scope
+            || after.next_predicate_scope != p.scope
+            || self.allocations != p.expected.allocations
+            || after.allocations != p.expected.allocations
+            || self.predicates.extraction != after.predicates.extraction
+        {
+            return None;
+        }
+        edge.transported(self, after, renames, &p.reservation)?;
+        after.predicates.extraction = Some(Obligation::Pending(Arc::clone(p), next + 1));
+        Some(())
     }
     pub(in crate::verifier) fn extraction_comparison(&self, site: VirLocation) -> Option<bool> {
         let Some(Obligation::Pending(p, _)) = &self.predicates.extraction else {
@@ -165,7 +221,7 @@ impl ResourceState {
         let Some(Obligation::Pending(p, next)) = &self.predicates.extraction else {
             return None;
         };
-        if *next != p.elimination.prefix().len()
+        if !p.elimination.complete(*next)
             || self.allocations != p.expected.allocations
             || !self.loans.is_empty()
             || self.next_predicate_scope != p.scope
@@ -177,12 +233,16 @@ impl ResourceState {
         if out.predicates != p.projected_frame {
             return None;
         }
-        let mut out = p
-            .elimination
-            .consume(out, site, op, &p.expected, p.holder)?;
-        out.next_predicate_scope = p.expected.next_predicate_scope;
-        out.predicates = p.expected.predicates.clone();
         let mut budget = LogicBudget::default();
+        let out = p
+            .elimination
+            .consume(out, site, op, &p.reservation, p.holder, &mut budget)?;
+        if out.values != p.expected.values
+            || out.next_predicate_scope != p.expected.next_predicate_scope
+            || out.predicates != p.expected.predicates
+        {
+            return None;
+        }
         closed::check(&out, out.predicates.inductive.get(&p.holder)?, &mut budget).ok()?;
         if let Some(Obligation::Detached(holder, _)) = out.predicates.extraction {
             relink::check_detached_frame(&out, holder, &mut budget).ok()?;

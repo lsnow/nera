@@ -21,8 +21,6 @@ impl Insertion {
 
 struct Split {
     layout: Layout,
-    forward: ByteRange,
-    backward: ByteRange,
     proof: Insertion,
 }
 
@@ -155,12 +153,7 @@ fn check_cases(
     if !proof.covers_suffix() {
         return Err(Error::Profile);
     }
-    Ok(Split {
-        layout,
-        forward,
-        backward,
-        proof,
-    })
+    Ok(Split { layout, proof })
 }
 
 #[cfg(test)]
@@ -261,9 +254,44 @@ pub(in crate::verifier) fn insertion_paths(
 ) -> Option<(Insertion, Vec<Path>)> {
     let mut budget = LogicBudget::default();
     let split = split(unit, f, &mut budget, |_, _, _, _| Ok(())).ok()?;
-    let [(root, token), (item, _)] = operands(unit, f, entry, &split.layout)?;
+    let paths = open(unit, f, entry, &split.proof.plan, split.layout, &mut budget)?;
+    Some((split.proof, paths))
+}
+
+impl Insertion {
+    // Audit the submitted rows in their original order. No call to split,
+    // no new search, and no state or token from an opened CFG case.
+    pub(in crate::verifier) fn reopen(
+        &self,
+        unit: &ResolvedVirUnit<'_>,
+        f: &VirFunction,
+        entry: &ResourceState,
+        budget: &mut LogicBudget,
+    ) -> Option<Vec<Path>> {
+        let [decl] = unit.as_unit().specs.predicates() else {
+            return None;
+        };
+        let Some(crate::PredicateBody::Inductive(d)) = &decl.representation else {
+            return None;
+        };
+        let layout = link_layout(unit, d, budget).ok()?;
+        open(unit, f, entry, &self.plan, layout, budget)
+    }
+}
+
+fn open(
+    unit: &ResolvedVirUnit<'_>,
+    f: &VirFunction,
+    entry: &ResourceState,
+    plan: &Plan<bool>,
+    layout: Layout,
+    budget: &mut LogicBudget,
+) -> Option<Vec<Path>> {
+    let [(root, token), (item, _)] = operands(unit, f, entry, &layout)?;
+    let (forward, backward) = ranges(unit, &layout)?;
+    let [rest, selected] = local_names(entry, layout, forward, backward)?;
     let mut paths = vec![];
-    for row in split.proof.plan.insertions() {
+    for row in plan.insertions() {
         let (route, boundary) = row?;
         let mut path = Path {
             inverse: true,
@@ -271,20 +299,22 @@ pub(in crate::verifier) fn insertion_paths(
             case: None,
             boundary,
             member: item,
+            rest,
+            selected,
             direct: None,
             blocks: route.blocks.clone(),
             state: entry.clone(),
             slots: BTreeMap::new(),
             root,
             prototype: entry.allocation(root)?.clone(),
-            backward: split.backward,
-            forward: split.forward,
-            layout: split.layout,
+            backward,
+            forward,
+            layout,
         };
-        path.expose(unit, &route.questions, token, &mut budget)?;
+        path.expose(unit, &route.questions, token, budget)?;
         paths.push(path);
     }
-    Some((split.proof, paths))
+    Some(paths)
 }
 
 pub(in crate::verifier::resource::inductive::extraction) fn observe_insertion(

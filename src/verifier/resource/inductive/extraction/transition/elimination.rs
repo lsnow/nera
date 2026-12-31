@@ -3,12 +3,18 @@
 use super::super::super::step::HeadCarrier;
 use super::*;
 
+// A jump through an empty block is a real linear step. Use one cursor so
+// that neither an instruction nor an edge can skip the other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Action {
+    Instruction(Box<(VirLocation, I)>),
+    Edge(unpack::Forward),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::verifier::resource::inductive::extraction) struct Elimination {
     sites: OutputSites,
-    // The checked path before the first opening, in execution order. These
-    // are instructions, not the states produced by the look-ahead replay.
-    prefix: Vec<(VirLocation, I)>,
+    prefix: Vec<Action>,
     op: Box<crate::SpannedVirInstruction>,
 }
 
@@ -34,22 +40,53 @@ impl Elimination {
             .ok_or(Error::Profile)?;
         let state = unpack::execute(input, memory, code)?;
         self.prefix.extend(range.zip(code).map(|(i, op)| {
-            (
+            Action::Instruction(Box::new((
                 VirLocation::Instruction {
                     function: self.sites.location.function(),
                     block: block.id,
                     ordinal: i as u64,
                 },
                 op.instruction.clone(),
-            )
+            )))
         }));
         Ok(state)
     }
 
+    pub(super) fn forward(&mut self, edge: unpack::Forward) {
+        self.prefix.push(Action::Edge(edge));
+    }
+
+    pub(in crate::verifier::resource::inductive::extraction) fn complete(
+        &self,
+        next: usize,
+    ) -> bool {
+        next == self.prefix.len()
+    }
+
+    pub(in crate::verifier::resource::inductive::extraction) fn edge(
+        &self,
+        next: usize,
+    ) -> Option<&unpack::Forward> {
+        match self.prefix.get(next)? {
+            Action::Edge(edge) => Some(edge),
+            Action::Instruction(_) => None,
+        }
+    }
+
+    fn instruction(&self, next: usize) -> Option<&(VirLocation, I)> {
+        match self.prefix.get(next)? {
+            Action::Instruction(op) => Some(op),
+            Action::Edge(_) => None,
+        }
+    }
+
+    #[cfg(test)]
     pub(in crate::verifier::resource::inductive::extraction) fn prefix(
         &self,
-    ) -> &[(VirLocation, I)] {
-        &self.prefix
+    ) -> Vec<(VirLocation, I)> {
+        (0..self.prefix.len())
+            .filter_map(|i| self.instruction(i).cloned())
+            .collect()
     }
 
     // The constructor proof supplies the two original carriers. On a miss
@@ -119,35 +156,103 @@ impl Elimination {
         Some(state)
     }
 
+    pub(in crate::verifier::resource::inductive::extraction) fn permits(
+        &self,
+        state: &ResourceState,
+        reservation: &Reservation,
+        comparison: (VirLocation, bool),
+        next: usize,
+        site: VirLocation,
+        op: &I,
+    ) -> Option<()> {
+        let (at, expected) = self.instruction(next)?;
+        if *at != site || expected != op {
+            return None;
+        }
+        let live = reservation.live(state)?;
+        let (head, returned) = reservation.carriers()?;
+        let address = |id| match state.value(id)? {
+            AbstractValue::Pointer(p) => Some(*p),
+            _ => None,
+        };
+        match *op {
+            I::PermissionMove { source, result } => {
+                (source == live && state.value(result.id).is_none()).then_some(())
+            }
+            I::RawAddress {
+                base,
+                source_permission,
+                ..
+            } => (source_permission == live && address(base)? == returned.pointer).then_some(()),
+            I::PointerCompare {
+                left,
+                right,
+                predicate,
+                ..
+            } => {
+                // Equal addresses do not identify the SSA definition. Trace
+                // the actual raw operand back to the still-live carrier.
+                let (raw, base, source) = (0..next)
+                    .rev()
+                    .map_while(|i| self.instruction(i))
+                    .find_map(|(_, i)| match i {
+                        I::RawAddress {
+                            result,
+                            base,
+                            source_permission,
+                            ..
+                        } if result.id == left || result.id == right => {
+                            Some((result.id, *base, *source_permission))
+                        }
+                        _ => None,
+                    })?;
+                let old = if left == raw { right } else { left };
+                if source != live
+                    || address(base)? != returned.pointer
+                    || address(raw)? != returned.pointer
+                    || address(old)? != head.pointer
+                {
+                    return None;
+                }
+                let equal = current_address_equality(state, address(raw)?, address(old)?)?;
+                let truth = match predicate {
+                    VirIntegerPredicate::Equal => equal,
+                    VirIntegerPredicate::NotEqual => !equal,
+                    _ => return None,
+                };
+                (comparison == (site, truth) && equal == self.sites.removed.is_none()).then_some(())
+            }
+            I::Constant {
+                value: VirConstant::Bool(_),
+                ..
+            } => Some(()),
+            _ => None,
+        }
+    }
+
     pub(in crate::verifier::resource::inductive::extraction) fn consume(
         &self,
         state: ResourceState,
         site: VirLocation,
         op: &I,
-        expected: &ResourceState,
+        reservation: &Reservation,
         holder: PredicateHolder,
+        budget: &mut LogicBudget,
     ) -> Option<ResourceState> {
         if site != self.sites.location || op != &self.op.instruction {
             return None;
         }
-        let root = expected.inductive_predicate_instance(holder)?;
-        let head = step_of(root).ok()?;
-        if head.binding != Some(self.sites.root) || !root.folded || root.stale {
-            return None;
-        }
-        let returned = match (self.sites.removed, &expected.predicates.extraction) {
-            (None, None) => head,
-            (Some(binding), Some(Obligation::Detached(h, id))) => {
-                let item = expected.inductive_predicate_instance(*h)?;
-                let step = step_of(item).ok()?;
-                if item.id != *id || item.folded || item.stale || step.binding != Some(binding) {
-                    return None;
-                }
-                step
-            }
+        let token = match *op {
+            I::PermissionMove { source, .. } => source,
+            I::PermissionDetach { parent, .. } => parent,
             _ => return None,
         };
-        let out = self.apply(state, &root.memory, &head.carrier, &returned.carrier)?;
-        (out.values == expected.values).then_some(out)
+        if reservation.live(&state)? != token {
+            return None;
+        }
+        let (head, returned) = reservation.carriers()?;
+        let mut out = self.apply(state, reservation.memory()?, head, returned)?;
+        reservation.install(&mut out, holder, &self.sites, budget)?;
+        Some(out)
     }
 }

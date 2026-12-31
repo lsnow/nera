@@ -89,10 +89,10 @@ struct Frozen<'a> {
     config: CfgAnalysisConfig,
 }
 
-/// Mandatory before SCC publication and at the module boundary. This is
-/// neither an optional preview nor a call-site search. Re-open only the
-/// submitted constructor premises and compare every actual transfer.
-pub(in crate::verifier) fn audit_descent(
+/// Mandatory before publication and at the module boundary for either
+/// direction. Re-open only the submitted constructor premises. The folded
+/// result, including its exact originals, cannot certify the intervening moves.
+pub(in crate::verifier) fn audit_segment(
     program: &ResolvedVirUnit<'_>,
     f: &VirFunction,
     body: &summary::FunctionSummary,
@@ -100,27 +100,48 @@ pub(in crate::verifier) fn audit_descent(
     config: CfgAnalysisConfig,
     budget: &mut LogicBudget,
 ) -> Option<()> {
-    let proof = cfg.extraction.as_ref()?;
     let [decl] = program.as_unit().specs.predicates() else {
         return None;
     };
-    if cfg.drain.is_some()
+    if cfg.function() != f.id
+        || cfg.drain.is_some()
         || cfg.graft.is_some()
         || cfg.pool.is_some()
-        || cfg.insertion.is_some()
-        || proof.predicate != decl.id
-        || !proof.plan.covers_cases(&proof.exits)
-        || !proof.plan.matches(f, &proof.exits, &proof.effects)
-        || !proof.plan.observed_selection(
-            &cfg.segment_traces,
-            &program.runtime().abis.function(f.id)?.signature,
-            program.runtime().memory,
-        )
+        || cfg.extraction != body.extraction
+        || cfg.insertion != body.insertion
+        || cfg.summary_events.incomplete
+        || !cfg.summary_pending.is_empty()
+        || !cfg.guarded_precision_losses.is_empty()
+        || !cfg.loop_blocks.is_empty()
+        || !cfg.widened_blocks.is_empty()
     {
         return None;
     }
-    let paths =
-        extraction::open_paths(program, f, cfg.function_entry_state(), &proof.plan, budget)?;
+    let entry = cfg.function_entry_state();
+    let paths = match (&cfg.extraction, &cfg.insertion) {
+        (Some(p), None)
+            if p.predicate == decl.id
+                && p.plan.covers_cases(&p.exits)
+                && p.plan.matches(f, &p.exits, &p.effects)
+                && p.plan.observed_selection(
+                    &cfg.segment_traces,
+                    &program.runtime().abis.function(f.id)?.signature,
+                    program.runtime().memory,
+                ) =>
+        {
+            extraction::open_paths(program, f, entry, &p.plan, budget)?
+        }
+        (None, Some(p))
+            if p.predicate == decl.id
+                && cfg.summary_events.calls.is_empty()
+                && p.covers_suffix()
+                && p.plan.matches(f, &p.exits, &p.effects)
+                && p.plan.observed_suffix(&cfg.segment_traces) =>
+        {
+            p.reopen(program, f, entry, budget)?
+        }
+        _ => return None,
+    };
     let paths = paths
         .into_iter()
         .map(Box::new)
@@ -135,7 +156,7 @@ pub(in crate::verifier) fn audit_descent(
         program,
         f,
         &Frozen { body, cfg, config },
-        proof.predicate,
+        decl.id,
         paths,
         &mut cursor,
     )
@@ -270,7 +291,7 @@ fn check_routes(
                         }
                         let contract = contracts.get(target.contract).ok_or(E::Transfer(site))?;
                         let rule =
-                            descent::check(proof, contract, site, &op.instruction, &mut path)?;
+                            descent::check(proof, abi, contract, site, &op.instruction, &mut path)?;
                         if let (Route::Segment(p), Some(t)) = (&path, &mut trace) {
                             // Both continuations instantiate one call. Equal
                             // argument DTOs alone do not establish the frame.
@@ -403,7 +424,20 @@ fn check_routes(
         for id in blocks.keys() {
             let block = cfg.block(*id).ok_or(E::Unsupported)?;
             let count = visits.get(id).ok_or(E::Unsupported)? + 1;
-            if !block.entry_conditional_state().is_precise()
+            // These routes never install raw call alternatives or perform
+            // loop joins. A collapsed view may be an error, but it must be
+            // the projection of precisely the rows we just replayed.
+            if block.loop_block
+                || !block.split_calls.is_empty()
+                || block.entry_state != block.entry_conditional_state().collapsed()
+                || block.exit_state != block.exit_conditional_state().collapsed()
+                || block.instruction_states
+                    != block
+                        .instruction_conditional_states()
+                        .iter()
+                        .map(ConditionalResourceState::collapsed)
+                        .collect()
+                || !block.entry_conditional_state().is_precise()
                 || !block.exit_conditional_state().is_precise()
                 || block.entry_conditional_state().cases().len() != count
                 || block.exit_conditional_state().cases().len() != count

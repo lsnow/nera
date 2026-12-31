@@ -38,8 +38,14 @@ All notable changes to the public Nera preview are documented here.
 - Replay recursive removal paths before issuing or linking a provider. Check
   each child result against its parent path and derive optional sequence
   guarantees from observed links and original nodes, not exit names.
+- Check recursive list results against the original nodes and replay both
+  reinsertion paths before issuing or linking a provider. Reinsertion consumes
+  the detached member's permission and receipt exactly once.
+- Track the intact result through each branch and jump, including empty
+  blocks. Unpacking rebuilds the list from the records removed at the call
+  rather than installing a predicted result.
 - Restored compatibility with Rust 1.88. Updated HIR to v71, VIR to v75,
-  public summaries to V4 and resource summaries to v253. Providers must be
+  public summaries to V4 and resource summaries to v258. Providers must be
   reissued. The runtime ABI is unchanged.
 
 - Added optional `verifier::proof` APIs for checking typed derivations,

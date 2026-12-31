@@ -6,10 +6,10 @@ use Node::*;
 impl Cut {
     // The child input and the result must each be an entire owner pair.
     // The two formal names are local to this induction step, not ABI slots.
-    pub(in crate::verifier) fn outcome(&self) -> Option<bool> {
-        let [(_, Some(a)), (_, Some(p)), _] = self.arguments.as_slice() else {
-            return None;
-        };
+    pub(super) fn outcome(&self, input: Strict<AbstractAllocationId>) -> Option<bool> {
+        let [pointer, permission] = self.owner_slots;
+        let a = self.arguments.get(pointer)?.1.as_ref()?;
+        let p = self.arguments.get(permission)?.1.as_ref()?;
         let [r, q] = self.results.as_slice() else {
             return None;
         };
@@ -38,15 +38,18 @@ impl Cut {
         else {
             return None;
         };
-        (child == CHILD
+        input.reclose(&[input.parent, input.child, input.tail], result)?;
+        (child == input.child
+            && self.arguments.len() == 3
+            && parameter == pointer
             && self.child.allocation == child
             && self.child.base == 0
             && payload_offsets.is_empty()
             && self.exposed.formal == ResourceName::InductiveChild { parameter }
             && self.exposed.base == 0
             && self.exposed.size == self.child.size
-            && self.exposed.allocation == if hit { SELECTED } else { REST }
-            && (!hit || self.exposed.allocation == result)
+            && self.exposed.allocation == if hit { result } else { input.tail }
+            && matches!(self.exposed.allocation, AbstractAllocationId::External(_))
             && self.detached == hit)
             .then_some(hit)
     }
@@ -60,6 +63,7 @@ impl Trace {
     pub(in crate::verifier::resource::inductive::extraction) fn recovered(
         &self,
     ) -> Option<(Case, Option<word::Cut>)> {
+        self.check_transport(false)?;
         let (&carrier, held) = self.transport.split_first()?;
         if self.returned != Some(carrier) {
             return None;
@@ -70,8 +74,8 @@ impl Trace {
         let mut after = Cells::new();
         let mut local = None;
         let mut descent = None;
-        if let Some(cut) = &self.cut {
-            let hit = cut.outcome()?;
+        if self.cut.is_some() {
+            let hit = self.outcome()?;
             descent = Some(hit);
             // The IH owns all internal changes. On a hit, the former tail
             // is no longer nameable and the direct child is opaque again.

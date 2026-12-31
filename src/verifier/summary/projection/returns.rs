@@ -61,16 +61,18 @@ pub(in crate::verifier::summary) fn segment_returns(
     {
         return None;
     }
-    if body.extraction.is_some() {
-        let program = body.binding.unit.implementation.resolve().ok()?;
-        crate::verifier::resource_steps::audit_descent(
-            &program,
-            function,
-            body,
-            cfg,
-            body.binding.config,
-            &mut Default::default(),
-        )?;
+    let program = body.binding.unit.implementation.resolve().ok()?;
+    crate::verifier::resource_steps::audit_segment(
+        &program,
+        function,
+        body,
+        cfg,
+        body.binding.config,
+        &mut Default::default(),
+    )?;
+    let opened = cfg.block(function.entry)?.entry_conditional_state().cases();
+    if opened.len() != traces.len() {
+        return None;
     }
     let mut projector = Projector::new(function, abi);
     let initial = cfg.function_entry_state();
@@ -99,6 +101,7 @@ pub(in crate::verifier::summary) fn segment_returns(
             .get(at.1)?;
         let world = &body.world_shapes[i];
         if exits[i] != at
+            || traces[i].visits.first() != Some(&(function.entry, i))
             || traces[i].visits.last() != Some(&at)
             || world.return_evidence != i
             || exit.observation_state() != before
@@ -108,6 +111,7 @@ pub(in crate::verifier::summary) fn segment_returns(
         let AbstractProvenance::Known(original) = provenance(*exit.values().first()?) else {
             return None;
         };
+        traces[i].frozen_originals(&opened[i], before)?;
         projector.names.clone_from(&inputs);
         traces[i].bind_return(abi, &mut projector.names, original)?;
         projector.returned_values(before, exit, world)?;

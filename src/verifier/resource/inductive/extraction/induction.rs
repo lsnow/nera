@@ -2,7 +2,7 @@
 //! equation and all branch choices. Independently, each path transports typed
 //! SSA tokens and runs ordinary memory transfers on the exposed components.
 use super::*;
-use crate::predicate_logic::delivery::word::Strict;
+use crate::predicate_logic::delivery::word::{self, Strict};
 use crate::verifier::summary::ExtractionSummary;
 mod frontier;
 mod observe;
@@ -20,6 +20,8 @@ pub(in crate::verifier) struct Path {
     direct: Option<Strict<AbstractAllocationId>>,
     root: AbstractAllocationId,
     member: AbstractAllocationId,
+    rest: AbstractAllocationId,
+    selected: AbstractAllocationId,
     boundary: step::Boundary,
     prototype: AbstractAllocation,
     layout: Layout,
@@ -27,10 +29,40 @@ pub(in crate::verifier) struct Path {
     forward: ByteRange,
 }
 
-// Local proof variables, not allocation sites or fresh summary results.
-const CHILD: AbstractAllocationId = AbstractAllocationId::External(u32::MAX);
-const REST: AbstractAllocationId = AbstractAllocationId::External(u32::MAX - 1);
-const SELECTED: AbstractAllocationId = AbstractAllocationId::External(u32::MAX - 2);
+// Choose local binders outside the actual entry environment. There is no
+// allocation or authority here. Both continuations use the same scope;
+// their evidence must agree on the actual input, not on a numbering rule.
+fn local_names<const N: usize>(
+    entry: &ResourceState,
+    layout: Layout,
+    forward: ByteRange,
+    backward: ByteRange,
+) -> Option<[AbstractAllocationId; N]> {
+    let mut used: BTreeSet<_> = entry.allocations.keys().copied().collect();
+    for value in entry.values.values() {
+        let provenance = match value {
+            AbstractValue::Pointer(p) => p.provenance(),
+            AbstractValue::Permission(p) => p.provenance(),
+            _ => continue,
+        };
+        used.extend(id(provenance));
+    }
+    for object in entry.allocations.values() {
+        for range in [forward, backward] {
+            if let Some(ptr) = object.address_content(range, layout.raw) {
+                used.extend(id(ptr.provenance()));
+            }
+        }
+    }
+    (0..=u32::MAX)
+        .rev()
+        .map(AbstractAllocationId::External)
+        .filter(|name| !used.contains(name))
+        .take(N)
+        .collect::<Vec<_>>()
+        .try_into()
+        .ok()
+}
 
 fn owners<const N: usize>(abi: &crate::VirAbiSignature) -> Option<[[usize; 2]; N]> {
     abi.parameters()
@@ -78,7 +110,6 @@ fn operands<const N: usize>(
             FreeCapability::Yes,
         );
         if !used.insert(alloc)
-            || [CHILD, REST, SELECTED].contains(&alloc)
             || pointer.offset_bytes() != U64Interval::exact(0)
             || pointer.memory_access() != Some(layout.node)
             || token != expected
@@ -200,12 +231,15 @@ pub(in crate::verifier) fn open_paths(
         let layout = layout(unit, f, d, budget).ok()?;
         let [(root, token)] = operands(unit, f, entry, &layout)?;
         let (forward, backward) = ranges(unit, &layout)?;
+        let [member, rest, selected] = local_names(entry, layout, forward, backward)?;
         let mut path = Path {
             inverse: false,
             #[cfg(test)]
             case: Some(route.guard),
             boundary,
-            member: CHILD,
+            member,
+            rest,
+            selected,
             direct: None,
             blocks: route.blocks.clone(),
             state: entry.clone(),
@@ -322,6 +356,28 @@ impl Path {
         }
         Some(())
     }
+    // No capture of an existing SSA or link observation by an existential
+    // binder. A spent token may remember a retired name, never a new one.
+    fn outside(&self, state: &ResourceState, name: AbstractAllocationId, retired: bool) -> bool {
+        let known = AbstractProvenance::Known(name);
+        state.allocation(name).is_none()
+            && !state.values.values().any(|v| match v {
+                AbstractValue::Pointer(p) => p.provenance() == known,
+                AbstractValue::Permission(p) => {
+                    p.provenance() == known
+                        && !(retired && p.availability() == PermissionAvailability::Consumed)
+                }
+                _ => false,
+            })
+            && state.allocations.values().all(|object| {
+                [self.forward, self.backward].into_iter().all(|range| {
+                    object
+                        .address_content(range, self.layout.raw)
+                        .is_none_or(|p| p.provenance() != known)
+                })
+            })
+    }
+
     pub fn remainder(&self) -> Option<AbstractValue> {
         let binding = self.direct?;
         let token = *self.slots.get(&binding.child)?;
@@ -334,11 +390,21 @@ impl Path {
         let [address, permission] = results else {
             return None;
         };
+        let binding = self.direct?;
         let Strict {
             parent,
             child,
             tail,
-        } = self.direct?;
+        } = binding;
+        if self.boundary.application()?.map(|n| self.original(n))? != binding {
+            return None;
+        }
+        let handoff = binding.handoff(self.original(self.boundary.child_operand()?))?;
+        for node in [parent, child, tail] {
+            if !self.matches_storage(self.state.allocation(node)?) {
+                return None;
+            }
+        }
         let token = self.permission(*p)?;
         let suffix = *self.slots.get(&child)?;
         let framed = self.expected_token(parent)?;
@@ -370,48 +436,62 @@ impl Path {
         let mut slots = self.slots.clone();
         *post.value_mut(*p)? =
             AbstractValue::Permission(token.with_availability(PermissionAvailability::Consumed));
-        let returned = match self.boundary.child_detached()? {
-            false => token,
-            true => {
-                // Eliminate the opaque pre-suffix, including all its old aliases.
-                // The existential selected member may be its very first node.
-                // It is NOT a fresh heap object and the residual suffix remains
-                // attached inside the IH's unopened Child.
-                slots.remove(&child)?;
-                post.allocations.remove(&tail)?;
-                for (&key, &value) in &self.state.values {
-                    if let AbstractValue::Pointer(ptr) = value
-                        && ptr.provenance() == AbstractProvenance::Known(tail)
-                    {
-                        *post.value_mut(key)? =
-                            crate::verifier::transfer::unknown_value(VirType::Pointer {
-                                access: ptr.memory_access()?,
-                            });
-                    }
-                }
-                // The direct head survives: forget just the changed forward
-                // observation. In particular, don't reinstall a prototype
-                // over the predecessor, unrelated fields or their revisions.
-                post.allocation_mut(child)?
-                    .forget_scalar_contents(self.forward);
-                let mut selected = self.prototype.clone();
-                for range in [self.forward, self.backward] {
-                    selected.record_address_content(
-                        range,
-                        self.layout.raw,
-                        AbstractPointer::null(),
-                    );
-                }
-                post.define_allocation(SELECTED, selected).ok()?;
-                slots.insert(SELECTED, token);
-                AbstractPermission::new(
-                    AbstractProvenance::Known(SELECTED),
-                    suffix.range(),
-                    suffix.access(),
-                    suffix.free_capability(),
-                )
+        // Withdraw the actual whole child and its reservation exactly once.
+        // The pure handoff chooses destinations; it never supplies a token.
+        let mut paid = BTreeMap::from([(child, token), (tail, slots.remove(&child)?)]);
+        if let Some(hidden) = handoff.hidden {
+            if !self.outside(&self.state, handoff.carrier, false) {
+                return None;
             }
-        };
+            let premise = paid.remove(&hidden)?;
+            post.allocations.remove(&hidden)?;
+            for (&key, &value) in &self.state.values {
+                if let AbstractValue::Pointer(ptr) = value
+                    && ptr.provenance() == AbstractProvenance::Known(hidden)
+                {
+                    *post.value_mut(key)? =
+                        crate::verifier::transfer::unknown_value(VirType::Pointer {
+                            access: ptr.memory_access()?,
+                        });
+                }
+            }
+            // Keep the surviving head and its incoming incidence intact.
+            // Only its former observation of the hidden suffix is lost.
+            post.allocation_mut(handoff.reserved)?
+                .forget_scalar_contents(self.forward);
+            let mut member = self.prototype.clone();
+            member.clear_scalar_contents();
+            if member != self.prototype {
+                return None;
+            }
+            let mut cells = word::Cells::new();
+            word::expose(&mut cells, &[handoff.carrier], false, false)?;
+            for ((_, side), target) in cells {
+                let value = target.map_or_else(AbstractPointer::null, |n| self.address(n));
+                let range = self.range(side);
+                member.record_address_content(range, self.layout.raw, value);
+                if member.address_content(range, self.layout.raw) != Some(value) {
+                    return None;
+                }
+            }
+            // An existential original under the IH, not a fresh allocation
+            // or a claim that the old suffix head itself was selected.
+            post.define_allocation(handoff.carrier, member).ok()?;
+            let exposed = AbstractPermission::new(
+                AbstractProvenance::Known(handoff.carrier),
+                premise.range(),
+                premise.access(),
+                premise.free_capability(),
+            );
+            if paid.insert(handoff.carrier, exposed).is_some() {
+                return None;
+            }
+        }
+        let returned = paid.remove(&handoff.carrier)?;
+        let held = paid.remove(&handoff.reserved)?;
+        if !paid.is_empty() || slots.insert(handoff.carrier, held).is_some() {
+            return None;
+        }
         post.define_value(
             address.id,
             AbstractValue::Pointer(self.address(id(returned.provenance())?)),
@@ -419,7 +499,11 @@ impl Path {
         .ok()?;
         post.define_value(permission.id, AbstractValue::Permission(returned))
             .ok()?;
-        if post.allocation(parent)? != self.state.allocation(parent)? {
+        if post.allocation(parent)? != self.state.allocation(parent)?
+            || handoff
+                .hidden
+                .is_some_and(|hidden| !self.outside(&post, hidden, true))
+        {
             return None;
         }
         self.state = post;
@@ -446,8 +530,8 @@ impl Path {
         let [a, p] = values else { return None };
         let mut node = id(self.permission(*p)?.provenance())?;
         let expected = match self.case {
-            Some(Case::Here) => CHILD,
-            Some(Case::ThereHit) => SELECTED,
+            Some(Case::Here) => self.member,
+            Some(Case::ThereHit) => self.selected,
             _ => self.root,
         };
         let AbstractValue::Pointer(pointer) = *self.state.value(*a)? else {
@@ -485,7 +569,7 @@ impl Path {
             }
         }
         if (matches!(self.case, Some(Case::Singleton | Case::LastChild))
-            || (self.case.is_none() && !hidden.contains(&REST)))
+            || (self.case.is_none() && !hidden.contains(&self.rest)))
             && !self
                 .state
                 .allocation(node)?

@@ -8,12 +8,31 @@ type Spine<'a> = &'a [&'a InductiveInstance];
 
 #[derive(Clone, Copy)]
 pub(super) struct Product<'a> {
-    pub state: &'a ResourceState,
+    pub scope: u64,
+    pub terminal: &'a InductiveInstance,
     pub spine: Spine<'a>,
     pub separate: Option<&'a InductiveInstance>,
 }
 
 impl<'a> Product<'a> {
+    pub(super) fn bind(
+        state: &'a ResourceState,
+        spine: Spine<'a>,
+        separate: Option<&'a InductiveInstance>,
+    ) -> Result<Self, Error> {
+        let tail = step_of(spine.last().ok_or(Error::Profile)?)?.tail;
+        Ok(Self {
+            scope: state.next_predicate_scope,
+            terminal: state
+                .predicates
+                .sealed_inductive
+                .get(&tail)
+                .ok_or(Error::Profile)?,
+            spine,
+            separate,
+        })
+    }
+
     pub(super) fn equation(self, at: Option<usize>, detach: bool) -> Result<Equation, Error> {
         let n = self.spine.len();
         if n == 0 {
@@ -45,10 +64,7 @@ impl<'a> Product<'a> {
         let profile = traversal_shape(&last.definition.body).ok_or(Error::Profile)?;
         let prior = profile.before.ok_or(Error::Profile)?;
         let previous = last.arguments.get(profile.root).ok_or(Error::Profile)?;
-        self.state
-            .predicates
-            .sealed_inductive
-            .get(&tail)
+        Some(self.terminal)
             .filter(|b| {
                 b.id == tail
                     && b.branch() == Some(BranchId::Base)
@@ -61,7 +77,7 @@ impl<'a> Product<'a> {
                     && b.witnesses.is_empty()
                     && b.folded
                     && !b.stale
-                    && tail.0 < self.state.next_predicate_scope
+                    && tail.0 < self.scope
             })
             .ok_or(Error::Profile)
     }
@@ -140,8 +156,8 @@ impl<'a> Product<'a> {
         // Check local dependencies independently of the builder's common
         // suffix calculation. A change of parent stamp alone is not a change
         // of predecessor. No unaccounted fresh slot, even on a miss.
-        let start = self.state.next_predicate_scope;
-        let end = after.state.next_predicate_scope;
+        let start = self.scope;
+        let end = after.scope;
         let mut used = BTreeSet::new();
         let mut issued = 0u64;
         let mut check_id = |old: InductiveInstanceId, new: InductiveInstanceId, changed: bool| {

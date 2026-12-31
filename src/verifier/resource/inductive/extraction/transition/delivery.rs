@@ -72,16 +72,69 @@ fn separate(state: &ResourceState) -> Result<Option<&InductiveInstance>, Error> 
 }
 
 impl ResourceState {
-    // A sealed singleton is not an independent receipt. Even with equal
-    // widths, the input bindings and the spent opening must agree.
+    // Compare the raw call boundary, not the contract view in which the
+    // reserved root looks available. The only old SSA value that changes
+    // is the independent member's owner. Even a correctly rebuilt spine
+    // cannot account for a second usable copy of that token.
     pub(in crate::verifier) fn spends_receipt(
         &self,
+        root: PredicateBinding,
         item: PredicateBinding,
         after: &Self,
+        result: PredicateBinding,
     ) -> Option<()> {
-        let receipt = separate(self).ok()??;
-        (step_of(receipt).ok()?.binding == Some(item) && separate(after).ok()?.is_none())
-            .then_some(())
+        let Some(Obligation::Detached(holder, generation)) = self.predicates.extraction else {
+            return None;
+        };
+        let moved = step_of(separate(self).ok()??).ok()?;
+        let AbstractValue::Permission(reserved) = *self.value(root.permission)? else {
+            return None;
+        };
+        let AbstractValue::Pointer(address) = *self.value(root.pointer)? else {
+            return None;
+        };
+        let spent = moved
+            .permission
+            .with_availability(PermissionAvailability::Consumed);
+        if moved.binding != Some(item)
+            || moved.permission.availability() != PermissionAvailability::Available
+            || moved.permission.provenance() != AbstractProvenance::Known(moved.allocation)
+            || reserved.availability() != PermissionAvailability::Consumed
+            || reserved.provenance() != address.provenance()
+            || reserved.provenance() == moved.permission.provenance()
+            || after.predicates.inductive.contains_key(&holder)
+            || after.predicates.sealed_inductive.contains_key(&generation)
+            || self.value(item.pointer) != Some(&AbstractValue::Pointer(moved.pointer))
+            || self.value(item.permission) != Some(&AbstractValue::Permission(moved.permission))
+            || separate(after).ok()?.is_some()
+            || !self.loans.is_empty()
+            || !after.loans.is_empty()
+            || self.value(result.pointer).is_some()
+            || self.value(result.permission).is_some()
+            || self.values().len().checked_add(2)? != after.values().len()
+            || after.value(result.pointer)? != &AbstractValue::Pointer(address)
+            || after.value(result.permission)? != &AbstractValue::Permission(reserved)
+        {
+            return None;
+        }
+        for (&id, &old) in self.values() {
+            let expected = if id == item.permission {
+                AbstractValue::Permission(spent)
+            } else {
+                if let AbstractValue::Permission(token) = old
+                    && token.availability() == PermissionAvailability::Available
+                    && [reserved.provenance(), moved.permission.provenance()]
+                        .contains(&token.provenance())
+                {
+                    return None;
+                }
+                old
+            };
+            if after.value(id)? != &expected {
+                return None;
+            }
+        }
+        Some(())
     }
 
     // A read-only projection of an already audited boundary. Follow only
@@ -215,12 +268,18 @@ pub(crate) fn check_delivery(
                 return Err(Error::Profile);
             };
             let moved = item.ok_or(Error::Profile)?;
+            let member = PredicateBinding {
+                pointer: *x,
+                permission: *q,
+            };
+            let result = PredicateBinding {
+                pointer: out.id,
+                permission: token.id,
+            };
             if moved.definition != root.definition
-                || step_of(moved)?.binding
-                    != Some(PredicateBinding {
-                        pointer: *x,
-                        permission: *q,
-                    })
+                || before
+                    .spends_receipt(binding, member, after, result)
+                    .is_none()
             {
                 return Err(Error::Profile);
             }
@@ -253,16 +312,8 @@ pub(crate) fn check_delivery(
         return Err(Error::Profile);
     }
     let returned = step_of(detached.unwrap_or(output[0]))?;
-    let originals = product::Product {
-        spine: &input,
-        separate: item,
-        state: before,
-    };
-    let delivered = product::Product {
-        spine: &output,
-        separate: detached,
-        state: post,
-    };
+    let originals = product::Product::bind(before, &input, item)?;
+    let delivered = product::Product::bind(post, &output, detached)?;
     let at = if let Partition::Selection { .. } = partition {
         let selected = if detached.is_some() {
             Some(
@@ -285,7 +336,12 @@ pub(crate) fn check_delivery(
         let [selector] = rest else {
             return Err(Error::Profile);
         };
-        if before.value(*selector) != after.value(*selector)
+        let answer = PredicateBinding {
+            pointer: out.id,
+            permission: token.id,
+        };
+        if before.suspends_result(binding, after, answer, selected.unwrap_or(0)) != Some(holder)
+            || before.value(*selector) != after.value(*selector)
             || !proof.plan.covers_cases(&proof.exits)
         {
             return Err(Error::Profile);

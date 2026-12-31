@@ -1,6 +1,10 @@
 //! Rebuild only the linear transport on the actual frozen instruction states.
 //! Neither the new exit check nor the old oracle supplies an input slot.
 use super::*;
+// Historical spellings for the unoccupied namespace in these fixtures.
+const CHILD: AbstractAllocationId = AbstractAllocationId::External(u32::MAX);
+const REST: AbstractAllocationId = AbstractAllocationId::External(u32::MAX - 1);
+const SELECTED: AbstractAllocationId = AbstractAllocationId::External(u32::MAX - 2);
 use crate::{
     SourceFile,
     session::CompilerSession,
@@ -325,6 +329,174 @@ fn strict_frame_substitutes_the_step_only_once_and_rolls_back_late_failures() {
         calls += 1;
     }
     assert_eq!(calls, 2);
+}
+
+// Drive the physical handoff at the actual call instruction, not at the
+// parent return (where the carried reservation has already changed).
+fn at_strict_call(
+    mut visit: impl FnMut(
+        &mut Path,
+        Trace,
+        &crate::VirAbiSignature,
+        VirLocation,
+        &[VirValueId],
+        &[VirValue],
+    ),
+) {
+    let v = preview();
+    let unit = v.validated_unit().unwrap().resolve().unwrap();
+    let f = unit
+        .runtime()
+        .functions
+        .iter()
+        .find(|f| f.name == "relocate::take")
+        .unwrap();
+    let cfg = v.verification().unwrap().functions()[&f.id].cfg();
+    let abi = &unit.runtime().abis.function(f.id).unwrap().signature;
+    let (proof, paths) = paths(&unit, f, cfg.function_entry_state()).unwrap();
+    let VirLocation::Instruction { block, ordinal, .. } = proof.descent else {
+        panic!()
+    };
+    let b = f.blocks.iter().find(|b| b.id == block).unwrap();
+    let i = ordinal as usize;
+    let I::Call {
+        arguments, results, ..
+    } = &b.instructions[i].instruction
+    else {
+        panic!()
+    };
+    let states = cfg.block(block).unwrap().instruction_conditional_states();
+    let mut seen = BTreeSet::new();
+    for (index, mut path) in paths
+        .into_iter()
+        .filter(|p| p.blocks.contains(&block))
+        .enumerate()
+    {
+        assert!(seen.insert(path.boundary.child_detached().unwrap()));
+        let trace = path.trace(abi).unwrap();
+        path.state = states[i - 1].cases()[index].clone();
+        path.slots.remove(&path.root).unwrap();
+        visit(&mut path, trace, abi, proof.descent, arguments, results);
+    }
+    assert_eq!(seen.len(), 2);
+}
+
+#[test]
+fn strict_handoff_checks_unread_storage_and_rejects_name_capture_atomically() {
+    at_strict_call(|path, _, _, _, args, out| {
+        let hit = path.boundary.child_detached().unwrap();
+        let base = path.state.clone();
+        let key = ByteRange::new(16, 24).unwrap(); // relocate::List.key
+        let reject = |p: &mut Path| {
+            let old = (p.state.clone(), p.slots.clone(), p.direct);
+            assert!(p.descend(args, out).is_none());
+            assert_eq!((&p.state, &p.slots, p.direct), (&old.0, &old.1, old.2));
+            p.state.clone_from(&base);
+        };
+        for n in [path.root, CHILD, REST] {
+            path.state
+                .allocation_mut(n)
+                .unwrap()
+                .forget_validity(key)
+                .unwrap();
+            reject(path);
+            path.state
+                .allocation_mut(n)
+                .unwrap()
+                .mark_uninitialized(key)
+                .unwrap();
+            reject(path);
+        }
+        if hit {
+            let extra = VirValueId::new(u32::MAX);
+            let addr = path.address(SELECTED);
+            path.state
+                .define_value(extra, AbstractValue::Pointer(addr))
+                .unwrap();
+            reject(path);
+            let token = path.expected_token(REST).unwrap();
+            let spent = AbstractPermission::new(
+                addr.provenance(),
+                token.range(),
+                token.access(),
+                token.free_capability(),
+            )
+            .with_availability(PermissionAvailability::Consumed);
+            path.state
+                .define_value(extra, AbstractValue::Permission(spent))
+                .unwrap();
+            reject(path);
+            for name in [REST, SELECTED] {
+                let ptr = path.address(name);
+                path.state
+                    .allocation_mut(path.root)
+                    .unwrap()
+                    .record_address_content(path.backward, path.layout.raw, ptr);
+                reject(path);
+            }
+        }
+        path.descend(args, out).unwrap();
+    });
+}
+
+#[test]
+fn strict_handoff_hides_only_the_old_suffix_and_forbids_fabricated_member_facts() {
+    at_strict_call(|path, trace, abi, site, args, out| {
+        let hit = path.boundary.child_detached().unwrap();
+        let key = ByteRange::new(16, 24).unwrap();
+        let access = path.layout.key.unwrap();
+        let word = AbstractValue::U64(U64Interval::exact(42));
+        let extra = VirValueId::new(u32::MAX);
+        let old = AbstractValue::Pointer(path.address(REST));
+        path.state.define_value(extra, old).unwrap();
+        for node in [path.root, CHILD, REST] {
+            let allocation = path.state.allocation_mut(node).unwrap();
+            allocation.mark_initialized(key).unwrap();
+            allocation.record_scalar_content(key, access, word);
+            assert_eq!(allocation.scalar_content(key, access), Some(word));
+        }
+        let before = path.state.clone();
+        path.descend(args, out).unwrap();
+        let observe = |p: &Path| p.observe_cut(&mut trace.clone(), site, abi, &before, args, out);
+        observe(path).unwrap();
+        assert_eq!(
+            path.state.allocation(path.root),
+            before.allocation(path.root)
+        );
+        assert_eq!(
+            path.state
+                .allocation(CHILD)
+                .unwrap()
+                .scalar_content(key, access),
+            Some(word)
+        );
+        if !hit {
+            assert_eq!(path.state.allocations, before.allocations);
+            assert_eq!(path.state.value(extra), Some(&old));
+            return;
+        }
+        assert!(path.state.allocation(REST).is_none());
+        assert_ne!(path.state.value(extra), Some(&old));
+        assert_eq!(
+            path.state
+                .allocation(SELECTED)
+                .unwrap()
+                .scalar_content(key, access),
+            None
+        );
+        let post = path.state.clone();
+        for fault in 0..4 {
+            path.state.clone_from(&post);
+            let member = path.state.allocation_mut(SELECTED).unwrap();
+            match fault {
+                0 => member.record_scalar_content(key, access, word),
+                1 => member.forget_validity(key).unwrap(),
+                2 => member.mark_uninitialized(key).unwrap(),
+                _ => *path.state.value_mut(extra).unwrap() = old,
+            }
+            assert!(observe(path).is_none());
+        }
+    });
 }
 
 #[test]

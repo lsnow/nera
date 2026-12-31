@@ -394,10 +394,14 @@ pub(super) fn analyze(
                             mapping_loss: None,
                             worlds: vec![],
                         };
+                        let [parameter, _] = recursive_owner(abi)?;
+                        let actual = observation.arguments.get(parameter)?.1?;
+                        let input = substitution(path.state(), actual, parameter, false)?;
                         let suffix = match &mut path {
                             Route::Graft(_) => return None,
                             Route::Segment(p) => {
-                                let suffix = substitution(&p.state, p.remainder()?, true)?;
+                                let suffix =
+                                    substitution(&p.state, p.remainder()?, parameter, true)?;
                                 p.descend(arguments, results)?;
                                 p.observe_cut(
                                     segment_traces.last_mut()?,
@@ -410,14 +414,12 @@ pub(super) fn analyze(
                                 suffix
                             }
                             Route::Positions(p) => {
-                                let input =
-                                    substitution(&p.state, observation.arguments[0].1?, false)?;
                                 p.descend(
                                     *drain.as_ref()?.descents.get(&location)?,
                                     arguments,
                                     results,
                                 )?;
-                                input
+                                input.clone()
                             }
                         };
                         let result = results
@@ -472,15 +474,16 @@ pub(super) fn analyze(
                                 }
                                 // Bind this actual continuation, not an arbitrary
                                 // route returning the same kind of owner.
-                                let detached = segment_traces.last()?.cut.as_ref()?.outcome()?;
+                                let detached = segment_traces.last()?.outcome()?;
                                 for i in interface.plan.child_evidence(world, detached)? {
-                                    let mut resources = vec![substitution(
-                                        &path.state,
-                                        observation.arguments[0].1?,
-                                        false,
-                                    )?];
+                                    let mut resources = vec![input.clone()];
                                     if detached {
-                                        resources.push(substitution(&path.state, result[0], true)?);
+                                        resources.push(substitution(
+                                            &path.state,
+                                            *result.first()?,
+                                            parameter,
+                                            true,
+                                        )?);
                                     } else {
                                         resources.push(suffix.clone());
                                     }
@@ -669,7 +672,7 @@ pub(super) fn analyze(
             .is_some_and(|p| !p.plan.observed_selection(&segment_traces, abi, memory))
         || insertion
             .as_ref()
-            .is_some_and(|p| !p.plan.observed(&segment_traces))
+            .is_some_and(|p| !p.plan.observed_suffix(&segment_traces))
     {
         return None;
     }
@@ -748,9 +751,25 @@ pub(super) fn analyze(
         block_visits: visits,
     })
 }
+
+// A strict recursive call transfers one direct owner. Formal substitutions
+// refer to its physical pointer slot, not to a proof-local allocation id.
+pub(super) fn recursive_owner(abi: &crate::VirAbiSignature) -> Option<[usize; 2]> {
+    let mut owners = abi
+        .parameters()
+        .iter()
+        .filter(|b| b.interface().transfer == crate::VirInterfaceTransfer::Move);
+    let &[pointer, permission] = owners.next()?.parameter_slots() else {
+        return None;
+    };
+    (owners.next().is_none() && pointer != permission)
+        .then_some([pointer as usize, permission as usize])
+}
+
 pub(super) fn substitution(
     state: &ResourceState,
     v: AbstractValue,
+    parameter: usize,
     child: bool,
 ) -> Option<summary::audit::ResourceSubstitution> {
     let AbstractValue::Pointer(p) = v else {
@@ -759,12 +778,15 @@ pub(super) fn substitution(
     let AbstractProvenance::Known(allocation) = p.provenance() else {
         return None;
     };
+    if p.offset_bytes().exact_value() != Some(0) {
+        return None;
+    }
     Some(summary::audit::ResourceSubstitution {
         formal: if child {
-            summary::ResourceName::InductiveChild { parameter: 0 }
+            summary::ResourceName::InductiveChild { parameter }
         } else {
             summary::ResourceName::Input {
-                parameter: 0,
+                parameter,
                 payload_offsets: vec![],
             }
         },

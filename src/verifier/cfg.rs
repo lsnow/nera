@@ -2193,7 +2193,7 @@ fn evaluate_block_step(
         }
         VirTerminator::Jump { target } => {
             let target_block = target_block(target, blocks)?;
-            let edge = transfer_edge(block.id, &state, target, target_block, span, context)?;
+            let edge = transfer_edge(block.id, None, &state, target, target_block, span, context)?;
             append_queries(
                 program,
                 relation_sources,
@@ -2263,7 +2263,15 @@ fn evaluate_block_step(
                     }
                 }
                 let destination = target_block(target, blocks)?;
-                let edge = transfer_edge(block.id, &refined, target, destination, span, context)?;
+                let edge = transfer_edge(
+                    block.id,
+                    Some((*condition, expected)),
+                    &refined,
+                    target,
+                    destination,
+                    span,
+                    context,
+                )?;
                 append_queries(
                     program,
                     relation_sources,
@@ -2551,6 +2559,7 @@ struct EdgeTransfer {
 
 fn transfer_edge(
     source_block: VirBlockId,
+    branch: Option<(VirValueId, bool)>,
     source: &ResourceState,
     target: &VirBlockTarget,
     destination: &VirBasicBlock,
@@ -2590,6 +2599,33 @@ fn transfer_edge(
                 block: destination.id,
                 error,
             })?;
+    if let Some(holder) = source.pending_result()
+        && source
+            .forward_result_edge(
+                &mut state,
+                VirLocation::Terminator {
+                    function: context.function.id,
+                    block: source_block,
+                },
+                branch,
+                target,
+                destination,
+                &renames,
+            )
+            .is_none()
+    {
+        // An unmatched edge is missing evidence, not an infeasible arm.
+        return Ok(EdgeTransfer {
+            queries: Some(Vec::new()),
+            state: ResourceState::unreachable(),
+            obligations: vec![ResourceObligation::new(
+                ResourceObligationKind::PredicateInvariantPreserved { holder: holder.0 },
+                ObligationStatus::Unknown,
+                source_span,
+            )],
+            guard_projection_lost: source.loses_cfg_guards(&renames),
+        });
+    }
     let queries = super::relation::audit::QueryLog::default();
     source.project_initialization_prefix_relations(
         &renames,

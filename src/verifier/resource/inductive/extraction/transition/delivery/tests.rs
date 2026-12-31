@@ -17,6 +17,16 @@ fn frozen_direct_deliveries_reject_stale_receipts_swapped_originals_and_missing_
 }
 
 #[test]
+fn frozen_join_spends_the_same_receipt_when_the_suffix_is_attached_before_the_root_write() {
+    let source = LIB.replace(
+        "root.next=x; item.prev=a;\n    item.next=b; next.prev=x;\n    attach_owner(item,next);",
+        "item.next=b; next.prev=x;\n    attach_owner(item,next);\n    item.prev=a; root.next=x;",
+    );
+    assert_ne!(source, LIB);
+    check_routes(&source, &[4, 1, 3, 2]);
+}
+
+#[test]
 fn changed_base_and_retained_suffix_have_distinct_generation_obligations() {
     let (left, rest) = LIB.split_once("pub fn empty()").unwrap();
     let (_, right) = rest.split_once("pub fn take(").unwrap();
@@ -273,6 +283,59 @@ fn check_routes(source: &str, expected: &[usize]) {
                 )
             };
             assert!(maps(after));
+            // No change to the spine, object bytes, return values or journal.
+            // A valid detached receipt still needs a unique physical payment.
+            let [a, p, x, q] = arguments.as_slice() else {
+                panic!()
+            };
+            let moved = *before.value(*q).unwrap();
+            let spent = *after.value(*q).unwrap();
+            assert_ne!(moved, spent);
+            let history = VirValueId::new(900);
+            for fault in 0..11 {
+                let mut pre = before.clone();
+                let mut post = after.clone();
+                match fault {
+                    0 => *post.value_mut(*q).unwrap() = moved,
+                    1 => *post.value_mut(*q).unwrap() = *before.value(*p).unwrap(),
+                    2 => *post.value_mut(*p).unwrap() = spent,
+                    3 => *post.value_mut(*x).unwrap() = *before.value(*a).unwrap(),
+                    4 => *pre.value_mut(*q).unwrap() = spent,
+                    5 => *pre.value_mut(*x).unwrap() = *before.value(*a).unwrap(),
+                    6 => {
+                        post.define_value(history, moved).unwrap();
+                    }
+                    7 => {
+                        pre.define_value(history, moved).unwrap();
+                        post.define_value(history, moved).unwrap();
+                    }
+                    8 => {
+                        pre.define_value(history, spent).unwrap();
+                        post.define_value(history, moved).unwrap();
+                    }
+                    9 => {
+                        pre.define_value(history, spent).unwrap();
+                        post.define_value(history, spent).unwrap();
+                    }
+                    _ => {
+                        let receipt = before.predicates.inductive[&holder].clone();
+                        post.predicates.inductive.insert(holder, receipt);
+                    }
+                }
+                let valid = fault == 9; // A consumed history is not an owner.
+                assert_eq!(
+                    check(&pre, &post, part, w, &mut LogicBudget::default()).is_ok(),
+                    valid,
+                    "delivery {fault}"
+                );
+                assert_eq!(
+                    crate::verifier::summary::transition::matches_instance(
+                        body, &pre, &post, arguments, results, w
+                    ),
+                    valid,
+                    "substitution {fault}"
+                );
+            }
             // The root and diagnostic observation are unchanged. A walkable
             // result of the right width is not enough: check each original
             // pointer and token in order, even below the immediate frontier.

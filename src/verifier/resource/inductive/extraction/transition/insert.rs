@@ -56,14 +56,18 @@ pub(in crate::verifier) fn insert(
         .inductive_predicate_instance(receipt)
         .ok_or(Error::Profile)?;
     let moved = step_of(item)?;
-    let binding = PredicateBinding {
+    let incoming = PredicateBinding {
         pointer: *a,
         permission: *p,
+    };
+    let member = PredicateBinding {
+        pointer: *x,
+        permission: *q,
     };
     let mut roots = input.predicates.inductive.iter().filter(|(_, r)| {
         r.construction
             .step()
-            .is_some_and(|h| h.binding == Some(binding))
+            .is_some_and(|h| h.binding == Some(incoming))
     });
     let (&holder, root) = roots.next().ok_or(Error::Profile)?;
     let head = step_of(root)?;
@@ -86,11 +90,7 @@ pub(in crate::verifier) fn insert(
             .source_map
             .source_span_for_origin(decl.origin)
             .is_none_or(|s| s.source.get() != root.definition.module)
-        || moved.binding
-            != Some(PredicateBinding {
-                pointer: *x,
-                permission: *q,
-            })
+        || moved.binding != Some(member)
         || moved.residual.is_some()
         || moved.retired_predecessor.is_some()
         || !matches!(
@@ -157,11 +157,7 @@ pub(in crate::verifier) fn insert(
         pointer: result.id,
         permission: token.id,
     };
-    let originals = product::Product {
-        state: input,
-        spine: &path,
-        separate: Some(item),
-    };
+    let originals = product::Product::bind(input, &path, Some(item))?;
     #[cfg(test)]
     let mut reference = out.clone();
     originals.withdraw(&mut out, holder)?;
@@ -191,17 +187,16 @@ pub(in crate::verifier) fn insert(
         None,
         budget,
     )?;
-    let joined = product::Product {
-        spine: &current,
-        separate: None,
-        state: &out,
-    };
+    let joined = product::Product::bind(&out, &current, None)?;
     let actual = originals.placement(joined)?;
     if actual != cut {
         return Err(Error::Profile);
     }
     originals.verify(joined, Some(actual.left), budget)?;
     factory::check_frame(&out).map_err(|e| resource(InductiveCheckError::Resource(e)))?;
+    input
+        .spends_receipt(incoming, member, &out, binding)
+        .ok_or(Error::Profile)?;
     Ok(Call {
         state: out,
         before,

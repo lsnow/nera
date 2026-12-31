@@ -3,13 +3,14 @@
 //! comparing them with the original, final SCC observations.
 use super::*;
 use crate::verifier::{
-    cfg::extraction::substitution,
+    cfg::extraction::{recursive_owner, substitution},
     contract::{self, InstantiatedContract},
     summary::CallSummaryOutcome,
 };
 
 pub(super) fn check(
     proof: &Frozen<'_>,
+    abi: &crate::VirAbiSignature,
     contract: &InstantiatedContract,
     site: Site,
     op: &I,
@@ -47,12 +48,17 @@ pub(super) fn check(
     if checks.iter().any(|c| !c.status.is_proven()) {
         return Err(E::Transfer(site));
     }
-    let [pointer, permission, ..] = arguments.as_slice() else {
-        return Err(E::Unsupported);
-    };
-    let input = token(before, *permission, site)?;
     let fail = E::Transfer(site);
-    let root = substitution(before, *before.value(*pointer).ok_or(fail)?, false).ok_or(fail)?;
+    let [parameter, permission] = recursive_owner(abi).ok_or(fail)?;
+    let input = token(before, *arguments.get(permission).ok_or(fail)?, site)?;
+    let pointer = *arguments.get(parameter).ok_or(fail)?;
+    let root = substitution(
+        before,
+        *before.value(pointer).ok_or(fail)?,
+        parameter,
+        false,
+    )
+    .ok_or(fail)?;
     let mut resources = vec![root];
     let evidence: Vec<_> = match path {
         Route::Segment(p) => {
@@ -62,11 +68,12 @@ pub(super) fn check(
                 .filter(|e| e.descent == site.location)
                 .ok_or(fail)?;
             let child = resources[0].allocation;
-            let rest = substitution(&p.state, p.remainder().ok_or(fail)?, true).ok_or(fail)?;
+            let rest =
+                substitution(&p.state, p.remainder().ok_or(fail)?, parameter, true).ok_or(fail)?;
             p.descend(arguments, results).ok_or(fail)?;
             let address = results.first().ok_or(fail)?.id;
             let actual = *p.state.value(address).ok_or(fail)?;
-            let returned = substitution(&p.state, actual, true).ok_or(fail)?;
+            let returned = substitution(&p.state, actual, parameter, true).ok_or(fail)?;
             let hit = returned.allocation != child;
             // The input has a nonempty remainder; Singleton is impossible.
             // A miss carries the remainder. A hit returns the selected member.

@@ -19,6 +19,7 @@ mod fixtures {
     include!("../../../../../../tests/support/extraction_sealed.rs");
 }
 const REMOVED: PredicateHolder = PredicateHolder(200);
+mod edges;
 mod reinsert;
 
 fn run(
@@ -438,7 +439,178 @@ fn extracted_package_is_rebuilt_only_on_a_hit_and_real_owner_crosses_the_discrim
 }
 
 #[test]
+fn reserved_result_binds_withdrawal_to_one_new_pair_and_preserves_history() {
+    for selected in [0, 1, 3] {
+        let src = fixtures::at(5, Some(selected));
+        let out = crate::analyze(&crate::SourceFile::from_text("pending.nera", &src));
+        let unit = out.vir().unwrap().resolve().unwrap();
+        let (s, site, root, report) = input(&unit);
+        let VirLocation::Instruction { block, ordinal, .. } = site else {
+            panic!()
+        };
+        let i = ordinal as usize;
+        let I::Call { results, .. } =
+            &unit.runtime().functions[0].blocks[0].instructions[i].instruction
+        else {
+            panic!()
+        };
+        let after = &report.functions()[&site.function()].cfg().blocks()[&block]
+            .instruction_states()
+            .unwrap()[i];
+        let head = s.predicates.inductive[&root].construction.step().unwrap();
+        let binding = head.binding.unwrap();
+        let answer = PredicateBinding {
+            pointer: results[0].id,
+            permission: results[1].id,
+        };
+        let check = |pre: &ResourceState, post: &ResourceState, index| {
+            pre.suspends_result(binding, post, answer, index)
+        };
+        assert_eq!(check(&s, after, selected), Some(root));
+        for index in 0..6 {
+            assert_eq!(check(&s, after, index).is_some(), index == selected);
+        }
+        let history = VirValueId::new(900);
+        for fault in 0..8 {
+            let mut pre = s.clone();
+            let mut post = after.clone();
+            let used = *s.value(binding.permission).unwrap();
+            let live = AbstractValue::Permission(head.permission);
+            match fault {
+                0 => *post.value_mut(binding.permission).unwrap() = live,
+                1 => *post.value_mut(answer.permission).unwrap() = used,
+                2 => {
+                    *post.value_mut(binding.pointer).unwrap() =
+                        AbstractValue::Pointer(AbstractPointer::null())
+                }
+                3 => post.next_predicate_scope += 1,
+                4 => {
+                    post.predicates
+                        .inductive
+                        .insert(root, s.predicates.inductive[&root].clone());
+                }
+                5 => {
+                    post.predicates.sealed_inductive = s.predicates.sealed_inductive.clone();
+                }
+                n => {
+                    let value = if n == 6 { live } else { used };
+                    pre.define_value(history, value).unwrap();
+                    post.define_value(history, value).unwrap();
+                }
+            }
+            assert_eq!(
+                check(&pre, &post, selected).is_some(),
+                fault == 7,
+                "fault {fault}"
+            );
+        }
+    }
+}
+
+#[test]
+fn reserved_result_never_installs_a_predicted_ledger_scope_or_extra_owner() {
+    for target in [None, Some(1), Some(3)] {
+        let src = fixtures::at(5, target);
+        let out = crate::analyze(&crate::SourceFile::from_text("pending.nera", &src));
+        let unit = out.vir().unwrap().resolve().unwrap();
+        let (s, site, root, report) = input(&unit);
+        let t = transfer_segment_extraction(
+            &s,
+            &unit,
+            site,
+            root,
+            path(&s, root)[0].id,
+            REMOVED,
+            &mut Default::default(),
+        )
+        .unwrap();
+        let VirLocation::Instruction { block, ordinal, .. } = t.sites.location else {
+            panic!()
+        };
+        let cfg = &report.functions()[&site.function()].cfg().blocks()[&block];
+        let b = unit.runtime().functions[0]
+            .blocks
+            .iter()
+            .find(|b| b.id == block)
+            .unwrap();
+        let i = ordinal as usize;
+        let op = &b.instructions[i].instruction;
+        let states = cfg.instruction_states().unwrap();
+        let before = if i == 0 {
+            cfg.entry_state().unwrap()
+        } else {
+            &states[i - 1]
+        };
+        assert_eq!(
+            before.unpack_result(t.sites.location, op).as_ref(),
+            Some(&states[i])
+        );
+        for fault in 0..6 {
+            let mut bad = before.clone();
+            let Some(Obligation::Pending(p, _)) = &mut bad.predicates.extraction else {
+                panic!()
+            };
+            let predicted = std::sync::Arc::make_mut(p).prediction_mut();
+            match fault {
+                0 => predicted.next_predicate_scope += 1,
+                1 => {
+                    predicted.predicates.inductive.remove(&root);
+                }
+                2 => {
+                    predicted.predicates.sealed_inductive.clear();
+                }
+                3 => {
+                    let mut extra = (*path(&s, root).last().unwrap()).clone();
+                    extra.id = InductiveInstanceId(predicted.next_predicate_scope);
+                    predicted.next_predicate_scope += 1;
+                    predicted
+                        .predicates
+                        .sealed_inductive
+                        .insert(extra.id, extra);
+                }
+                4 => {
+                    let ssa = VirValueId::new(900);
+                    let token = AbstractValue::Permission(
+                        s.predicates.inductive[&root]
+                            .construction
+                            .step()
+                            .unwrap()
+                            .permission,
+                    );
+                    predicted.define_value(ssa, token).unwrap();
+                    bad.define_value(ssa, token).unwrap();
+                }
+                _ => {
+                    if let Some(Obligation::Detached(_, id)) = &mut predicted.predicates.extraction
+                    {
+                        id.0 += 1;
+                    } else {
+                        predicted.predicates.extraction =
+                            Some(Obligation::Detached(root, t.instance));
+                    }
+                }
+            }
+            let snapshot = bad.clone();
+            assert!(
+                bad.unpack_result(t.sites.location, op).is_none(),
+                "fault {fault}"
+            );
+            assert_eq!(bad, snapshot);
+        }
+    }
+}
+
+#[test]
 fn forwarded_result_replays_the_exact_suspended_prefix_before_first_use() {
+    forwarded_prefix(false);
+}
+
+#[test]
+fn reserved_result_checks_the_live_carrier_and_address_before_advancing() {
+    forwarded_prefix(true);
+}
+
+fn forwarded_prefix(damage: bool) {
     for hit in [false, true] {
         let (setup, rest) = fixtures::SOURCE
             .split_once("let answer=take(head,x);")
@@ -452,6 +624,11 @@ fn forwarded_result_replays_the_exact_suspended_prefix_before_first_use() {
             {}fn take({bodies}",
             user.replace("answer", "selected")
         );
+        let src = if damage {
+            src.replace("addr==h", "h==addr")
+        } else {
+            src
+        };
         let output = crate::analyze(&crate::SourceFile::from_text("forward.nera", &src));
         let unit = output.vir().unwrap().resolve().unwrap();
         let (s, site, root, report) = input(&unit);
@@ -474,7 +651,8 @@ fn forwarded_result_replays_the_exact_suspended_prefix_before_first_use() {
         short.charge(budget.remaining() + 1).unwrap();
         assert_eq!(transfer(&mut short).unwrap_err(), Error::Budget);
         let mut moves = 0;
-        for (pos, (at, op)) in t.elimination.prefix().iter().enumerate() {
+        let prefix = t.elimination.prefix();
+        for (pos, (at, op)) in prefix.iter().enumerate() {
             let VirLocation::Instruction { block, ordinal, .. } = *at else {
                 panic!()
             };
@@ -494,12 +672,40 @@ fn forwarded_result_replays_the_exact_suspended_prefix_before_first_use() {
             );
             assert_eq!(before.delivery_continuation(root).is_some(), pos == 0);
             assert!(after.delivery_continuation(root).is_none());
+            if damage {
+                let mut bad = before.clone();
+                let extra = VirValueId::new(900);
+                let token = s.predicates.inductive[&root]
+                    .construction
+                    .step()
+                    .unwrap()
+                    .permission;
+                bad.define_value(extra, AbstractValue::Permission(token))
+                    .unwrap();
+                let snapshot = bad.clone();
+                assert!(!bad.advance_result(*at, op));
+                assert_eq!(bad, snapshot);
+                let mut bad = before.clone();
+                let id = match op {
+                    I::PermissionMove { source, .. } => *source,
+                    I::RawAddress {
+                        source_permission, ..
+                    } => *source_permission,
+                    I::PointerCompare { left, .. } => *left,
+                    _ => continue,
+                };
+                match bad.value_mut(id).unwrap() {
+                    AbstractValue::Permission(p) => p.mark_consumed(),
+                    AbstractValue::Pointer(ptr) => *ptr = AbstractPointer::null(),
+                    _ => panic!(),
+                }
+                let snapshot = bad.clone();
+                assert!(!bad.advance_result(*at, op));
+                assert_eq!(bad, snapshot);
+            }
             let mut trial = before.clone();
             assert!(!trial.advance_result(site, op));
-            assert!(!trial.advance_result(
-                *at,
-                &t.elimination.prefix()[(pos + 1) % t.elimination.prefix().len()].1
-            ));
+            assert!(!trial.advance_result(*at, &prefix[(pos + 1) % prefix.len()].1));
             assert_eq!(&trial, before);
             assert!(trial.advance_result(*at, op));
             assert!(!trial.advance_result(*at, op));

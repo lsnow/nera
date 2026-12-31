@@ -394,16 +394,16 @@ pub(in crate::verifier) fn substitute(
                     };
                     let group = after.delivery_originals(binding)?;
                     if let Partition::Attachment { .. } = partition {
-                        let &[x, q] = abi.parameters().get(1)?.parameter_slots() else {
-                            return None;
-                        };
-                        before.spends_receipt(
-                            PredicateBinding {
+                        let owner = |index: usize| {
+                            let &[x, q] = abi.parameters().get(index)?.parameter_slots() else {
+                                return None;
+                            };
+                            Some(PredicateBinding {
                                 pointer: *args.get(x as usize)?,
                                 permission: *args.get(q as usize)?,
-                            },
-                            after,
-                        )?;
+                            })
+                        };
+                        before.spends_receipt(owner(0)?, owner(1)?, after, binding)?;
                         let held = &edge.as_ref()?.held;
                         let mut spine = vec![];
                         let mut middle = vec![];
@@ -479,6 +479,26 @@ pub(in crate::verifier) fn substitute(
                     == LivenessState::Dead => {}
             _ => return None,
         }
+    }
+    if let Partition::Selection { .. } = partition {
+        let &[x, q] = abi.parameters().first()?.parameter_slots() else {
+            return None;
+        };
+        let &[pointer, permission] = abi.results().first()?.result_slots() else {
+            return None;
+        };
+        before.suspends_result(
+            PredicateBinding {
+                pointer: *args.get(x as usize)?,
+                permission: *args.get(q as usize)?,
+            },
+            after,
+            PredicateBinding {
+                pointer: results.get(pointer as usize)?.id,
+                permission: results.get(permission as usize)?.id,
+            },
+            returned?,
+        )?;
     }
     guard(
         body,

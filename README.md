@@ -229,7 +229,9 @@ store identical values. The library must still swap the original pages, keep
 its header and release all three objects without freeing the caller's storage.
 For [recursive list removal](examples/README.md#opaque-lists-across-modules),
 several keys can lead to the same return instruction. The verifier checks
-which node each path delivers before merging the results.
+which node each path delivers before merging the results. It also follows
+ownership through every branch and jump until the client unpacks the result.
+Reinsertion consumes the detached node's permission exactly once.
 
 The [dynamic region examples](examples/README.md#dynamic-regions) borrow
 multiple parts of the same allocation for writing. They cover adjacent or

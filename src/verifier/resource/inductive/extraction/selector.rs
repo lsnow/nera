@@ -267,7 +267,7 @@ impl Trace {
                         known.insert(result.id, Comparison(result.id, positive, probe));
                     }
                     I::Call { ref results, .. } => {
-                        questions.descend(results.first()?.id, self.cut.as_ref()?.outcome()?)?;
+                        questions.descend(results.first()?.id, self.outcome()?)?;
                     }
                     _ => (),
                 }

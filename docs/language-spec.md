@@ -1003,7 +1003,7 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. The resource summary profile is v253;
+execution alone is not a resource proof. The resource summary profile is v258;
 providers issued under earlier profiles must be reissued. The public summary
 format is V4 and the relation kernel is v174. HIR is V71, VIR is V75, and the
 runtime dump is `runtime-vir-v29`.
@@ -1155,7 +1155,11 @@ That address does not restore the child permission. On a miss the returned
 owner is the child. On a hit the provider must first recover the shortened
 child segment from the returned member with `detach_owner`. Only while
 holding that child may the provider read its preserved `prev` link. The
-predecessor address does not confer ownership of the parent.
+predecessor address does not confer ownership of the parent. The verifier
+identifies the original nodes from the actual call arguments, observed links
+and attached permissions, not fixed node numbers. On a hit, the old name for
+the hidden suffix cannot be reused to access it. The returned member is an
+existing node, not a fresh allocation.
 
 A call may have several incoming states. Within one state, the verifier can
 split an uncertain word selector into disjoint intervals that cover its entire
@@ -1180,6 +1184,15 @@ before detaching the saved root. Each move consumes the old binding. Moving
 between the address read and the branch is not supported. Independent
 verification checks both arms without consulting private keys. A miss can
 go directly to a matching walk or destroy operation.
+
+Until unpacking, each executed branch or jump must pass the current result
+permission exactly once, even through a block with no instructions. Other
+live permissions must also be preserved. Equal addresses or identical values
+at the destination do not justify changing the source binding. The first
+root move on a miss, or the first root detach on a hit, rebuilds the closed
+list from the records withdrawn at the call. The predicted state is used only
+for comparison. A hit also produces a single-use receipt for the member.
+
 The detached member must be freed or passed to matching insertion before an
 unrelated call. A key is neither a membership token nor a guarantee of uniqueness.
 
@@ -1192,7 +1205,9 @@ checks the actual permissions and the new membership, not just the node address
 or the public type. The provider's private predicate and layout stay hidden.
 
 The two insertion paths may share the final attach and return. Each path must
-prove its own permission chain and link writes. The verifier recovers the
+prove its own permission chain and link writes. Issuance and linking replay
+both paths from the provider's entry, checking each intermediate state. The
+call must consume the detached member's permission and receipt exactly once. The verifier recovers the
 insertion position from the returned owner and attached permissions, then
 checks that removing the inserted member from the result would restore the
 original sequence of owners and permissions. The current proof exposes only

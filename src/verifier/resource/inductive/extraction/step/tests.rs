@@ -57,6 +57,55 @@ fn bound_rows_follow_real_slots_not_a_fixed_three_operand_window() {
 }
 
 #[test]
+fn strict_handoff_follows_the_binding_under_every_non_root_renaming() {
+    use crate::predicate_logic::delivery::word::expose;
+    let names = [Child, Rest, Selected];
+    for child in names {
+        for tail in names.into_iter().filter(|n| *n != child) {
+            let separate = names
+                .into_iter()
+                .find(|n| *n != child && *n != tail)
+                .unwrap();
+            for hit in [false, true] {
+                let mut b = Boundary::start(false);
+                b.input = Slots::from([
+                    (Root, Attached(child)),
+                    (child, Attached(tail)),
+                    (tail, Opaque),
+                ]);
+                expose(&mut b.before, &[Root, child, tail], true, true).unwrap();
+                let mut slots = b.input.clone();
+                slots.insert(Root, Empty);
+                let mut forged = slots.clone();
+                forged.insert(separate, Empty);
+                let old = forged.clone();
+                assert!(b.descend(&mut forged, hit).is_none());
+                assert_eq!(forged, old);
+                let (carrier, held) = if hit {
+                    (separate, child)
+                } else {
+                    (child, tail)
+                };
+                assert_eq!(b.descend(&mut slots, hit), Some(carrier));
+                assert_eq!(b.child_operand(), Some(carrier));
+                assert_eq!(
+                    slots,
+                    Slots::from([(Root, Empty), (carrier, Attached(held)), (held, Opaque)])
+                );
+                assert!(b.resolve(carrier, &slots).is_none());
+                // Only real reattachment of the retained parent can close the outer path.
+                slots.insert(Root, Attached(child));
+                if hit {
+                    slots.insert(carrier, Attached(Root));
+                }
+                let returned = if hit { carrier } else { Root };
+                assert!(b.resolve(returned, &slots).is_some());
+            }
+        }
+    }
+}
+
+#[test]
 fn strict_frame_reads_only_the_preserved_edge_and_never_reopens_the_tail() {
     for hit in [false, true] {
         let mut f = Frame::start(false);

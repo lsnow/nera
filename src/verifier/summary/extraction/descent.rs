@@ -2,7 +2,7 @@
 //! one journal site, not one path. Reconstruct the site's substitutions
 //! from the actual pre/post observations, never from its reported worlds.
 use super::*;
-use crate::{VirBasicBlock, VirInstruction, VirTerminator, VirValueId};
+use crate::{AbstractValue, VirBasicBlock, VirInstruction, VirTerminator, VirValueId};
 use std::collections::BTreeMap;
 
 // The selector is Copy. Equal abstract words (or equal unknown pointers)
@@ -67,13 +67,26 @@ pub(super) fn check(s: &FunctionSummary, e: &ExtractionSummary) -> Option<()> {
     else {
         return None;
     };
-    let [_, _, selector] = arguments.as_slice() else {
-        return None;
-    };
     let abi = &rt.abis.function(f.id)?.signature;
-    let &[slot] = abi.parameters().get(1)?.parameter_slots() else {
+    let [owner, key] = abi.parameters() else {
         return None;
     };
+    let (&[pointer, permission], &[slot]) = (owner.parameter_slots(), key.parameter_slots()) else {
+        return None;
+    };
+    let crate::VirAbiValue::Pointer { pointee, .. } = owner.value() else {
+        return None;
+    };
+    let layout = rt.memory.layout(pointee.layout)?;
+    if owner.interface().transfer != crate::VirInterfaceTransfer::Move
+        || key.interface().transfer != crate::VirInterfaceTransfer::Copy
+        || arguments.len() != 3
+        || pointer == permission
+        || [pointer, permission].contains(&slot)
+    {
+        return None;
+    }
+    let selector = arguments.get(slot as usize)?;
     let source = blocks.get(&f.entry)?.parameters.get(slot as usize)?.id;
     let site = blocks.range(..block).try_fold(ordinal, |n, (_, b)| {
         n.checked_add(b.instructions.len() as u64)
@@ -104,6 +117,7 @@ pub(super) fn check(s: &FunctionSummary, e: &ExtractionSummary) -> Option<()> {
         return None;
     }
     let mut outcomes = BTreeMap::new();
+    let mut input = None;
     for (trace, (parent, _)) in traces.iter().zip(&e.exits) {
         if trace.selection()? != *parent {
             return None;
@@ -116,8 +130,20 @@ pub(super) fn check(s: &FunctionSummary, e: &ExtractionSummary) -> Option<()> {
             continue;
         };
         let i = position?;
-        let hit = cut.outcome()?;
-        if trace.visits[i].1 != outcomes.len()
+        let hit = trace.outcome()?;
+        let strict = trace.strict_input()?;
+        // The two continuations must describe the same original cut,
+        // including the suffix hidden by a successful recursive call.
+        let pair = [
+            cut.arguments.get(pointer as usize)?.1?,
+            *cut.results.first()?,
+        ];
+        if *input.get_or_insert(strict) != strict
+            || cut.child.size != layout.size_bytes
+            || pair.iter().any(
+                |v| !matches!(v, AbstractValue::Pointer(p) if p.memory_access() == Some(*pointee)),
+            )
+            || trace.visits[i].1 != outcomes.len()
             || (outcomes.is_empty() && o.case_ordinal != trace.visits[i].1)
             || forwarded(&blocks, &trace.visits[..=i], *selector)? != source
             || cut.site != e.descent

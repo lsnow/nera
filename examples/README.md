@@ -311,6 +311,12 @@ match. The client handles that case separately. It matches `take::Miss(intact)`
 or `take::Hit(rest,item)` directly, without saving a root address or writing
 an explicit permission transfer.
 
+The [explicit client](../tests/support/rehome-explicit.nera) shows what the
+match does. Comparing `addr` with `h` selects the branch but does not recover
+the list. On a hit, `detach_owner(answer,h)` recovers the remaining list.
+The client can then move `answer` into `item` and pass it to `insert` once.
+The verifier follows the result permission through every intervening jump.
+
 The [sequence checks](../tests/intrusive/sequence.rs) also verify the first
 matching interior node, the order of the remaining list and insertion after
 the destination root. These are optional checks of the implementation, not

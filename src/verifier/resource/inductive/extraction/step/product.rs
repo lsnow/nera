@@ -91,31 +91,48 @@ impl Boundary {
         })?;
         Self::order(binding.parent, &self.input)?;
         (self.input.get(&binding.tail) == Some(&Opaque)
-            && !self.input.contains_key(&Selected)
             && !self.before.contains_key(&(binding.tail, Side::Next)))
         .then_some(binding)
     }
 
-    // The child's result is either the same entire input or an existential
-    // member carrying its shortened input. Hide the old tail on a hit: the
-    // selected member might have been that very head. Never rebuild frame slots.
+    // A fresh binder in this scope, not a fresh physical allocation. The
+    // chosen spelling must not determine what stays in the child segment.
+    fn answer(&self, hit: bool) -> Option<Node> {
+        let binding = self.application()?;
+        if hit {
+            [Child, Rest, Selected]
+                .into_iter()
+                .find(|n| !self.input.contains_key(n))
+        } else {
+            Some(binding.child)
+        }
+    }
+
+    pub(in crate::verifier::resource::inductive::extraction) fn child_operand(
+        &self,
+    ) -> Option<Node> {
+        let returned = self.child?;
+        self.application()?.handoff(returned)?;
+        Some(returned)
+    }
+
+    // Only the actual call exchanges the two non-frame operands. The
+    // parent's empty slot stays empty, even if its link still names a child.
     pub(super) fn descend(&mut self, slots: &mut Slots, hit: bool) -> Option<Node> {
-        let Strict {
-            parent,
-            child,
-            tail,
-        } = self.application()?;
+        let binding = self.application()?;
         let mut expected = self.input.clone();
-        expected.insert(parent, Empty);
+        expected.insert(binding.parent, Empty);
         if self.recursive() || *slots != expected {
             return None;
         }
-        if hit {
-            slots.remove(&tail);
-            slots.insert(child, Opaque);
-            slots.insert(Selected, Attached(child));
+        let handoff = binding.handoff(self.answer(hit)?)?;
+        if let Some(hidden) = handoff.hidden {
+            expected.remove(&hidden)?;
         }
-        self.child = Some(if hit { Selected } else { child });
+        expected.insert(handoff.carrier, Attached(handoff.reserved));
+        expected.insert(handoff.reserved, Opaque);
+        *slots = expected;
+        self.child = Some(handoff.carrier);
         self.child
     }
 
@@ -261,15 +278,15 @@ impl Boundary {
         row: &Questions,
         cut: Option<Cut>,
     ) -> Option<Self> {
-        let input = row.premise(false)?.segment_input()?;
+        let premise = row.premise(false)?;
+        let input = premise.segment_input()?;
         if (row.selected() == Some(true)) != cut.is_some()
             || (row.selected() == Some(false)) != row.child_result().is_some()
         {
             return None;
         }
         let child = match row.child_result() {
-            Some(true) => Some(Selected),
-            Some(false) => Some(Self::open(&input).application()?.child),
+            Some(hit) => Some(premise.answer(hit)?),
             None => None,
         };
         Self::extraction(input, child, cut)

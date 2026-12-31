@@ -13,17 +13,30 @@ impl Product<'_> {
         self,
         out: &mut ResourceState,
         holder: PredicateHolder,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<InductiveInstance>, Error> {
         let (root, rest) = self.spine.split_first().ok_or(Error::Profile)?;
-        if out.predicates.inductive.remove(&holder).as_ref() != Some(*root) {
+        let mut records = Vec::with_capacity(self.spine.len() + 1);
+        let first = out
+            .predicates
+            .inductive
+            .remove(&holder)
+            .ok_or(Error::Profile)?;
+        if &first != *root {
             return Err(Error::Profile);
         }
+        records.push(first);
         for record in rest.iter().copied().chain([self.base()?]) {
-            if out.predicates.sealed_inductive.remove(&record.id).as_ref() != Some(record) {
+            let actual = out
+                .predicates
+                .sealed_inductive
+                .remove(&record.id)
+                .ok_or(Error::Profile)?;
+            if &actual != record {
                 return Err(Error::Profile);
             }
+            records.push(actual);
         }
-        Ok(())
+        Ok(records)
     }
 
     pub(super) fn install(

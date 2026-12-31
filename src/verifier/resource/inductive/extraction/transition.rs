@@ -10,6 +10,8 @@ mod delivery;
 pub(crate) use delivery::check_delivery;
 mod elimination;
 pub(super) use elimination::Elimination;
+mod reservation;
+pub(super) use reservation::Reservation;
 mod insert;
 mod product;
 mod replace;
@@ -53,6 +55,7 @@ pub struct ExtractionTransfer {
     pub(super) projected_frame: PredicateLedger,
     pub(super) comparison: (VirLocation, bool),
     pub(super) elimination: Elimination,
+    pub(super) reservation: Reservation,
     pub(super) evidence: usize,
     #[cfg(test)]
     pub(super) members: Vec<AbstractPointer>,
@@ -429,12 +432,8 @@ pub(super) fn transfer_with(
         };
         // Withdraw the complete package before crossing SSA edges. All returned
         // bindings are derived from these original reservations, not the raw test.
-        let originals = product::Product {
-            state: input,
-            spine: &path,
-            separate: None,
-        };
-        originals.withdraw(&mut out, holder)?;
+        let originals = product::Product::bind(input, &path, None)?;
+        let reservation = Reservation::new(originals.withdraw(&mut out, holder)?, selected);
         let (suspended, mut out, elimination) = unpack::transfer(
             out,
             runtime.memory,
@@ -501,11 +500,7 @@ pub(super) fn transfer_with(
             None
         };
         originals.verify(
-            product::Product {
-                spine: &current,
-                separate,
-                state: &out,
-            },
+            product::Product::bind(&out, &current, separate)?,
             selected,
             budget,
         )?;
@@ -517,6 +512,7 @@ pub(super) fn transfer_with(
             projected_frame,
             comparison: (compare, then_target == branch),
             elimination,
+            reservation,
             evidence,
             #[cfg(test)]
             members: path

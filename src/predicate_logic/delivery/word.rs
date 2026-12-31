@@ -133,6 +133,16 @@ pub(crate) struct Strict<T> {
     pub tail: T,
 }
 
+/// Exposed coordinates of a strict return, before the caller reattaches
+/// its frame. The reservation is a permission edge, not a memory link.
+/// Hiding an input name does not identify it with the returned member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Handoff<T> {
+    pub carrier: T,
+    pub reserved: T,
+    pub hidden: Option<T>,
+}
+
 impl<T: Copy + Eq> Strict<T> {
     pub(crate) fn bind(parent: T, next: impl Fn(T) -> Option<T>) -> Option<Self> {
         let child = next(parent)?;
@@ -163,6 +173,32 @@ impl<T: Copy + Eq> Strict<T> {
         } else {
             (!input.contains(&returned)).then_some(prefix)
         }
+    }
+
+    /// Remove the untouched frame from the reclosed spine. A separate
+    /// result wraps that spine; otherwise it is the spine itself. Account
+    /// for both input operands, including any name that went out of scope.
+    pub(crate) fn handoff(self, returned: T) -> Option<Handoff<T>> {
+        let input = [self.parent, self.child, self.tail];
+        let kept = self.reclose(&input, returned)?;
+        let residual = kept.strip_prefix(&[self.parent])?;
+        let separate = (!residual.contains(&returned)).then_some(returned);
+        let mut chain = separate.into_iter().chain(residual.iter().copied());
+        let carrier = chain.next()?;
+        let reserved = chain.next()?;
+        if carrier != returned || chain.next().is_some() {
+            return None;
+        }
+        let hidden = match input.strip_prefix(kept)? {
+            [] => None,
+            [name] => Some(*name),
+            _ => return None,
+        };
+        Some(Handoff {
+            carrier,
+            reserved,
+            hidden,
+        })
     }
 
     pub(crate) fn map<U: Copy + Eq>(self, f: impl Fn(T) -> U) -> Option<Strict<U>> {
@@ -231,6 +267,44 @@ pub(crate) fn expose<T: Copy + Ord>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn strict_handoff_excludes_the_frame_and_never_reuses_a_hidden_name() {
+        for parent in 0..6 {
+            for child in 0..6 {
+                for tail in 0..6 {
+                    let strict = Strict {
+                        parent,
+                        child,
+                        tail,
+                    };
+                    for carrier in 0..6 {
+                        let expected = if parent == child
+                            || child == tail
+                            || parent == tail
+                            || carrier == parent
+                            || carrier == tail
+                        {
+                            None
+                        } else if carrier == child {
+                            Some(Handoff {
+                                carrier,
+                                reserved: tail,
+                                hidden: None,
+                            })
+                        } else {
+                            Some(Handoff {
+                                carrier,
+                                reserved: child,
+                                hidden: Some(tail),
+                            })
+                        };
+                        assert_eq!(strict.handoff(carrier), expected);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn observed_prefix_never_conflates_an_unread_successor_with_a_closed_end() {
         let mut p = Prefix::new(0);

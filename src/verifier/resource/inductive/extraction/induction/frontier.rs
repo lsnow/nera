@@ -10,20 +10,35 @@ mod opening;
 pub(super) mod tests;
 
 impl Path {
-    fn original(&self, node: Node) -> AbstractAllocationId {
+    pub(super) fn original(&self, node: Node) -> AbstractAllocationId {
         match node {
             Node::Root => self.root,
             Node::Child => self.member,
-            Node::Rest => REST,
-            Node::Selected => SELECTED,
+            Node::Rest => self.rest,
+            Node::Selected => self.selected,
         }
     }
 
-    fn range(&self, side: Side) -> ByteRange {
+    pub(super) fn range(&self, side: Side) -> ByteRange {
         match side {
             Side::Previous => self.backward,
             Side::Next => self.forward,
         }
+    }
+
+    // The Step supplies the same storage obligations for every operand,
+    // not the root's observed field values. Check these before a name can
+    // disappear behind the IH. Revisions and field facts stay object-local.
+    pub(super) fn matches_storage(&self, object: &AbstractAllocation) -> bool {
+        let shape = &self.prototype;
+        object.region() == shape.region()
+            && object.size_bytes() == shape.size_bytes()
+            && object.alignment() == shape.alignment()
+            && object.liveness() == LivenessState::Live
+            && object.ownership() == OwnershipState::Owned
+            && object.initialization() == shape.initialization()
+            && object.valid_value_bytes() == shape.valid_value_bytes()
+            && object.object_state() == shape.object_state()
     }
 
     // Comparison pattern only, never a source of authority.
@@ -71,6 +86,9 @@ impl Path {
         {
             return None;
         }
+        // The prototype is a storage shape, never an observation about
+        // another node. Do not propagate payload or link facts by cloning.
+        self.prototype.clear_scalar_contents();
         // Each attached input denotes one additional *formal* separated
         // operand. A preexisting physical input must not be reintroduced.
         for (&parent, &slot) in &opening.slots {

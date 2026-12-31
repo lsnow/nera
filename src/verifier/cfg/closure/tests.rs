@@ -259,7 +259,7 @@ fn strict_frame_requires_both_complete_frozen_routes_not_just_the_call_journal()
     };
     assert!(check(cfg).is_some());
     let audit = |b: &mut LogicBudget| {
-        crate::verifier::resource_steps::audit_descent(
+        crate::verifier::resource_steps::audit_segment(
             &program,
             f,
             proof.summary(),
@@ -318,6 +318,171 @@ fn strict_frame_requires_both_complete_frozen_routes_not_just_the_call_journal()
                 ConditionalResourceState::routes(cases, v.config().guarded_limits()).unwrap();
             assert!(check(&bad).is_none(), "row {row} fault {fault}");
         }
+    }
+}
+
+#[test]
+fn frozen_join_checks_every_permission_use_even_when_the_collapsed_view_agrees() {
+    use crate::VirInstruction as I;
+    let v = choice_preview();
+    let runtime = v.validated_unit().unwrap().runtime();
+    let f = runtime
+        .functions
+        .iter()
+        .find(|f| f.name == "relocate::insert")
+        .unwrap();
+    let proof = &v.verification().unwrap().functions()[&f.id];
+    let cfg = proof.cfg();
+    let check = |analysis: &FunctionCfgAnalysis| {
+        crate::verifier::summary::transition::direct_abi(
+            proof.summary(),
+            &runtime.abis.function(f.id).unwrap().signature,
+            analysis,
+            &mut Default::default(),
+        )
+    };
+    check(cfg).unwrap();
+    let mut counts = [0; 4];
+    for b in &f.blocks {
+        for (index, op) in b.instructions.iter().enumerate() {
+            let (kind, key) = match op.instruction {
+                I::Load { permission, .. } => (0, permission),
+                I::Write { permission, .. } => (1, permission),
+                I::PermissionDetach { result, .. } => (2, result.id),
+                I::PermissionAttach { child, .. } => (3, child),
+                _ => continue,
+            };
+            let states = &cfg.blocks[&b.id].instruction_conditional_states[index];
+            for row in 0..states.cases().len() {
+                let mut damaged = cfg.clone();
+                let block = damaged.blocks.get_mut(&b.id).unwrap();
+                let mut cases = states.cases().to_vec();
+                let AbstractValue::Permission(p) = *cases[row].value(key).unwrap() else {
+                    panic!()
+                };
+                let availability = if kind == 3 {
+                    PermissionAvailability::Available
+                } else {
+                    PermissionAvailability::Consumed
+                };
+                assert_ne!(p.availability(), availability);
+                *cases[row].value_mut(key).unwrap() =
+                    AbstractValue::Permission(p.with_availability(availability));
+                block.instruction_conditional_states[index] =
+                    ConditionalResourceState::routes(cases, v.config().guarded_limits()).unwrap();
+                // Synchronize the redundant projection and any trailing exit.
+                // Only actual re-execution can establish this transfer.
+                block.instruction_states = block
+                    .instruction_conditional_states
+                    .iter()
+                    .map(ConditionalResourceState::collapsed)
+                    .collect();
+                if index + 1 == b.instructions.len() {
+                    block.exit_conditional_state =
+                        block.instruction_conditional_states[index].clone();
+                    block.exit_state = block.exit_conditional_state.collapsed();
+                }
+                assert!(check(&damaged).is_none(), "{:?} {index} {row}", b.id);
+                counts[kind] += 1;
+            }
+        }
+    }
+    assert_eq!(counts, [2, 6, 1, 3]);
+}
+
+#[test]
+fn frozen_join_replays_both_rows_in_one_budget_and_rejects_spurious_state() {
+    use crate::predicate_logic::LogicBudget;
+    let v = choice_preview();
+    let unit = v.validated_unit().unwrap().resolve().unwrap();
+    let f = unit
+        .runtime()
+        .functions
+        .iter()
+        .find(|f| f.name == "relocate::insert")
+        .unwrap();
+    let proof = &v.verification().unwrap().functions()[&f.id];
+    let cfg = proof.cfg();
+    let check = |c: &FunctionCfgAnalysis, b: &mut LogicBudget| {
+        crate::verifier::resource_steps::audit_segment(&unit, f, proof.summary(), c, v.config(), b)
+    };
+    let mut b = LogicBudget::default();
+    check(cfg, &mut b).unwrap();
+    for short in [0, 1] {
+        let mut exact = LogicBudget::default();
+        exact.charge(b.remaining() + short).unwrap();
+        assert_eq!(check(cfg, &mut exact).is_some(), short == 0);
+        assert_eq!(exact.remaining(), 0);
+    }
+    for fault in 0..9 {
+        let mut damaged = cfg.clone();
+        let block = damaged.blocks.get_mut(&f.entry).unwrap();
+        match fault {
+            0 => block.loop_block = true,
+            1 => {
+                block.split_calls.insert(0, CallReturns::Single(vec![0]));
+            }
+            2 => block.instruction_states = Ok(vec![]),
+            3 => block.entry_state = Ok(cfg.function_entry_state().clone()),
+            4 => block.exit_state = Ok(cfg.function_entry_state().clone()),
+            5 => {
+                block.instruction_conditional_states.pop();
+            }
+            6 => damaged.summary_events.incomplete = true,
+            7 => {
+                damaged.loop_blocks.insert(f.entry);
+            }
+            _ => {
+                damaged.widened_blocks.insert(f.entry);
+            }
+        }
+        assert!(
+            check(&damaged, &mut LogicBudget::default()).is_none(),
+            "{fault}"
+        );
+    }
+}
+
+#[test]
+fn local_binders_reject_swapped_or_missing_opened_suffixes_at_publication() {
+    let v = choice_preview();
+    let runtime = v.validated_unit().unwrap().runtime();
+    let f = runtime
+        .functions
+        .iter()
+        .find(|f| f.name == "relocate::insert")
+        .unwrap();
+    let verified = &v.verification().unwrap().functions()[&f.id];
+    let check = |cfg: &FunctionCfgAnalysis| {
+        crate::verifier::summary::transition::direct_abi(
+            verified.summary(),
+            &runtime.abis.function(f.id).unwrap().signature,
+            cfg,
+            &mut Default::default(),
+        )
+    };
+    assert!(check(verified.cfg()).is_some());
+    // Keep the actual ABI inputs, result, all trace copies and all public
+    // effects. Only the physical opening at the first block is corrupted.
+    for fault in 0..6 {
+        let mut cfg = verified.cfg().clone();
+        let opened = &mut cfg
+            .blocks
+            .get_mut(&f.entry)
+            .unwrap()
+            .entry_conditional_state;
+        let mut rows = opened.cases().to_vec();
+        assert_eq!(rows.len(), 2);
+        match fault {
+            0 | 1 => {
+                rows.remove(fault);
+            }
+            2 | 3 => rows[fault - 2] = rows[3 - fault].clone(),
+            4 => rows.swap(0, 1),
+            _ => rows.push(rows[0].clone()),
+        }
+        *opened = ConditionalResourceState::routes(rows, v.config().guarded_limits()).unwrap();
+        assert!(check(&cfg).is_none(), "fault {fault}");
     }
 }
 
