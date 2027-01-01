@@ -1,7 +1,7 @@
 //! Inverse of a removal, with two independent inputs. The original
 //! successor, if present, keeps its opaque suffix. Both constructors use
 //! the same path checker as the recursive step, but have no IH.
-use super::super::step::Node::{Child, Rest, Root};
+use super::super::step::{ITEM, Node::Root};
 use super::*;
 use crate::VirBasicBlock;
 
@@ -71,7 +71,7 @@ fn check_cases(
         .signature;
     let [root, item] = owners(abi).ok_or(Error::Profile)?;
     let mut args = BTreeMap::new();
-    for (role, [a, p]) in [(Root, root), (Child, item)] {
+    for (role, [a, p]) in [(Root, root), (ITEM, item)] {
         args.insert(a, Term::Address(role));
         args.insert(p, Term::Owner(role));
     }
@@ -81,7 +81,7 @@ fn check_cases(
     let traversal = walk::prove::<bool>(
         unit,
         f,
-        &layout,
+        (&layout, d),
         (args.into_values().collect(), choices),
         budget,
         |site| {
@@ -105,13 +105,19 @@ fn check_cases(
     }
     let mut reads = vec![];
     let mut writes = vec![];
-    for &(write, role, field) in traversal.routes.iter().flat_map(|r| &r.accesses) {
+    for (route, &(write, role, field)) in traversal
+        .routes
+        .iter()
+        .flat_map(|r| r.accesses.iter().map(move |event| (r, event)))
+    {
         let resource = match role {
-            Root | Child => ResourceName::Input {
+            Root | ITEM => ResourceName::Input {
                 parameter: if role == Root { root[0] } else { item[0] },
                 payload_offsets: vec![],
             },
-            Rest => ResourceName::InductiveChild { parameter: root[0] },
+            n if route.spine.child(Root) == Some(n) => {
+                ResourceName::InductiveChild { parameter: root[0] }
+            }
             _ => return Err(Error::Profile),
         };
         let range = if field == layout.forward {
@@ -183,8 +189,8 @@ fn bound_rows_bind_the_independent_receipt_outside_the_opaque_suffix() {
             let (index, route, premise) = plan.insertion(occupied).unwrap();
             assert_eq!(index, usize::from(first != occupied));
             let bound = premise.operands(0..width, Some(90)).unwrap();
-            assert_eq!(bound[&Child], 90);
-            assert_eq!(bound.get(&Rest).copied(), occupied.then_some(1));
+            assert_eq!(bound[&ITEM], 90);
+            assert_eq!(bound.get(&step::SUFFIX).copied(), occupied.then_some(1));
             assert_eq!(bound[&Root], 0);
             assert!(route.stores.iter().all(|s| bound.contains_key(&s.owner)
                 && s.address.is_none_or(|a| bound.contains_key(&a))));
@@ -289,7 +295,6 @@ fn open(
 ) -> Option<Vec<Path>> {
     let [(root, token), (item, _)] = operands(unit, f, entry, &layout)?;
     let (forward, backward) = ranges(unit, &layout)?;
-    let [rest, selected] = local_names(entry, layout, forward, backward)?;
     let mut paths = vec![];
     for row in plan.insertions() {
         let (route, boundary) = row?;
@@ -298,9 +303,16 @@ fn open(
             #[cfg(test)]
             case: None,
             boundary,
-            member: item,
-            rest,
-            selected,
+            bindings: bindings(
+                entry,
+                layout,
+                forward,
+                backward,
+                &route.spine,
+                Some(item),
+                root,
+            )?,
+            spine: route.spine.clone(),
             direct: None,
             blocks: route.blocks.clone(),
             state: entry.clone(),

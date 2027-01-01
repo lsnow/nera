@@ -1,7 +1,7 @@
 //! Recover one constructor result from the physical observations, without
 //! consulting the proposed case, symbolic boundary or public selector policy.
 use super::*;
-use Node::*;
+use Node::Root;
 
 impl Cut {
     // The child input and the result must each be an entire owner pair.
@@ -80,7 +80,11 @@ impl Trace {
             // The IH owns all internal changes. On a hit, the former tail
             // is no longer nameable and the direct child is opaque again.
             let binding = Strict::bind(Root, |n| self.prefix.read(n)?)?;
-            let returned = if hit { Selected } else { binding.child };
+            let returned = if hit {
+                Node::fresh(|n| input.contains(&n))?
+            } else {
+                binding.child
+            };
             let remaining = binding.reclose(input, returned)?;
             if hit {
                 if carrier != returned || held != remaining {

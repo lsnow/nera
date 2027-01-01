@@ -295,7 +295,12 @@ search requires a sealed segment with attached permissions, not just raw links.
 
 The [rehome client](../spec/cases/modules/intrusive/rehome.nera) uses
 [relocate](../spec/cases/modules/intrusive/relocate.nera) to move a node
-between two live lists. Run the closed application from the repository root:
+between two live lists. In `Chain(root,end,prior)`, the witness `step` is
+`root.next`. The recursive application `Chain(step,end,root)` keeps the same
+endpoint and makes the old root the child's predecessor. `take` cannot skip
+that child and pass a deeper node instead.
+
+Run the closed application from the repository root:
 
 ```sh
 d=spec/cases/modules/intrusive

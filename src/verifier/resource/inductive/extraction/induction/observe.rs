@@ -11,9 +11,9 @@ mod tests;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::verifier) struct Trace {
-    // Nonempty direct suffix, then (only for selection on that suffix)
-    // whether its own successor is nonempty. None is not a false test.
-    occupied: bool,
+    // Reconciled with the physical reservations at entry, then with the
+    // actual reads in input(). Neither check substitutes for the other.
+    pub(in crate::verifier::resource::inductive::extraction) spine: Spine<Node>,
     // Identity witnesses from the actual input reservations and returned
     // permission chain. Neither is a template for installing a state.
     originals: BTreeMap<Node, AbstractAllocationId>,
@@ -24,7 +24,6 @@ pub(in crate::verifier) struct Trace {
     // can be an ABI envelope rather than an in-memory link.
     pub(in crate::verifier::resource::inductive::extraction) transport: Vec<Node>,
     pub(in crate::verifier::resource::inductive::extraction) links: [VirFieldId; 2],
-    next: Option<bool>,
     pub visits: Vec<(VirBlockId, usize)>,
     pub stores: Vec<Store>,
     pub(in crate::verifier::resource::inductive::extraction) accesses:
@@ -56,33 +55,24 @@ impl Trace {
     // Reconcile the access order and actual loaded links with the original
     // reservations. Occupancy alone must never supply an unread edge.
     fn input(&self, inverse: bool) -> Option<&[Node]> {
-        use Node::*;
+        use Node::Root;
         let mut required = word::Prefix::new(Root);
         for &((write, owner, field), _) in &self.accesses {
             if write || field != self.links[0] {
                 continue;
             }
-            let next = match owner {
-                Root => self.occupied.then_some(if inverse { Rest } else { Child }),
-                Child if !inverse => self.next?.then_some(Rest),
-                _ => return None,
-            };
-            required.record(owner, next)?;
+            required.record(owner, self.spine.prefix().read(owner)?)?;
         }
-        if required != self.prefix
-            || self.successor(Root)? != self.occupied
-            || self.next.is_some() != (!inverse && self.occupied)
-            || self.successor(Child) != self.next
-        {
+        if required != self.prefix || !self.spine.matches(&required) {
             return None;
         }
         let mut roles = required.names().iter().copied().collect::<BTreeSet<_>>();
-        if inverse && !roles.insert(Child) {
+        if inverse && !roles.insert(step::ITEM) {
             return None;
         }
         for (&role, &actual) in &self.originals {
             if !(role == Root
-                || (inverse && role == Child)
+                || (inverse && role == step::ITEM)
                 || matches!(actual, AbstractAllocationId::External(_)))
             {
                 return None;
@@ -106,10 +96,8 @@ impl Trace {
     // no way to infer a child from its numeric external id.
     pub(in crate::verifier) fn strict_input(&self) -> Option<Strict<AbstractAllocationId>> {
         self.input(false)?;
-        Strict::bind(*self.originals.get(&Node::Root)?, |owner| {
-            let next = self.prefix.read(self.input_role(owner)?)??;
-            self.originals.get(&next).copied()
-        })
+        Strict::bind(Node::Root, |n| self.spine.child(n))?
+            .try_map(|n| self.originals.get(&n).copied())
     }
 
     pub(in crate::verifier) fn outcome(&self) -> Option<bool> {
@@ -126,8 +114,9 @@ impl Trace {
                 return None;
             }
             if self.outcome()? {
-                live.remove(&Node::Rest)?;
-                live.insert(Node::Selected, cut.exposed.allocation);
+                let result = Node::fresh(|n| live.contains_key(&n))?;
+                live.remove(self.prefix.names().last()?)?;
+                live.insert(result, cut.exposed.allocation);
             }
         }
         if self.transport.len() != self.delivered.len()
@@ -144,7 +133,7 @@ impl Trace {
     }
 
     pub(in crate::verifier) fn occupied(&self) -> bool {
-        self.occupied
+        self.spine.child(Node::Root).is_some()
     }
 
     // Project only exposed originals. Opaque suffixes stay inside their
@@ -166,7 +155,7 @@ impl Trace {
                 self.check_transport(true)?;
                 let [[root, _], [item, _]] = owners(abi)?;
                 exposed.insert(Node::Root, input(root));
-                exposed.insert(Node::Child, input(item));
+                exposed.insert(step::ITEM, input(item));
             }
             [_, other] if other.interface().transfer == VirInterfaceTransfer::Copy => {
                 self.check_transport(false)?;
@@ -228,7 +217,7 @@ impl Trace {
         if self.delivered.first() != Some(&actual) {
             return None;
         }
-        for (binding, role) in abi.parameters().iter().zip([Node::Root, Node::Child]) {
+        for (binding, role) in abi.parameters().iter().zip([Node::Root, step::ITEM]) {
             if binding.interface().transfer == VirInterfaceTransfer::Move {
                 let id = self.originals.get(&role)?;
                 if names.get(id)
@@ -241,10 +230,12 @@ impl Trace {
                 }
             }
         }
-        match self.returned? {
-            Node::Root => return (names.get(&actual) == Some(name)).then_some(()),
-            Node::Child | Node::Selected => (),
-            Node::Rest => return None,
+        let returned = self.returned?;
+        if returned == Node::Root {
+            return (names.get(&actual) == Some(name)).then_some(());
+        }
+        if self.spine.child(Node::Root)? != returned && !self.outcome()? {
+            return None;
         }
         if !matches!(actual, AbstractAllocationId::External(_))
             || !matches!(name, ResourceName::InductiveChild { .. })
@@ -263,14 +254,13 @@ impl Trace {
         use word::Cut;
         self.check_transport(true)?;
         if self.cut.is_some()
-            || self.next.is_some()
-            || self.occupied != suffix
+            || self.occupied() != suffix
             || self.returned != Some(Node::Root)
             || self.transport.first() != self.returned.as_ref()
         {
             return None;
         }
-        let cut = Cut::recover(self.input(true)?, &[Node::Child], &self.transport)?;
+        let cut = Cut::recover(self.input(true)?, &[step::ITEM], &self.transport)?;
         let expected = step::Boundary::insertion(suffix, cut)?;
         if self.accesses.iter().any(|&((write, owner, field), _)| {
             !write && (owner != Node::Root || field != self.links[0])
@@ -312,45 +302,43 @@ impl Path {
     pub(in crate::verifier) fn trace(&self, abi: &crate::VirAbiSignature) -> Option<Trace> {
         self.check_forest()?;
         let mut originals = BTreeMap::from([(Node::Root, self.root)]);
-        if self.inverse {
-            originals.insert(Node::Child, self.member);
-        }
-        let mut occupied = |parent, role| match self.slots.get(&parent) {
-            Some(token) => {
-                let child = id(token.provenance())?;
-                (child == self.original(role)
-                    && *token == self.expected_token(child)?
-                    && self.linked(parent, child)?
-                    && originals.insert(role, child).is_none())
-                .then_some(true)
-            }
-            None => self
-                .state
-                .allocation(parent)?
-                .address_content(self.forward, self.layout.raw)?
-                .is_exact_null()
-                .then_some(false),
+        let [_, other] = abi.parameters() else {
+            return None;
         };
-        let (occupied, next) = match abi.parameters() {
-            [_, other]
-                if !self.inverse && other.interface().transfer == VirInterfaceTransfer::Copy =>
-            {
-                let present = occupied(self.root, Node::Child)?;
-                let next = if present {
-                    Some(occupied(self.member, Node::Rest)?)
-                } else {
-                    None
-                };
-                (present, next)
+        match (self.inverse, other.interface().transfer) {
+            (true, VirInterfaceTransfer::Move) => {
+                originals.insert(step::ITEM, self.original(step::ITEM)?);
             }
-            [_, other]
-                if self.inverse && other.interface().transfer == VirInterfaceTransfer::Move =>
-            {
-                (occupied(self.root, Node::Rest)?, None)
-            }
+            (false, VirInterfaceTransfer::Copy) => (),
             _ => return None,
-        };
-        if originals.len() != self.state.allocations.len()
+        }
+        let mut actual = word::Prefix::new(Node::Root);
+        let mut parent = self.root;
+        while let Some(&token) = self.slots.get(&parent) {
+            let child = id(token.provenance())?;
+            let role = Node::fresh(|n| originals.contains_key(&n))?;
+            if child != self.original(role)?
+                || token != self.expected_token(child)?
+                || !self.linked(parent, child)?
+                || originals.insert(role, child).is_some()
+            {
+                return None;
+            }
+            actual.record(*actual.names().last()?, Some(role))?;
+            parent = child;
+        }
+        if let Some(end) = self
+            .state
+            .allocation(parent)?
+            .address_content(self.forward, self.layout.raw)
+        {
+            if !end.is_exact_null() {
+                return None;
+            }
+            actual.record(*actual.names().last()?, None)?;
+        }
+        if !self.spine.matches(&actual)
+            || originals.len() != self.state.allocations.len()
             || originals
                 .values()
                 .any(|n| self.state.allocation(*n).is_none())
@@ -358,13 +346,12 @@ impl Path {
             return None;
         }
         Some(Trace {
-            occupied,
+            spine: self.spine.clone(),
             originals,
             delivered: Vec::new(),
             prefix: word::Prefix::new(Node::Root),
             transport: vec![],
             links: [self.layout.forward, self.layout.backward],
-            next,
             visits: vec![],
             accesses: vec![],
             stores: vec![],
@@ -399,12 +386,19 @@ impl Path {
             if self.slots.get(&actual) != Some(&self.expected_token(self.root)?) {
                 return None;
             }
-            if actual == self.member {
-                Node::Child
-            } else if actual == self.selected && trace.cut.as_ref()?.exposed.allocation == actual {
-                Node::Selected
+            if let Some(role) = trace.input_role(actual) {
+                if role != self.spine.child(Node::Root)? {
+                    return None;
+                }
+                role
             } else {
-                return None;
+                let result = Node::fresh(|n| trace.originals.contains_key(&n))?;
+                if actual != self.original(result)?
+                    || trace.cut.as_ref()?.exposed.allocation != actual
+                {
+                    return None;
+                }
+                result
             }
         };
         let mut cursor = actual;
@@ -483,7 +477,10 @@ impl Path {
             .into_iter()
             .find(|(_, r)| r.start() == offset)?
         } else {
-            if write || Some(access) != self.layout.key || owner != self.member {
+            if write
+                || Some(access) != self.layout.key
+                || owner != self.original(self.spine.child(Node::Root)?)?
+            {
                 return None;
             }
             let field = memory
@@ -502,17 +499,20 @@ impl Path {
         };
         let role = trace.input_role(owner)?;
         if trace.cut.is_some() {
+            let child = self.spine.child(Node::Root)?;
             let incidence = (role == Node::Root && field == self.layout.forward)
-                || (role == Node::Child && field == self.layout.backward);
-            if write || !incidence || !self.linked(self.root, self.member)? {
+                || (role == child && field == self.layout.backward);
+            if write || !incidence || !self.linked(self.root, self.original(child)?)? {
                 return None;
             }
         } else if !write && field == self.layout.backward {
-            let parent = match role {
-                Node::Child => self.root,
-                Node::Rest => self.member,
-                _ => return None,
-            };
+            let edge = self
+                .spine
+                .prefix()
+                .names()
+                .windows(2)
+                .find(|w| w[1] == role)?;
+            let parent = self.original(edge[0])?;
             if self.inverse || !self.linked(parent, owner)? {
                 return None;
             }
@@ -534,16 +534,17 @@ impl Path {
             trace.prefix.record(role, next)?;
         }
         let input = |i: usize| Some(*abi.parameters().get(i)?.parameter_slots().first()? as usize);
-        let resource = if owner == self.root || (self.inverse && owner == self.member) {
-            ResourceName::Input {
-                parameter: input(usize::from(owner != self.root))?,
-                payload_offsets: vec![],
-            }
-        } else {
-            ResourceName::InductiveChild {
-                parameter: input(0)?,
-            }
-        };
+        let resource =
+            if owner == self.root || (self.inverse && owner == self.original(step::ITEM)?) {
+                ResourceName::Input {
+                    parameter: input(usize::from(owner != self.root))?,
+                    payload_offsets: vec![],
+                }
+            } else {
+                ResourceName::InductiveChild {
+                    parameter: input(0)?,
+                }
+            };
         trace.accesses.push((
             (write, role, field),
             SummaryFootprint {
@@ -596,10 +597,10 @@ impl Path {
         })?;
         let inputs = [prior.parent, prior.child, prior.tail];
         if prior.child != child
-            || [Node::Root, Node::Child, Node::Rest]
-                .iter()
-                .map(|n| trace.originals.get(n).copied())
-                .ne(inputs.map(Some))
+            || trace.spine != self.spine
+            || Strict::bind(Node::Root, |n| trace.spine.child(n))?
+                .try_map(|n| trace.originals.get(&n).copied())?
+                != prior
             || before.allocations.keys().any(|n| !inputs.contains(n))
         {
             return None;
@@ -622,7 +623,6 @@ impl Path {
             keys.next().is_none().then_some(key)
         };
         if trace.cut.is_some()
-            || child != self.member
             || child == self.root
             || result == self.root
             || before.allocation(self.root)? != self.state.allocation(self.root)?
@@ -687,7 +687,8 @@ impl Path {
             }
             // Apart from the two proved ends, an existential member has
             // only the declared shape, not facts from any particular input.
-            if result != self.selected
+            let binder = Node::fresh(|n| trace.originals.contains_key(&n))?;
+            if result != self.original(binder)?
                 || member != self.prototype
                 || !self.outside(&self.state, tail, true)
                 || self.slots.get(&result) != Some(&token)

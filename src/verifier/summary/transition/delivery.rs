@@ -168,6 +168,8 @@ fn contract(s: &FunctionSummary) -> Option<Product<'_>> {
     match (&s.extraction, &s.insertion, &s.graft) {
         (Some(p), None, None)
             if s.effects == p.effects
+                && p.plan
+                    .declared(s.binding.unit.implementation.as_unit(), p.predicate)
                 && p.plan.matches(f, &p.exits, &p.effects)
                 && p.plan.observed_selection(
                     &s.extraction_shape.as_ref()?.segment_traces,
@@ -184,6 +186,8 @@ fn contract(s: &FunctionSummary) -> Option<Product<'_>> {
         }
         (None, Some(p), None)
             if s.effects == p.effects
+                && p.plan
+                    .declared(s.binding.unit.implementation.as_unit(), p.predicate)
                 && p.plan.matches(f, &p.exits, &p.effects)
                 && p.plan
                     .observed_suffix(&s.insertion_shape.as_ref()?.segment_traces)

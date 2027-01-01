@@ -72,6 +72,7 @@ impl Store {
 pub(super) struct Route<K> {
     pub guard: K,
     pub questions: step::Questions,
+    pub spine: Spine<Node>,
     // Local split or join. An IH may expose a member without a local cut.
     pub cut: Option<Cut>,
     pub returned: Node,
@@ -107,6 +108,38 @@ impl<K: Copy + Eq> Plan<K> {
         }
     }
 
+    // Summary copies can agree with one another and still refer to a
+    // different predicate application. Bind to the actual implementation.
+    pub(in crate::verifier) fn declared(
+        &self,
+        unit: &crate::VirUnit,
+        predicate: crate::VirPredicateId,
+    ) -> bool {
+        let [decl] = unit.specs.predicates() else {
+            return false;
+        };
+        let Some(crate::PredicateBody::Inductive(d)) = &decl.representation else {
+            return false;
+        };
+        decl.id == predicate
+            && !self.routes.is_empty()
+            && self.routes.iter().all(|r| r.spine.declared(d))
+    }
+
+    #[cfg(test)]
+    pub(in crate::verifier) fn rebind_spines(
+        &mut self,
+        traces: &mut [Trace],
+        d: &InductiveDefinition<VirMemoryAccess>,
+    ) {
+        for (r, t) in self.routes.iter_mut().zip(traces) {
+            let other = Spine::derive(d, r.spine.prefix().clone()).unwrap();
+            assert_ne!(other, r.spine);
+            r.spine = other.clone();
+            t.spine = other;
+        }
+    }
+
     pub(in crate::verifier) fn matches(
         &self,
         f: &VirFunction,
@@ -135,7 +168,8 @@ impl<K: Copy + Eq> Plan<K> {
         let mut writes = vec![];
         let blocks: BTreeMap<_, _> = self.body.blocks.iter().map(|b| (b.id, b)).collect();
         for (r, t) in self.routes.iter().zip(traces) {
-            if Some(r.returned) != t.returned
+            if r.spine != t.spine
+                || Some(r.returned) != t.returned
                 || r.stores != t.stores
                 || r.accesses.iter().ne(t.accesses.iter().map(|(a, _)| a))
                 || r.blocks.len() != t.visits.len()
@@ -262,7 +296,7 @@ impl<K: Copy + Eq> Plan<K> {
             2 => {
                 route.accesses.remove(0);
             }
-            3 => route.accesses[0].1 = Node::Selected,
+            3 => route.accesses[0].1 = step::ANSWER,
             4 => route.accesses[0].0 = true,
             _ => route.accesses.swap(0, 1),
         }
@@ -281,8 +315,8 @@ impl<K: Copy + Eq> Plan<K> {
                 stores.pop();
             }
             1 => stores.swap(0, 1),
-            2 => stores[0].owner = Node::Selected,
-            3 => stores[0].address = Some(Node::Selected),
+            2 => stores[0].owner = step::ANSWER,
+            3 => stores[0].address = Some(step::ANSWER),
             4 => stores[0].index += 1,
             _ => stores.push(stores[0].clone()),
         }
@@ -354,20 +388,20 @@ impl Plan<bool> {
             2 => r.cut.as_mut().unwrap().right += 1,
             3 => {
                 t.transport.swap(0, 1);
-                r.returned = Node::Child;
+                r.returned = step::ITEM;
                 t.returned = Some(r.returned);
             }
             4 => {
                 t.transport.pop();
             }
-            5 => t.transport.push(Node::Child),
+            5 => t.transport.push(step::ITEM),
             6 => {
                 r.stores[0].address = None;
                 t.stores = r.stores.clone();
             }
             7 => {
                 r.stores[0].owner = if r.stores[0].owner == Node::Root {
-                    Node::Child
+                    step::ITEM
                 } else {
                     Node::Root
                 };
@@ -383,6 +417,9 @@ impl Plan<bool> {
         &self,
     ) -> impl Iterator<Item = Option<(&Route<bool>, step::Boundary)>> {
         self.routes.iter().map(|r| {
+            if !r.spine.matches(&r.questions.prefix(true)?) {
+                return None;
+            }
             let occupied = r.questions.suffix()?;
             let product = step::Boundary::insertion(occupied, r.cut?)?;
             (r.guard == occupied && r.probe.is_none() && product.result == Some(r.returned))
@@ -494,8 +531,13 @@ impl Plan<Case> {
             let mut duplicate = self.clone();
             duplicate.routes.push(row.clone());
             reject(&duplicate);
-            for j in i + 1..rows.len() {
+            for (j, other) in rows.iter().enumerate().skip(i + 1) {
                 let mut swapped = self.clone();
+                if row.spine != other.spine {
+                    swapped.routes[i].spine = other.spine.clone();
+                    reject(&swapped);
+                    swapped = self.clone();
+                }
                 swapped.exchange_guards(i, j);
                 assert!(Case::covers(swapped.routes.iter().map(|r| r.guard)));
                 reject(&swapped);
@@ -577,9 +619,9 @@ impl Plan<Case> {
         assert_eq!(route.stores, trace.stores);
         let store = &mut route.stores[fault / 2];
         if fault.is_multiple_of(2) {
-            store.owner = Node::Selected;
+            store.owner = step::ANSWER;
         } else {
-            store.address = Some(Node::Selected);
+            store.address = Some(step::ANSWER);
         }
         trace.stores.clone_from(&route.stores);
     }
@@ -593,10 +635,9 @@ impl Plan<Case> {
     ) {
         let r = &mut self.routes[index];
         r.returned = match r.returned {
-            Node::Root => Node::Child,
-            Node::Child => Node::Selected,
-            Node::Selected => Node::Child,
-            Node::Rest => unreachable!(),
+            Node::Root | step::ANSWER => step::ITEM,
+            step::ITEM => step::ANSWER,
+            _ => unreachable!(),
         };
         if also_trace {
             traces[index].returned = Some(r.returned);
@@ -607,6 +648,9 @@ impl Plan<Case> {
     // are checked separately; they cannot select the physical premise.
     pub(super) fn frontiers(&self) -> impl Iterator<Item = Option<(&Route<Case>, step::Boundary)>> {
         self.routes.iter().map(|route| {
+            if !route.spine.matches(&route.questions.prefix(false)?) {
+                return None;
+            }
             let boundary = step::Boundary::frontier(&route.questions, route.cut)?;
             (boundary.result == Some(route.returned)).then_some((route, boundary))
         })
@@ -665,7 +709,7 @@ impl Plan<Case> {
         let mut active = None;
         let mut continuations = BTreeMap::new();
         let rows = self.frontiers().collect::<Option<Vec<_>>>()?;
-        let mut strict: Option<&step::Boundary> = None;
+        let mut strict: Option<&Spine<Node>> = None;
         for (i, (route, boundary)) in rows.iter().enumerate() {
             let outcome = boundary.child_detached();
             if route.questions.selected().is_some() != route.probe.is_some()
@@ -686,9 +730,11 @@ impl Plan<Case> {
                 return None;
             }
             if let Some(hit) = outcome {
-                let input = *strict.get_or_insert(boundary);
-                if input.input != boundary.input
-                    || input.before != boundary.before
+                let input = *strict.get_or_insert(&route.spine);
+                let binding = boundary.application()?;
+                if input != &route.spine
+                    || input.child(binding.parent)? != binding.child
+                    || input.child(binding.child)? != binding.tail
                     || continuations.insert(hit, i).is_some()
                 {
                     return None;
@@ -697,8 +743,8 @@ impl Plan<Case> {
         }
         let strict = strict?;
         let mut parents = Vec::new();
-        for (_, child) in &rows {
-            parents.push(if strict.admits_child(child)? {
+        for (route, child) in &rows {
+            parents.push(if strict.admits(Node::Root, &route.spine)? {
                 Some(*continuations.get(&(child.result? != Node::Root))?)
             } else {
                 None
@@ -766,7 +812,7 @@ impl Plan<Case> {
                     .iter()
                     .enumerate()
                     .filter_map(|(i, (write, node, _))| {
-                        (!write && *node == Node::Child).then_some(i)
+                        (!write && *node == step::ITEM).then_some(i)
                     })
                     .collect::<Vec<_>>();
                 let [_, a, b] = keys.as_slice() else { panic!() };

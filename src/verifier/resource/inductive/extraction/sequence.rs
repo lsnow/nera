@@ -159,8 +159,8 @@ impl Frontier {
     }
 
     fn apply(&mut self, op: &I, frame: &Frame, layout: &Layout, site: VirLocation) -> Option<()> {
-        use Node::*;
         use Term::*;
+        use step::Node::Root;
         match *op {
             I::Load {
                 result, pointer, ..
@@ -212,7 +212,7 @@ impl Frontier {
                 {
                     let by = match candidate {
                         ChildKey(field) => Selector::Field(field),
-                        Address(Child) => Selector::Address,
+                        Address(n) if self.prefix.read(Root)? == Some(n) => Selector::Address,
                         _ => return None,
                     };
                     if self
@@ -390,7 +390,7 @@ pub(crate) fn check(
     let mut frontier = None;
     let mut visits = 0;
     let mut selector = None;
-    let separate = summary.insertion.as_ref().map(|_| Node::Child);
+    let separate = summary.insertion.as_ref().map(|_| step::ITEM);
     let visit =
         |questions: &step::Questions, frame: &Frame, block: &VirBasicBlock, layout: &Layout| {
             visits += 1;

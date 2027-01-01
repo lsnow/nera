@@ -1,7 +1,7 @@
 //! Record a question when it is used. The body, not a table indexed by
 //! exit names, fixes the producer, consumer and order of observations.
 use super::{Boundary, Case, Node, VirBlockId, VirValueId};
-use crate::predicate_logic::delivery::cover;
+use crate::predicate_logic::delivery::{cover, word::Prefix};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::verifier::resource::inductive::extraction) enum Question {
@@ -23,7 +23,8 @@ impl Questions {
         if let Some(old) = self.present(node) {
             return (present == old).then_some(());
         }
-        if node != Node::Root && !(node == Node::Child && self.present(Node::Root) == Some(true)) {
+        let prefix = self.prefix(false)?;
+        if self.selected().is_some() || prefix.closed() || prefix.names().last()? != &node {
             return None;
         }
         self.0.push((Link(node, source), present));
@@ -81,34 +82,51 @@ impl Questions {
             .iter()
             .find_map(|&(q, v)| matches!(q, Descent(_)).then_some(v))
     }
-    // A full binary tree does not establish enabledness. Replay the supplied
-    // questions in order, without any exit labels or prefilled answers. A
-    // repeated Load or Branch may reuse an answer during execution but must
-    // not create a second independent fork in the submitted evidence.
+    // Only the initial reads instantiate constructors. Advancing always
+    // consumes the exposed end, never a particular role or exit number.
+    pub fn prefix(&self, inverse: bool) -> Option<Prefix<Node>> {
+        let mut prefix = Prefix::new(Node::Root);
+        for (owner, present) in self.links() {
+            if prefix.closed() || prefix.names().last()? != &owner {
+                return None;
+            }
+            let next = if present {
+                Some(Node::fresh(|n| {
+                    prefix.names().contains(&n) || (inverse && n == super::ITEM)
+                })?)
+            } else {
+                None
+            };
+            prefix.record(owner, next)?;
+        }
+        Some(prefix)
+    }
+
+    // Selection policy is separate from declaration instantiation: the
+    // inverse reads only the root; selection stops at Base or the first
+    // interior. Only a failed comparison enables one strict call.
     pub(super) fn premise(&self, inverse: bool) -> Option<Boundary> {
         let mut input = Boundary::start(inverse);
-        let mut closed = false;
-        let mut decision = None;
-        let mut descended = false;
-        for &(question, answer) in &self.0 {
-            match question {
-                Link(owner, _) if decision.is_none() && !closed => {
-                    input.reveal(owner, answer)?;
-                    closed = !answer;
+        let mut events = self.0.iter();
+        loop {
+            let &(Link(owner, _), present) = events.next()? else {
+                return None;
+            };
+            input.reveal(owner, present)?;
+            if inverse || !present {
+                break;
+            }
+            if input.application().is_some() {
+                let &(Decision { .. }, selected) = events.next()? else {
+                    return None;
+                };
+                if !selected && !matches!(events.next()?, (Descent(_), _)) {
+                    return None;
                 }
-                Decision { .. } if !inverse && decision.is_none() => {
-                    input.application()?;
-                    decision = Some(answer);
-                }
-                Descent(_) if decision == Some(false) && !descended => descended = true,
-                _ => return None,
+                break;
             }
         }
-        input.read(Node::Root, true)?;
-        if !inverse && (closed == decision.is_some() || descended != (decision == Some(false))) {
-            return None;
-        }
-        Some(input)
+        events.next().is_none().then_some(input)
     }
 
     pub fn case(&self) -> Option<Case> {
@@ -130,7 +148,7 @@ impl Questions {
             let bad = VirValueId::new(u32::MAX);
             match (q, fault) {
                 (Link(Node::Root, id), 0)
-                | (Link(Node::Child, id), 1)
+                | (Link(super::ITEM, id), 1)
                 | (Decision { source: id, .. }, 2)
                 | (Decision { condition: id, .. }, 3)
                 | (Descent(id), 5) => *id = bad,
@@ -250,7 +268,7 @@ mod tests {
     use super::*;
     #[test]
     fn constructor_domain_requires_each_enabled_fork_exactly_once_and_in_order() {
-        use Node::*;
+        use super::super::{ANSWER as Selected, ITEM as Child, Node::Root, SUFFIX as Rest};
         let id = VirValueId::new(0);
         let alphabet = [
             Link(Root, id),
@@ -308,7 +326,7 @@ mod tests {
     fn constructor_domain_rejects_an_extra_full_fork_even_when_the_tree_is_complete() {
         let id = VirValueId::new(1);
         let root = Link(Node::Root, id);
-        let child = Link(Node::Child, id);
+        let child = Link(super::super::ITEM, id);
         let choose = Decision {
             source: id,
             block: VirBlockId::new(2),

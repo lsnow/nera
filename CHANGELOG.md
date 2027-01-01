@@ -50,8 +50,10 @@ All notable changes to the public Nera preview are documented here.
   before projecting the destination state.
 - Preserve the root binding and hidden nodes of each untouched list while
   the caller handles a search result.
+- Derive recursive list steps from the predicate declaration and check every
+  child argument, including the last node of a segment when specified.
 - Restored compatibility with Rust 1.88. Updated HIR to v71, VIR to v75,
-  public summaries to V4 and resource summaries to v260. Providers must be
+  public summaries to V4 and resource summaries to v261. Providers must be
   reissued. The runtime ABI is unchanged.
 
 - Added optional `verifier::proof` APIs for checking typed derivations,

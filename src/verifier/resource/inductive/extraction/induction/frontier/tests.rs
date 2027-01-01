@@ -501,7 +501,7 @@ fn strict_handoff_hides_only_the_old_suffix_and_forbids_fabricated_member_facts(
 
 #[test]
 fn recovered_envelopes_follow_every_reservation_including_the_unexported_suffix() {
-    use Node::*;
+    use step::{ANSWER as Selected, ITEM as Child, Node::Root, SUFFIX as Rest};
     let v = preview();
     let runtime = v.validated_unit().unwrap().runtime();
     let id = runtime
@@ -654,7 +654,7 @@ fn frozen_products_bind_each_carry_and_do_not_recover_a_spent_slot_from_links() 
                     } else {
                         path.address(path.root)
                     };
-                    let name = path.original(node);
+                    let name = path.original(node).unwrap();
                     let range = path.range(side);
                     let prior = path.state.clone();
                     path.state

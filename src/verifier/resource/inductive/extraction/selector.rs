@@ -12,11 +12,12 @@ pub(super) enum Operand {
 impl Operand {
     pub(super) fn from_term(
         value: Term,
+        member: Node,
         layout: &Layout,
         memory: &VirMemorySchema,
     ) -> Option<Self> {
         match (value, layout.key) {
-            (Term::Address(Node::Child), None) => Some(Self::Address),
+            (Term::Address(n), None) if n == member => Some(Self::Address),
             (Term::ChildKey(field), Some(access)) => {
                 let offset = memory
                     .layout(layout.node.layout)?
@@ -211,15 +212,16 @@ impl Trace {
                             if actual == backward {
                                 // Reading the declared predecessor consumes no
                                 // answer. Its origin is the earlier Step.
-                                let parent = match owner {
-                                    Node::Child => Node::Root,
-                                    Node::Rest => Node::Child,
-                                    _ => return None,
-                                };
+                                let parent = self
+                                    .spine
+                                    .prefix()
+                                    .names()
+                                    .windows(2)
+                                    .find(|pair| pair[1] == *owner)?[0];
                                 if questions.present(parent) != Some(true) {
                                     return None;
                                 }
-                                if parent == Node::Child {
+                                if self.spine.child(Node::Root) == Some(parent) {
                                     known.insert(result.id, Member(Operand::Address));
                                 }
                                 continue;
@@ -229,9 +231,11 @@ impl Trace {
                             }
                             questions.link(*owner, result.id, self.successor(*owner)?)?;
                         }
-                        let probe = match (owner, result.ty) {
+                        let probe = match (*owner, result.ty) {
                             (Node::Root, VirType::Pointer { .. }) => Operand::Address,
-                            (Node::Child, VirType::U64) => Operand::Word(actual, access, bytes),
+                            (n, VirType::U64) if self.spine.child(Node::Root) == Some(n) => {
+                                Operand::Word(actual, access, bytes)
+                            }
                             _ => continue,
                         };
                         known.insert(result.id, Member(probe));

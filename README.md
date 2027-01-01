@@ -231,6 +231,7 @@ For [recursive list removal](examples/README.md#opaque-lists-across-modules),
 several keys can lead to the same return instruction. The verifier checks
 which node each path delivers before merging the results. It also follows
 ownership through every branch and jump until the client unpacks the result.
+Each recursive call must follow the direct child declared by the list predicate.
 The destination list stays sealed throughout the search. The verifier tracks
 its original root and reserved permission separately from the search result.
 Reinsertion consumes the detached node's permission exactly once.

@@ -10,13 +10,8 @@ mod opening;
 pub(super) mod tests;
 
 impl Path {
-    pub(super) fn original(&self, node: Node) -> AbstractAllocationId {
-        match node {
-            Node::Root => self.root,
-            Node::Child => self.member,
-            Node::Rest => self.rest,
-            Node::Selected => self.selected,
-        }
+    pub(super) fn original(&self, node: Node) -> Option<AbstractAllocationId> {
+        self.bindings.get(&node).copied()
     }
 
     pub(super) fn range(&self, side: Side) -> ByteRange {
@@ -79,7 +74,10 @@ impl Path {
             self.inverse,
             budget,
         )?;
-        if opening.slots != self.boundary.input
+        if opening.spine != self.spine
+            || self.original(Node::Root)? != self.root
+            || self.bindings.values().collect::<BTreeSet<_>>().len() != self.bindings.len()
+            || opening.slots != self.boundary.input
             || opening.cells != self.boundary.before
             || self.expected_token(self.root)? != root
             || !self.slots.is_empty()
@@ -95,7 +93,7 @@ impl Path {
             let Slot::Attached(child) = slot else {
                 continue;
             };
-            let (from, to) = (self.original(parent), self.original(child));
+            let (from, to) = (self.original(parent)?, self.original(child)?);
             if from == to || !opening.slots.contains_key(&child) {
                 return None;
             }
@@ -113,17 +111,20 @@ impl Path {
             }
         }
         if opening.slots.len() != self.state.allocations.len()
-            || opening
-                .slots
-                .keys()
-                .any(|&n| self.state.allocation(self.original(n)).is_none())
+            || opening.slots.keys().any(|&n| {
+                self.original(n)
+                    .and_then(|id| self.state.allocation(id))
+                    .is_none()
+            })
         {
             return None;
         }
         for (&(node, side), &value) in &opening.cells {
-            let pointer =
-                value.map_or_else(AbstractPointer::null, |n| self.address(self.original(n)));
-            let id = self.original(node);
+            let pointer = match value {
+                Some(n) => self.address(self.original(n)?),
+                None => AbstractPointer::null(),
+            };
+            let id = self.original(node)?;
             let bytes = self.range(side);
             let allocation = self.state.allocation_mut(id)?;
             allocation.record_address_content(bytes, self.layout.raw, pointer);
@@ -133,11 +134,8 @@ impl Path {
         }
         // Retain the substitution of the evaluated Step applications, not
         // the proposed route's names. This is not another owner ledger.
-        self.direct = match Strict::bind(Node::Root, |n| match opening.slots.get(&n)? {
-            Slot::Attached(next) => Some(*next),
-            _ => None,
-        }) {
-            Some(binding) => Some(binding.map(|n| self.original(n))?),
+        self.direct = match Strict::bind(Node::Root, |n| opening.spine.child(n)) {
+            Some(binding) => Some(binding.try_map(|n| self.original(n))?),
             None => None,
         };
         Some(())
@@ -170,10 +168,10 @@ impl Path {
                 .input
                 .keys()
                 .copied()
-                .find(|&n| self.original(n) == allocation)
+                .find(|&n| self.original(n) == Some(allocation))
         };
         let owner = role(at(pointer)?)?;
-        if self.permission(permission)? != self.expected_token(self.original(owner))? {
+        if self.permission(permission)? != self.expected_token(self.original(owner)?)? {
             return None;
         }
         let address = match at(value)? {
@@ -198,7 +196,7 @@ impl Path {
             return None;
         };
         let mut cursor = self.boundary.result?;
-        let result = self.original(cursor);
+        let result = self.original(cursor)?;
         if id(actual.provenance())? != result
             || actual.offset_bytes() != U64Interval::exact(0)
             || self.permission(*permission)? != self.expected_token(result)?
@@ -207,10 +205,10 @@ impl Path {
         }
         let mut hidden = BTreeSet::new();
         while let Slot::Attached(child) = *self.boundary.output.get(&cursor)? {
-            let node = self.original(child);
+            let node = self.original(child)?;
             if node == result
                 || !hidden.insert(node)
-                || self.slots.get(&self.original(cursor)) != Some(&self.expected_token(node)?)
+                || self.slots.get(&self.original(cursor)?) != Some(&self.expected_token(node)?)
             {
                 return None;
             }
@@ -226,12 +224,12 @@ impl Path {
         for (&(node, side), &target) in &self.boundary.after {
             let actual = self
                 .state
-                .allocation(self.original(node))?
+                .allocation(self.original(node)?)?
                 .address_content(self.range(side), self.layout.raw)?;
             let holds = match target {
                 None => actual.is_exact_null(),
                 Some(n) => {
-                    let required = self.address(self.original(n));
+                    let required = self.address(self.original(n)?);
                     match side {
                         Side::Next => actual == required,
                         Side::Previous => current_address_equality(&self.state, actual, required)?,

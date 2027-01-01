@@ -32,7 +32,8 @@ fn local_binders_avoid_actual_owners_aliases_links_and_consumed_tokens() {
             let &[a, p] = binding.parameter_slots() else {
                 panic!()
             };
-            let old = [path.root, path.member][index];
+            let role = [Node::Root, step::ITEM][index];
+            let old = path.original(role).unwrap();
             for n in 0..3 {
                 let name = AbstractAllocationId::External(u32::MAX - n);
                 let mut state = entry.clone();
@@ -49,16 +50,13 @@ fn local_binders_avoid_actual_owners_aliases_links_and_consumed_tokens() {
                         token.free_capability(),
                     ));
                 for candidate in open(&state) {
-                    assert_eq!([candidate.root, candidate.member][index], name);
+                    assert_eq!(candidate.original(role), Some(name));
+                    let width = candidate.spine.prefix().names().len()
+                        + usize::from(inverse || !candidate.spine.prefix().closed());
+                    assert_eq!(candidate.bindings.len(), width);
                     assert_eq!(
-                        BTreeSet::from([
-                            candidate.root,
-                            candidate.member,
-                            candidate.rest,
-                            candidate.selected
-                        ])
-                        .len(),
-                        4
+                        candidate.bindings.values().collect::<BTreeSet<_>>().len(),
+                        width
                     );
                     candidate.trace(abi).unwrap();
                 }
@@ -89,7 +87,9 @@ fn local_binders_avoid_actual_owners_aliases_links_and_consumed_tokens() {
                 .unwrap()
                 .record_address_content(range, path.layout.raw, path.address(ext(i)));
         }
-        let names: [_; 3] = local_names(&state, path.layout, path.forward, path.backward).unwrap();
+        let names: Vec<_> = local_names(&state, path.layout, path.forward, path.backward)
+            .take(3)
+            .collect();
         assert_eq!(names, [ext(1), ext(3), ext(6)]);
     }
 }
@@ -134,7 +134,7 @@ fn local_binders_check_every_actual_return_original_before_projection() {
                 // premise and the sibling continuation are not.
                 assert_eq!(
                     bad.envelope(abi).is_some(),
-                    *role == Node::Rest && t.outcome() == Some(true)
+                    *role == step::SUFFIX && t.outcome() == Some(true)
                 );
             }
         }
@@ -223,7 +223,7 @@ fn observed_prefix_requires_both_the_read_and_its_actual_input_on_every_physical
             rows += 1;
             let valid = |candidate: &Trace| {
                 if inverse {
-                    candidate.placement(t.occupied).is_some()
+                    candidate.placement(t.occupied()).is_some()
                 } else {
                     candidate.selection().is_some()
                 }
@@ -247,9 +247,9 @@ fn observed_prefix_requires_both_the_read_and_its_actual_input_on_every_physical
             let mut bad = t.clone();
             bad.prefix = word::Prefix::new(Node::Root);
             assert!(!valid(&bad));
-            bad.prefix.record(Node::Root, Some(Node::Selected)).unwrap();
+            bad.prefix.record(Node::Root, Some(step::ANSWER)).unwrap();
             assert!(!valid(&bad));
-            if t.next.is_some() {
+            if !inverse && t.occupied() {
                 let mut inverted = t.clone();
                 let index = |n| {
                     t.accesses
@@ -257,9 +257,7 @@ fn observed_prefix_requires_both_the_read_and_its_actual_input_on_every_physical
                         .position(|a| a.0 == (false, n, t.links[0]))
                         .unwrap()
                 };
-                inverted
-                    .accesses
-                    .swap(index(Node::Root), index(Node::Child));
+                inverted.accesses.swap(index(Node::Root), index(step::ITEM));
                 assert!(!valid(&inverted));
             }
         }

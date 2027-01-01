@@ -254,7 +254,7 @@ fn bound_rows_follow_the_submitted_leaf_and_rebuild_every_strict_continuation() 
                             && s.address.is_none_or(|a| originals.contains_key(&a)))
                 );
                 if let Some(i) = hit {
-                    assert_eq!(originals[&step::Node::Child], i);
+                    assert_eq!(originals[&step::ITEM], i);
                 }
             }
         }

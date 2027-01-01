@@ -19,9 +19,8 @@ pub(in crate::verifier) struct Path {
     slots: BTreeMap<AbstractAllocationId, AbstractPermission>,
     direct: Option<Strict<AbstractAllocationId>>,
     root: AbstractAllocationId,
-    member: AbstractAllocationId,
-    rest: AbstractAllocationId,
-    selected: AbstractAllocationId,
+    spine: Spine<step::Node>,
+    bindings: BTreeMap<step::Node, AbstractAllocationId>,
     boundary: step::Boundary,
     prototype: AbstractAllocation,
     layout: Layout,
@@ -32,12 +31,12 @@ pub(in crate::verifier) struct Path {
 // Choose local binders outside the actual entry environment. There is no
 // allocation or authority here. Both continuations use the same scope;
 // their evidence must agree on the actual input, not on a numbering rule.
-fn local_names<const N: usize>(
+fn local_names(
     entry: &ResourceState,
     layout: Layout,
     forward: ByteRange,
     backward: ByteRange,
-) -> Option<[AbstractAllocationId; N]> {
+) -> impl Iterator<Item = AbstractAllocationId> + use<> {
     let mut used: BTreeSet<_> = entry.allocations.keys().copied().collect();
     for value in entry.values.values() {
         let provenance = match value {
@@ -57,11 +56,35 @@ fn local_names<const N: usize>(
     (0..=u32::MAX)
         .rev()
         .map(AbstractAllocationId::External)
-        .filter(|name| !used.contains(name))
-        .take(N)
-        .collect::<Vec<_>>()
-        .try_into()
-        .ok()
+        .filter(move |name| !used.contains(name))
+}
+
+fn bindings(
+    entry: &ResourceState,
+    layout: Layout,
+    forward: ByteRange,
+    backward: ByteRange,
+    spine: &Spine<step::Node>,
+    separate: Option<AbstractAllocationId>,
+    root: AbstractAllocationId,
+) -> Option<BTreeMap<step::Node, AbstractAllocationId>> {
+    let mut ids = local_names(entry, layout, forward, backward);
+    let mut bound = BTreeMap::from([(step::Node::Root, root)]);
+    if let Some(item) = separate {
+        bound.insert(step::ITEM, item);
+    }
+    for &name in spine.prefix().names().iter().skip(1) {
+        if bound.insert(name, ids.next()?).is_some() {
+            return None;
+        }
+    }
+    // One potential existential return in the current algorithm, not an
+    // input application. Neither its spelling nor its existence pays an IH.
+    if separate.is_none() && !spine.prefix().closed() {
+        let result = step::Node::fresh(|n| bound.contains_key(&n))?;
+        bound.insert(result, ids.next()?);
+    }
+    Some(bound)
 }
 
 fn owners<const N: usize>(abi: &crate::VirAbiSignature) -> Option<[[usize; 2]; N]> {
@@ -231,15 +254,13 @@ pub(in crate::verifier) fn open_paths(
         let layout = layout(unit, f, d, budget).ok()?;
         let [(root, token)] = operands(unit, f, entry, &layout)?;
         let (forward, backward) = ranges(unit, &layout)?;
-        let [member, rest, selected] = local_names(entry, layout, forward, backward)?;
         let mut path = Path {
             inverse: false,
             #[cfg(test)]
             case: Some(route.guard),
             boundary,
-            member,
-            rest,
-            selected,
+            bindings: bindings(entry, layout, forward, backward, &route.spine, None, root)?,
+            spine: route.spine.clone(),
             direct: None,
             blocks: route.blocks.clone(),
             state: entry.clone(),
@@ -396,10 +417,16 @@ impl Path {
             child,
             tail,
         } = binding;
-        if self.boundary.application()?.map(|n| self.original(n))? != binding {
+        let formal = self.boundary.application()?;
+        if self.spine.child(formal.parent)? != formal.child
+            || self.spine.child(formal.child)? != formal.tail
+            || self.original(formal.parent)? != parent
+            || self.original(formal.child)? != child
+            || self.original(formal.tail)? != tail
+        {
             return None;
         }
-        let handoff = binding.handoff(self.original(self.boundary.child_operand()?))?;
+        let handoff = binding.handoff(self.original(self.boundary.child_operand()?)?)?;
         for node in [parent, child, tail] {
             if !self.matches_storage(self.state.allocation(node)?) {
                 return None;
@@ -417,7 +444,6 @@ impl Path {
             _ => None,
         });
         if parent != self.root
-            || self.member != child
             || token != self.expected_token(child)?
             || suffix != self.expected_token(tail)?
             || available.next() != Some(framed)
@@ -530,8 +556,8 @@ impl Path {
         let [a, p] = values else { return None };
         let mut node = id(self.permission(*p)?.provenance())?;
         let expected = match self.case {
-            Some(Case::Here) => self.member,
-            Some(Case::ThereHit) => self.selected,
+            Some(Case::Here) => self.original(step::ITEM)?,
+            Some(Case::ThereHit) => self.original(step::ANSWER)?,
             _ => self.root,
         };
         let AbstractValue::Pointer(pointer) = *self.state.value(*a)? else {
@@ -569,7 +595,10 @@ impl Path {
             }
         }
         if (matches!(self.case, Some(Case::Singleton | Case::LastChild))
-            || (self.case.is_none() && !hidden.contains(&self.rest)))
+            || (self.case.is_none()
+                && !self
+                    .original(step::SUFFIX)
+                    .is_some_and(|id| hidden.contains(&id))))
             && !self
                 .state
                 .allocation(node)?

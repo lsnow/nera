@@ -356,6 +356,72 @@ fn recovered_envelopes_reject_synchronized_incidence_and_child_substitutions() {
 }
 
 #[test]
+fn declared_spine_rejects_consistently_rebound_plans_and_physical_observations() {
+    use crate::predicate_logic::inductive::InductiveTerm::Parameter;
+    let v = preview(
+        "relocate",
+        include_str!("../../../../../spec/cases/modules/intrusive/relocate.nera"),
+        "rehome",
+        include_str!("../../../../../spec/cases/modules/intrusive/rehome.nera"),
+    );
+    let unit = v.validated_unit().unwrap().resolve().unwrap();
+    let Some(crate::PredicateBody::Inductive(d)) =
+        &unit.as_unit().specs.predicates()[0].representation
+    else {
+        panic!()
+    };
+    // Same field layout, observations, original slots and paths. Reorder
+    // end/prior consistently, but not in the actual validated declaration.
+    let mut other = d.as_ref().clone();
+    other.parameters.swap(1, 2);
+    other.step.children[0].swap(1, 2);
+    let relation = &mut other.step.relations[0];
+    for term in other.step.children[0].iter_mut().chain([
+        &mut other.guard.left,
+        &mut other.guard.right,
+        &mut relation.left,
+        &mut relation.right,
+    ]) {
+        if let Parameter(i @ (1 | 2)) = term {
+            *i = 3 - *i;
+        }
+    }
+    let publish = publisher(&v);
+    for name in ["relocate::take", "relocate::insert"] {
+        let f = unit
+            .runtime()
+            .functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap();
+        let verified = &v.verification().unwrap().functions()[&f.id];
+        let s = verified.summary();
+        let abi = &unit.runtime().abis.function(f.id).unwrap().signature;
+        assert!(s.delivery_profile() && publish(name, s, s));
+        let mut bad = s.clone();
+        if let Some(p) = &mut bad.extraction {
+            let shape = bad.extraction_shape.as_mut().unwrap();
+            p.plan.rebind_spines(&mut shape.segment_traces, &other);
+            shape.proof = p.clone();
+            assert!(
+                p.plan
+                    .observed_selection(&shape.segment_traces, abi, unit.runtime().memory)
+            );
+            assert!(p.plan.covers_cases(&p.exits));
+        } else {
+            let p = bad.insertion.as_mut().unwrap();
+            let shape = bad.insertion_shape.as_mut().unwrap();
+            p.plan.rebind_spines(&mut shape.segment_traces, &other);
+            shape.proof = p.clone();
+            assert!(p.plan.observed_suffix(&shape.segment_traces));
+            assert!(p.covers_suffix());
+        }
+        assert!(!bad.delivery_profile() && !publish(name, s, &bad));
+        assert!(direct_abi(&bad, abi, verified.cfg(), &mut Default::default()).is_none());
+    }
+}
+
+#[test]
 fn insertion_publication_requires_a_matching_cut_carrier_and_incidence_delta() {
     let v = preview(
         "relocate",

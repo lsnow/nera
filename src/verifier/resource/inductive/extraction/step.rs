@@ -21,14 +21,25 @@ pub enum Case {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Node {
     Root,
-    Child,
-    // The nonempty remainder, including its entire unknown tail.
-    Rest,
-    // Exists only after a successful strict-child IH. May be the old Rest
-    // head, so that old symbol is no longer usable after the call.
-    Selected,
+    Local(usize),
 }
-use Node::*;
+
+impl Node {
+    pub(super) fn fresh(mut used: impl FnMut(Self) -> bool) -> Option<Self> {
+        (0..=usize::MAX).map(Self::Local).find(|&n| !used(n))
+    }
+}
+
+// Independent item in the insertion ABI. The other historical names are
+// only for differential tests, never a domain of available binders.
+pub(super) const ITEM: Node = Node::Local(0);
+#[cfg(test)]
+pub(super) const SUFFIX: Node = Node::Local(1);
+#[cfg(test)]
+pub(super) const ANSWER: Node = Node::Local(2);
+use Node::Root;
+#[cfg(test)]
+use {ANSWER as Selected, ITEM as Child, SUFFIX as Rest};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Term {
@@ -178,6 +189,11 @@ impl Frame {
         // A predecessor is a consequence of the step that exposed this
         // operand. It is never a new question or a permission to detach.
         if forward && self.boundary.input.get(&node) == Some(&Opaque) {
+            // The one-item algorithm stops at the first interior. This is
+            // not a limit on how deeply a declaration can be instantiated.
+            if self.boundary.application().is_some() {
+                return None;
+            }
             let slot = self.slots.get_mut(&node)?;
             if *slot != Opaque {
                 return None;
@@ -218,9 +234,9 @@ impl Frame {
         if self.case.is_none() {
             let expected = match node {
                 Root if field == layout.forward => Address(Child),
-                Child if field == layout.backward => Address(Root),
-                Child if field == layout.forward && self.slots.contains_key(&Rest) => Address(Rest),
-                Rest if field == layout.backward => Address(Child),
+                ITEM if field == layout.backward => Address(Root),
+                ITEM if field == layout.forward && self.slots.contains_key(&Rest) => Address(Rest),
+                SUFFIX if field == layout.backward => Address(Child),
                 _ => return None,
             };
             return (expected == value && self.writes.insert((node, field), value).is_none())
@@ -231,8 +247,8 @@ impl Frame {
         }
         let expected = match node {
             Root if field == layout.forward => Address(Rest),
-            Rest if field == layout.backward => Address(Root),
-            Child => Null,
+            SUFFIX if field == layout.backward => Address(Root),
+            ITEM => Null,
             _ => return None,
         };
         (expected == value && self.writes.insert((node, field), value).is_none()).then_some(())
@@ -312,9 +328,12 @@ impl Frame {
                 field_access,
                 ..
             } if owner == layout.node && layout.key == Some(field_access) => {
-                (self.get(base)? == Address(Child) && !self.called && self.writes.is_empty())
+                let Address(child) = self.boundary.read(Root, true)? else {
+                    return None;
+                };
+                (self.get(base)? == Address(child) && !self.called && self.writes.is_empty())
                     .then_some(())?;
-                self.define(result, Field(Child, field))
+                self.define(result, Field(child, field))
             }
             I::Load {
                 result,
@@ -322,11 +341,14 @@ impl Frame {
                 permission,
                 access,
             } if layout.key == Some(access) => {
-                let Field(Child, field) = self.get(pointer)? else {
+                let Field(child, field) = self.get(pointer)? else {
                     return None;
                 };
-                (self.owner(permission)? == Child && !self.called && self.writes.is_empty())
-                    .then_some(())?;
+                (self.boundary.read(Root, true)? == Address(child)
+                    && self.owner(permission)? == child
+                    && !self.called
+                    && self.writes.is_empty())
+                .then_some(())?;
                 self.define(result, ChildKey(field))
             }
             I::Compare {
@@ -397,7 +419,9 @@ impl Frame {
                 right,
             } => {
                 let pair = (self.get(left)?, self.get(right)?);
-                if matches!(pair, (Address(Child), Target) | (Target, Address(Child))) {
+                if let (Address(child), Target) | (Target, Address(child)) = pair
+                    && self.boundary.read(Root, true)? == Address(child)
+                {
                     return self.define(
                         result,
                         Comparison(result.id, predicate != VirIntegerPredicate::NotEqual),

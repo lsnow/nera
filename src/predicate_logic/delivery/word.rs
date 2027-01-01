@@ -201,10 +201,10 @@ impl<T: Copy + Eq> Strict<T> {
         })
     }
 
-    pub(crate) fn map<U: Copy + Eq>(self, f: impl Fn(T) -> U) -> Option<Strict<U>> {
-        let parent = f(self.parent);
-        let child = f(self.child);
-        let tail = f(self.tail);
+    pub(crate) fn try_map<U: Copy + Eq>(self, f: impl Fn(T) -> Option<U>) -> Option<Strict<U>> {
+        let parent = f(self.parent)?;
+        let child = f(self.child)?;
+        let tail = f(self.tail)?;
         (parent != child && parent != tail && child != tail).then_some(Strict {
             parent,
             child,

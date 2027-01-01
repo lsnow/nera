@@ -33,7 +33,7 @@ pub(super) struct Traversal<K> {
 pub(super) fn prove<K: Goal>(
     unit: &ResolvedVirUnit<'_>,
     f: &VirFunction,
-    layout: &Layout,
+    (layout, definition): (&Layout, &InductiveDefinition<VirMemoryAccess>),
     (entry, mut choices): (Vec<Term>, impl Choices),
     budget: &mut LogicBudget,
     mut check_site: impl FnMut(VirLocation) -> bool,
@@ -90,9 +90,12 @@ pub(super) fn prove<K: Goal>(
                     let Some(Term::Address(result)) = frame.get(source) else {
                         return Err(error);
                     };
-                    questions
-                        .descend(source, result != step::Node::Child)
+                    let child = questions
+                        .prefix(false)
+                        .and_then(|p| p.read(step::Node::Root))
+                        .flatten()
                         .ok_or(error)?;
+                    questions.descend(source, result != child).ok_or(error)?;
                 }
                 if let I::Compare {
                     left,
@@ -109,8 +112,13 @@ pub(super) fn prove<K: Goal>(
                     && let (Some(Term::Target), Some(value)) | (Some(value), Some(Term::Target)) =
                         (frame.get(left), frame.get(right))
                 {
+                    let member = questions
+                        .prefix(false)
+                        .and_then(|p| p.read(step::Node::Root))
+                        .flatten()
+                        .ok_or(error)?;
                     let operand =
-                        selector::Operand::from_term(value, layout, unit.runtime().memory)
+                        selector::Operand::from_term(value, member, layout, unit.runtime().memory)
                             .ok_or(error)?;
                     let by = selector::Probe::comparison(
                         operand,
@@ -207,7 +215,10 @@ pub(super) fn prove<K: Goal>(
                         return Err(edge);
                     }
                     let guard = K::label(&questions).ok_or(edge)?;
+                    let prefix = questions.prefix(K::INVERSE).ok_or(edge)?;
+                    let spine = Spine::derive(definition, prefix).ok_or(edge)?;
                     routes.push(plan::Route {
+                        spine,
                         cut,
                         returned,
                         guard,

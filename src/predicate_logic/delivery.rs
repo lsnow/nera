@@ -3,6 +3,7 @@
 //! supply actual identities from the same world on both sides.
 pub(crate) mod cover;
 pub(crate) mod slots;
+pub(crate) mod spine;
 pub(crate) mod word;
 use super::LogicBudget;
 use std::collections::BTreeSet;

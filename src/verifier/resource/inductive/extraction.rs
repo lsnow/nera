@@ -3,6 +3,7 @@
 //! is a published summary; the segment equation alone never supplies slots.
 use super::*;
 use crate::predicate_logic::auxiliary::induction::{segment_shape, traversal_shape};
+use crate::predicate_logic::delivery::spine::Spine;
 use crate::{
     ResolvedVirUnit, VirAbiValue, VirBlockId, VirConstant, VirFieldId, VirFunction, VirFunctionId,
     VirInstruction as I, VirIntegerPredicate, VirInterfaceTransfer, VirLocation, VirPointerKind,
@@ -272,7 +273,7 @@ fn check_cases(
     } = walk::prove::<Case>(
         unit,
         f,
-        &layout,
+        (&layout, definition),
         (Frame::entry(), choices),
         budget,
         |_| true,

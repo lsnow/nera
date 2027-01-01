@@ -1003,7 +1003,7 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. The resource summary profile is v260;
+execution alone is not a resource proof. The resource summary profile is v261;
 providers issued under earlier profiles must be reissued. The public summary
 format is V4 and the relation kernel is v174. HIR is V71, VIR is V75, and the
 runtime dump is `runtime-vir-v29`.
@@ -1097,8 +1097,11 @@ even if a write changed the link used to reach the next node.
 root owner and a target address. It checks a nonempty, null-terminated segment
 with both link directions, all child permissions attached, an empty final slot
 and no outstanding loans. The endpoints are never removed. Each recursive call
-moves only the direct child's permission and preserves the target. The caller
-must distinguish two results by comparing the returned address with the saved
+moves only the direct child's permission and preserves the target. The
+predicate's recursive application determines that child and all its arguments.
+A declared last-node parameter must remain unchanged even when the search
+has not reached the end. A nonempty suffix alone is not evidence of what
+follows its head. The caller must distinguish two results by comparing the returned address with the saved
 root address:
 
 - A miss returns the original root with the segment intact.

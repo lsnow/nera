@@ -53,8 +53,8 @@ use std::{fmt, sync::Arc};
 pub(crate) use projection::{project, retirement_returns};
 pub use validate::SummaryValidationError;
 
-pub const SUMMARY_SCHEMA_VERSION: u32 = 260;
-pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v260";
+pub const SUMMARY_SCHEMA_VERSION: u32 = 261;
+pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v261";
 
 /// Private only. Four probes cover all occupancies of the two observed
 /// positions. Untouched subpackages never enter the physical result ABI.

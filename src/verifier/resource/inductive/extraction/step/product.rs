@@ -100,9 +100,7 @@ impl Boundary {
     fn answer(&self, hit: bool) -> Option<Node> {
         let binding = self.application()?;
         if hit {
-            [Child, Rest, Selected]
-                .into_iter()
-                .find(|n| !self.input.contains_key(n))
+            Node::fresh(|n| self.input.contains_key(&n))
         } else {
             Some(binding.child)
         }
@@ -196,7 +194,7 @@ impl Boundary {
     pub(in crate::verifier::resource::inductive::extraction) fn start(inverse: bool) -> Self {
         Self::open(&Product {
             word: vec![Root],
-            separate: inverse.then_some(Child),
+            separate: inverse.then_some(ITEM),
             open_tail: true,
         })
     }
@@ -211,11 +209,7 @@ impl Boundary {
         if self.input.get(&owner) != Some(&Opaque) || self.recursive() {
             return None;
         }
-        // Reserve a fresh formal name, skipping the independent argument
-        // if present. The last opaque operand is not open for another read.
-        let next = [Child, Rest]
-            .into_iter()
-            .find(|n| !self.input.contains_key(n))?;
+        let next = Node::fresh(|n| self.input.contains_key(&n))?;
         let slot = if present {
             self.input.insert(next, Opaque);
             self.before.insert((next, Side::Previous), Some(owner));
@@ -250,28 +244,6 @@ impl Boundary {
             premise.reveal(owner, present)?;
         }
         Some(premise)
-    }
-
-    // Rename a proposed child's root to the actual strict argument. Compare
-    // every exposed incidence until either side reaches its opaque tail.
-    // A known end is incompatible with a known successor, not with an
-    // unopened suffix. The two namespaces must not be compared by name.
-    pub(in crate::verifier::resource::inductive::extraction) fn admits_child(
-        &self,
-        candidate: &Self,
-    ) -> Option<bool> {
-        let mut parent = self.application()?.child;
-        let mut child = Root;
-        loop {
-            match (*self.input.get(&parent)?, *candidate.input.get(&child)?) {
-                (Opaque, _) | (_, Opaque) | (Empty, Empty) => return Some(true),
-                (Attached(a), Attached(b)) => {
-                    parent = a;
-                    child = b;
-                }
-                _ => return Some(false),
-            }
-        }
     }
 
     pub(in crate::verifier::resource::inductive::extraction) fn frontier(
@@ -356,23 +328,20 @@ impl Boundary {
         (result.result == Some(returned) && result.output == *slots).then_some((result, cut))
     }
 
-    fn independent(suffix: bool) -> Product {
-        let mut word = vec![Root];
-        if suffix {
-            word.push(Rest);
-        }
-        Product {
-            word,
-            separate: Some(Child),
-            open_tail: suffix,
-        }
+    fn independent(suffix: bool) -> Option<Product> {
+        let mut input = Self::start(true);
+        input.reveal(Root, suffix)?;
+        input.input.remove(&ITEM)?;
+        let mut product = input.segment_input()?;
+        product.separate = Some(ITEM);
+        Some(product)
     }
 
     // Only an input premise. Until the actual transports are known there
     // is no proposed placement, no output chain and no authorized write set.
     #[cfg(test)]
     pub(super) fn pending(suffix: bool) -> Self {
-        Self::open(&Self::independent(suffix))
+        Self::open(&Self::independent(suffix).unwrap())
     }
 
     fn open(before: &Product) -> Self {
@@ -407,9 +376,9 @@ impl Boundary {
     }
 
     pub(super) fn placement(&self, returned: Node, slots: &Slots) -> Option<(Self, Cut)> {
-        let suffix = self.input.contains_key(&Rest);
+        let suffix = matches!(self.input.get(&Root)?, Attached(_));
         let word = Self::order(returned, slots)?;
-        let cut = Cut::recover(&Self::independent(suffix).word, &[Child], &word)?;
+        let cut = Cut::recover(&Self::independent(suffix)?.word, &[ITEM], &word)?;
         let result = Self::insertion(suffix, cut)?;
         (result.output == *slots).then_some((result, cut))
     }
@@ -418,7 +387,7 @@ impl Boundary {
         suffix: bool,
         cut: Cut,
     ) -> Option<Self> {
-        let before = Self::independent(suffix);
+        let before = Self::independent(suffix)?;
         // The outer owner must survive. An opaque tail is a whole context:
         // there is no proof of a writable gap beyond it.
         if cut.left == 0
@@ -428,7 +397,7 @@ impl Boundary {
         {
             return None;
         }
-        let word = cut.join().instantiate(&[&before.word, &[Child]])?;
+        let word = cut.join().instantiate(&[&before.word, &[ITEM]])?;
         Some(Self::between(
             before,
             Product {

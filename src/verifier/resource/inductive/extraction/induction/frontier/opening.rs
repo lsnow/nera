@@ -2,6 +2,7 @@
 //! declared Step supplies the child arguments (including the predecessor);
 //! a null successor must discharge the declared Base, not just end a walk.
 use super::*;
+use crate::predicate_logic::delivery::spine::Address::{self as Point, *};
 use crate::predicate_logic::{
     LogicError, ObservationTime, TypedLogicValue,
     delivery::word::Cells,
@@ -10,16 +11,7 @@ use crate::predicate_logic::{
         evaluation::{BranchObservations, BranchValue},
     },
 };
-use Node::*;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Address {
-    At(Node),
-    End,
-    Outside,
-    Last,
-}
-use Address::*;
+type Address = Point<Node>;
 type Value = BranchValue<VirMemoryAccess, (), Address>;
 
 struct Fields {
@@ -74,6 +66,7 @@ impl BranchObservations<VirMemoryAccess, (), Address> for Fields {
 }
 
 pub(super) struct Opening {
+    pub spine: Spine<Node>,
     pub slots: BTreeMap<Node, Slot>,
     pub cells: Cells<Node>,
 }
@@ -107,38 +100,51 @@ impl Opening {
             previous: Outside,
             next: None,
         };
+        let spine = Spine::derive(definition, questions.prefix(inverse)?)?;
         let mut args = vec![view.value(End); definition.parameters.len()];
-        args[shape.root] = view.value(At(Root));
+        args[shape.root] = view.value(At(Node::Root));
         args[shape.before?] = view.value(Outside);
         if let Some(last) = shape.last {
-            // In a closed window Base equates `last` to the last Step's
-            // root. An unopened tail tells us nothing about that address.
             let (node, open) = questions.links().last()?;
             args[last] = view.value(if open { Last } else { At(node) });
         }
-        let mut slots = BTreeMap::from([(Root, Slot::Opaque)]);
+        if args
+            .iter()
+            .cloned()
+            .ne(spine.arguments(0)?.iter().map(|&a| view.value(a)))
+        {
+            return None;
+        }
+        let mut slots = BTreeMap::from([(Node::Root, Slot::Opaque)]);
         let mut cells = Cells::new();
         if inverse {
-            slots.insert(Child, Slot::Empty);
-            cells.insert((Child, Side::Previous), None);
-            cells.insert((Child, Side::Next), None);
+            slots.insert(step::ITEM, Slot::Empty);
+            cells.insert((step::ITEM, Side::Previous), None);
+            cells.insert((step::ITEM, Side::Next), None);
         }
-        let mut names = [Child, Rest].into_iter().skip(usize::from(inverse));
         let defaults = vec![None; definition.step.witnesses.len()];
-        for (owner, present) in questions.links() {
+        for (depth, (owner, present)) in questions.links().enumerate() {
             if args[shape.root] != view.value(At(owner))
                 || args[shape.end] != view.value(End)
                 || slots.get(&owner) != Some(&Slot::Opaque)
             {
                 return None;
             }
-            let next = if present { Some(names.next()?) } else { None };
+            let next = if present {
+                Some(Node::fresh(|n| slots.contains_key(&n))?)
+            } else {
+                None
+            };
             view.next = Some(next.map_or(End, At));
             let step = definition
                 .evaluate_branch(&schema, BranchId::Step, &args, &defaults, &view, budget)
                 .ok()?;
             args = step.child_arguments?;
-            if args[shape.root] != view.value(view.next?)
+            if args
+                .iter()
+                .cloned()
+                .ne(spine.arguments(depth + 1)?.iter().map(|&a| view.value(a)))
+                || args[shape.root] != view.value(view.next?)
                 || args[shape.end] != view.value(End)
                 || args[shape.before?] != view.value(At(owner))
             {
@@ -168,13 +174,19 @@ impl Opening {
             BranchId::Step => {
                 // The unexpanded operand is nonempty. Its incoming edge is
                 // known but selecting Step does not read its successor.
-                if args[shape.root] != view.value(At(Rest))
-                    || slots.get(&Rest) != Some(&Slot::Opaque)
+                let tail = *spine.prefix().names().last()?;
+                if spine.prefix().closed()
+                    || args[shape.root] != view.value(At(tail))
+                    || slots.get(&tail) != Some(&Slot::Opaque)
                 {
                     return None;
                 }
             }
         }
-        Some(Self { slots, cells })
+        Some(Self {
+            spine,
+            slots,
+            cells,
+        })
     }
 }

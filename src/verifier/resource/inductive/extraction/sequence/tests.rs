@@ -1,5 +1,5 @@
 use super::*;
-use Node::*;
+use step::{ANSWER as Selected, ITEM as Child, Node::Root, SUFFIX as Rest};
 
 #[test]
 fn observed_prefix_word_substitution_needs_real_reads_and_a_matching_child_continuation() {
@@ -23,7 +23,7 @@ fn observed_prefix_word_substitution_needs_real_reads_and_a_matching_child_conti
                 source.is_some(),
                 matches!(
                     (decision, returned),
-                    (Some(true), None) | (Some(false), Some(Child | Selected))
+                    (Some(true), None) | (Some(false), Some(step::ITEM | step::ANSWER))
                 )
             );
             if let Some(source) = source {
