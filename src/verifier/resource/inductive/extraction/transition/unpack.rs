@@ -1,6 +1,5 @@
 //! Replay the checked carrier moves, discriminator and block forwarding
 //! while the owner is suspended. Only the first elimination opens it.
-use super::super::super::step::HeadCarrier;
 use super::*;
 use crate::{SpannedVirInstruction, VirBlockTarget};
 
@@ -30,6 +29,10 @@ pub(in crate::verifier::resource::inductive::extraction) struct Forward {
 }
 
 impl Forward {
+    pub(super) fn arguments(&self) -> Option<BlockArguments<'_>> {
+        BlockArguments::new(&self.target.arguments, &self.parameters)
+    }
+
     pub(in crate::verifier::resource::inductive::extraction) fn matches(
         &self,
         site: VirLocation,
@@ -44,14 +47,13 @@ impl Forward {
             && self.parameters == block.parameters
     }
 
-    // Check the projection made by the ordinary CFG, including any framed
-    // permissions. Verification-only scalar anchors cannot carry an owner.
     pub(in crate::verifier::resource::inductive::extraction) fn transported(
         &self,
         before: &ResourceState,
         after: &ResourceState,
         renames: &[(VirValueId, VirValueId)],
         reservation: &Reservation,
+        frame: &PredicateLedger,
     ) -> Option<()> {
         if let Some((condition, truth)) = self.branch {
             let answer = if truth {
@@ -63,81 +65,13 @@ impl Forward {
                 return None;
             }
         }
-        if reservation.live(before)? != self.carrier || after.values().len() != renames.len() {
-            return None;
-        }
-        let (args, anchors) = renames.split_at_checked(self.parameters.len())?;
-        if !args.iter().copied().eq(self
-            .target
-            .arguments
-            .iter()
-            .copied()
-            .zip(self.parameters.iter().map(|p| p.id)))
-            || anchors.iter().any(|&(a, b)| {
-                a != b
-                    || !matches!(
-                        before.value(a),
-                        Some(AbstractValue::Bool(_) | AbstractValue::U64(_))
-                    )
-            })
-        {
-            return None;
-        }
-        linear(before, args).ok()?;
-        let remapper = ExpressionRemapper::new(before, renames);
-        let live = reservation.live(after)?;
-        if !args.contains(&(self.carrier, live)) {
-            return None;
-        }
-        for &(source, dest) in renames {
-            if after.value(dest)? != &remapper.value(*before.value(source)?) {
-                return None;
-            }
-        }
-        Some(())
+        let edge = self.arguments()?;
+        edge.check(before, after, renames)?;
+        frame::check_bindings(before, after, frame, &edge.coordinates)?;
+        (reservation.live(before)? == self.carrier
+            && reservation.live(after)? == edge.coordinates.unique(self.carrier)?)
+        .then_some(())
     }
-}
-
-fn project(
-    state: &ResourceState,
-    target: &VirBlockTarget,
-    block: &VirBasicBlock,
-) -> Result<ResourceState, Error> {
-    if target.block != block.id || target.arguments.len() != block.parameters.len() {
-        return Err(Error::Profile);
-    }
-    let renames: Vec<_> = target
-        .arguments
-        .iter()
-        .copied()
-        .zip(block.parameters.iter().map(|p| p.id))
-        .collect();
-    linear(state, &renames)?;
-    state.project_cfg_case(&renames).map_err(|_| Error::Profile)
-}
-
-fn linear(state: &ResourceState, renames: &[(VirValueId, VirValueId)]) -> Result<(), Error> {
-    // A frame token, even when unrelated to this result, may neither vanish
-    // nor be passed twice. No SSA fallback for a missing edge argument.
-    let mut permissions = BTreeSet::new();
-    for &(id, _) in renames {
-        if matches!(
-            state.value(id).ok_or(Error::Profile)?,
-            AbstractValue::Permission(_)
-        ) && !permissions.insert(id)
-        {
-            return Err(Error::Profile);
-        }
-    }
-    for (id, value) in state.values() {
-        if let AbstractValue::Permission(p) = value
-            && p.availability() != PermissionAvailability::Consumed
-            && !permissions.contains(id)
-        {
-            return Err(Error::Profile);
-        }
-    }
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -150,8 +84,7 @@ pub(super) fn transfer<'a>(
     blocks: &BTreeMap<VirBlockId, &'a VirBasicBlock>,
     answer: PredicateBinding,
     sites: &OutputSites,
-    result: &HeadCarrier,
-    head: &HeadCarrier,
+    reservation: &Reservation,
     budget: &mut LogicBudget,
 ) -> Result<(ResourceState, ResourceState, Elimination), Error> {
     let T::Branch {
@@ -162,6 +95,7 @@ pub(super) fn transfer<'a>(
     else {
         return Err(Error::Profile);
     };
+    let (head, result) = reservation.carriers().ok_or(Error::Profile)?;
     let removed = sites.removed.is_some();
     if current_address_equality(&state, result.pointer, head.pointer) != Some(!removed) {
         return Err(Error::Profile);
@@ -186,7 +120,14 @@ pub(super) fn transfer<'a>(
             .get(ordinal as usize)
             .ok_or(Error::Profile)?,
     );
-    state = elimination.replay_prefix(&state, memory, call, index + 1..call.instructions.len())?;
+    let mut binding;
+    (state, binding) = elimination.replay_prefix(
+        &state,
+        memory,
+        call,
+        index + 1..call.instructions.len(),
+        answer,
+    )?;
     // discriminate() checked the exact Compare and orientation. Separation
     // of two whole live objects supplies the negative answer on a hit.
     if !state.narrow_bool_value(*condition, target == then_target) {
@@ -197,16 +138,19 @@ pub(super) fn transfer<'a>(
     loop {
         charge(budget, 1 + target.arguments.len() + state.values().len())?;
         let b = *blocks.get(&target.block).ok_or(Error::Profile)?;
-        let token = AbstractValue::Permission(result.permission);
-        let mut carriers = target
-            .arguments
-            .iter()
-            .filter(|&&id| state.value(id) == Some(&token));
-        let carrier = *carriers.next().ok_or(Error::Profile)?;
-        if carriers.next().is_some() {
+        let edge = BlockArguments::to(target, b).ok_or(Error::Profile)?;
+        // Follow the definition from the result through actual moves and
+        // arguments. Equality with the token checks it, never selects it.
+        let carrier = binding.permission;
+        if reservation.live(&state) != Some(carrier)
+            || state.value(binding.pointer) != Some(&AbstractValue::Pointer(result.pointer))
+        {
             return Err(Error::Profile);
         }
-        state = project(&state, target, b)?;
+        binding = edge.coordinates.binding(binding).ok_or(Error::Profile)?;
+        let after = edge.project(&state).ok_or(Error::Profile)?;
+        frame::check_bindings(&state, &after, &state.predicates, &edge.coordinates)
+            .ok_or(Error::Profile)?;
         elimination.forward(Forward {
             site: VirLocation::Terminator {
                 function: sites.location.function(),
@@ -217,16 +161,24 @@ pub(super) fn transfer<'a>(
             parameters: b.parameters.clone(),
             carrier,
         });
+        let stop = if b.id == block {
+            ordinal as usize
+        } else {
+            b.instructions.len()
+        };
+        (state, binding) = elimination.replay_prefix(&after, memory, b, 0..stop, binding)?;
         if b.id == block {
-            state = elimination.replay_prefix(&state, memory, b, 0..ordinal as usize)?;
             break;
         }
-        state = elimination.replay_prefix(&state, memory, b, 0..b.instructions.len())?;
         let T::Jump { target: next } = &b.terminator.terminator else {
             return Err(Error::Profile);
         };
         from = b.id;
         target = next;
+    }
+    if elimination.input() != Some(binding) || reservation.live(&state) != Some(binding.permission)
+    {
+        return Err(Error::Instruction(sites.location));
     }
     let state = elimination
         .apply(state, memory, head, result)

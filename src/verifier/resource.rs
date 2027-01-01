@@ -14,6 +14,8 @@ pub(crate) use address_origin::AddressOrigin;
 mod bytes;
 mod cfg_projection;
 mod contents;
+mod coordinates;
+use coordinates::{BlockArguments, Coordinates};
 pub mod inductive;
 mod initialization;
 mod instance;

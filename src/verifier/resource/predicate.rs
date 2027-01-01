@@ -514,7 +514,8 @@ impl ResourceState {
         renames: &[(VirValueId, VirValueId)],
     ) -> PredicateLedger {
         let mut result = self.predicates.clone();
-        self.project_inductive_carriers(&mut result, remapper, renames);
+        let coordinates = Coordinates::new(renames.iter().copied());
+        self.project_inductive_carriers(&mut result, remapper, &coordinates);
         for instance in result.finite.values_mut() {
             let mut aliases = BTreeMap::new();
             // A numeric input may be passed to several block parameters.
@@ -541,9 +542,8 @@ impl ResourceState {
                 .collect();
             for resource in &mut instance.resources {
                 resource.pointer = remapper.pointer(resource.pointer);
-                resource.carrier = resource
-                    .carrier
-                    .and_then(|id| remapper.roots.get(&id).copied());
+                // Scalar expression aliases are not linear transport evidence.
+                resource.carrier = resource.carrier.and_then(|id| coordinates.unique(id));
             }
         }
         result

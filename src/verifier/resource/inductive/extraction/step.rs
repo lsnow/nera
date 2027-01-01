@@ -129,16 +129,18 @@ impl Frame {
     fn no_owners(&self) -> bool {
         !self.values.values().any(|t| matches!(t, Owner(_)))
     }
-    pub(super) fn forward(&mut self, args: &[VirValueId]) -> Option<Vec<Term>> {
-        let mut out = Vec::with_capacity(args.len());
-        for &id in args {
-            let term = self.get(id)?;
-            if matches!(term, Owner(_)) {
-                self.take(id)?;
-            }
-            out.push(term);
-        }
-        self.no_owners().then_some(out)
+    pub(super) fn forward(
+        &self,
+        target: &crate::VirBlockTarget,
+        block: &crate::VirBasicBlock,
+    ) -> Option<Vec<Term>> {
+        let edge = BlockArguments::to(target, block)?;
+        edge.coordinates.covers(
+            self.values
+                .iter()
+                .filter_map(|(&id, term)| matches!(term, Owner(_)).then_some(id)),
+        )?;
+        target.arguments.iter().map(|&id| self.get(id)).collect()
     }
 
     // Only the branch relation of each constructor is available. In

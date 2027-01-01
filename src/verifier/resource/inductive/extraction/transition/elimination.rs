@@ -33,23 +33,37 @@ impl Elimination {
         memory: &VirMemorySchema,
         block: &VirBasicBlock,
         range: std::ops::Range<usize>,
-    ) -> Result<ResourceState, Error> {
+        mut binding: PredicateBinding,
+    ) -> Result<(ResourceState, PredicateBinding), Error> {
         let code = block
             .instructions
             .get(range.clone())
             .ok_or(Error::Profile)?;
         let state = unpack::execute(input, memory, code)?;
-        self.prefix.extend(range.zip(code).map(|(i, op)| {
-            Action::Instruction(Box::new((
-                VirLocation::Instruction {
-                    function: self.sites.location.function(),
-                    block: block.id,
-                    ordinal: i as u64,
-                },
+        for (i, op) in range.zip(code) {
+            let site = VirLocation::Instruction {
+                function: self.sites.location.function(),
+                block: block.id,
+                ordinal: i as u64,
+            };
+            if let I::PermissionMove { source, result } = op.instruction {
+                binding = binding
+                    .moved(source, result)
+                    .ok_or(Error::Instruction(site))?;
+            }
+            self.prefix.push(Action::Instruction(Box::new((
+                site,
                 op.instruction.clone(),
-            )))
-        }));
-        Ok(state)
+            ))));
+        }
+        Ok((state, binding))
+    }
+
+    pub(super) fn edges(&self) -> impl Iterator<Item = &unpack::Forward> {
+        self.prefix.iter().filter_map(|action| match action {
+            Action::Edge(edge) => Some(edge),
+            Action::Instruction(_) => None,
+        })
     }
 
     pub(super) fn forward(&mut self, edge: unpack::Forward) {
@@ -87,6 +101,19 @@ impl Elimination {
         (0..self.prefix.len())
             .filter_map(|i| self.instruction(i).cloned())
             .collect()
+    }
+
+    pub(super) fn input(&self) -> Option<PredicateBinding> {
+        match (self.sites.removed, &self.op.instruction) {
+            (Some(member), I::PermissionDetach { parent, .. }) if *parent == member.permission => {
+                Some(member)
+            }
+            (None, I::PermissionMove { source, .. }) => Some(PredicateBinding {
+                pointer: self.sites.root.pointer,
+                permission: *source,
+            }),
+            _ => None,
+        }
     }
 
     // The constructor proof supplies the two original carriers. On a miss
@@ -242,12 +269,7 @@ impl Elimination {
         if site != self.sites.location || op != &self.op.instruction {
             return None;
         }
-        let token = match *op {
-            I::PermissionMove { source, .. } => source,
-            I::PermissionDetach { parent, .. } => parent,
-            _ => return None,
-        };
-        if reservation.live(&state)? != token {
+        if reservation.live(&state)? != self.input()?.permission {
             return None;
         }
         let (head, returned) = reservation.carriers()?;

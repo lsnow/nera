@@ -67,6 +67,65 @@ fn explicit_position_premises_cover_the_product_without_encoding_a_move() {
 }
 
 #[test]
+fn block_coordinates_check_live_tree_arguments_before_projection_can_erase_them() {
+    let preview = session().verify("garden").unwrap();
+    let runtime = preview.validated_unit().unwrap().runtime();
+    let f = runtime
+        .functions
+        .iter()
+        .find(|f| f.name == "nursery::graft")
+        .unwrap();
+    let cfg = preview.verification().unwrap().functions()[&f.id].cfg();
+    let entry = f.blocks.iter().find(|b| b.id == f.entry).unwrap();
+    let T::Branch {
+        then_target,
+        else_target,
+        ..
+    } = &entry.terminator.terminator
+    else {
+        panic!()
+    };
+    let cases = cfg.block(f.entry).unwrap().exit_conditional_state().cases();
+    assert_eq!(cases.len(), 4);
+    for target in [then_target, else_target] {
+        let block = f.blocks.iter().find(|b| b.id == target.block).unwrap();
+        let pairs: Vec<_> = target
+            .arguments
+            .iter()
+            .zip(&block.parameters)
+            .map(|(&a, b)| (a, b.id))
+            .collect();
+        for state in cases {
+            let valid = state.project_linear_edge(target, block).unwrap();
+            assert_eq!(valid, state.project_cfg_case(&pairs).unwrap());
+            let mut extra = state.clone();
+            let token = target
+                .arguments
+                .iter()
+                .find_map(|&a| match state.value(a)? {
+                    AbstractValue::Permission(p)
+                        if p.availability() == PermissionAvailability::Available =>
+                    {
+                        Some(*p)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let alias = VirValueId::new(90000);
+            extra
+                .define_value(alias, AbstractValue::Permission(token))
+                .unwrap();
+            assert_eq!(extra.project_cfg_case(&pairs).unwrap(), valid);
+            assert!(extra.project_linear_edge(target, block).is_none());
+            *extra.value_mut(alias).unwrap() = AbstractValue::Permission(
+                token.with_availability(PermissionAvailability::Consumed),
+            );
+            assert_eq!(extra.project_linear_edge(target, block).unwrap(), valid);
+        }
+    }
+}
+
+#[test]
 fn frozen_frontier_rejects_reassigning_the_same_fresh_stamps_to_other_originals() {
     let preview = session().verify("garden").unwrap();
     let runtime = preview.validated_unit().unwrap().runtime();

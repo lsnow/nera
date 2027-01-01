@@ -10,6 +10,7 @@ mod delivery;
 pub(crate) use delivery::check_delivery;
 mod elimination;
 pub(super) use elimination::Elimination;
+pub(super) mod frame;
 mod reservation;
 pub(super) use reservation::Reservation;
 mod insert;
@@ -426,9 +427,9 @@ pub(super) fn transfer_with(
             )
             .ok_or(Error::Profile)?;
         apply_stores(&mut out, runtime.memory, &bound, body, stores)?;
-        let (sites, branch, result) = match selected {
-            Some(i) => (hit_sites.clone(), hit, step_of(path[i])?),
-            None => (miss_sites.clone(), miss, head),
+        let (sites, branch) = match selected {
+            Some(_) => (hit_sites.clone(), hit),
+            None => (miss_sites.clone(), miss),
         };
         // Withdraw the complete package before crossing SSA edges. All returned
         // bindings are derived from these original reservations, not the raw test.
@@ -443,8 +444,7 @@ pub(super) fn transfer_with(
             &blocks,
             answer,
             &sites,
-            &result.carrier,
-            &head.carrier,
+            &reservation,
             budget,
         )?;
         // Only the selected chain was withdrawn. Capture the actual projected

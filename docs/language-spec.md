@@ -1003,7 +1003,7 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. The resource summary profile is v258;
+execution alone is not a resource proof. The resource summary profile is v260;
 providers issued under earlier profiles must be reissued. The public summary
 format is V4 and the relation kernel is v174. HIR is V71, VIR is V75, and the
 runtime dump is `runtime-vir-v29`.
@@ -1192,6 +1192,18 @@ at the destination do not justify changing the source binding. The first
 root move on a miss, or the first root detach on a hit, rebuilds the closed
 list from the records withdrawn at the call. The predicted state is used only
 for comparison. A hit also produces a single-use receipt for the member.
+
+Across a control-flow edge, a required binding must have exactly one destination
+among the actual block arguments. An ordinary scalar can be passed more than
+once. Passing a sealed permission twice does not let either destination reopen
+the package. A spent permission left by an earlier move cannot stand in for
+the current binding, even if their abstract values are identical.
+
+For example, while the caller handles `take(left,key)`, a separate closed
+`right` list keeps both its root pointer binding and its reserved permission.
+Neither may be dropped or duplicated on the way to the next block. The hidden
+nodes remain attached and cannot be used independently. Copying an address
+does not copy the permission.
 
 The detached member must be freed or passed to matching insertion before an
 unrelated call. A key is neither a membership token nor a guarantee of uniqueness.

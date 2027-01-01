@@ -224,8 +224,8 @@ pub(super) fn prove<K: Goal>(
             // Observe the actual answer, not an ordinal into proposed exits.
             visit(&questions, &frame, block, layout)?;
             charge(budget, target.arguments.len())?;
-            args = frame.forward(&target.arguments).ok_or(edge)?;
             block = *blocks.get(&target.block).ok_or(edge)?;
+            args = frame.forward(target, block).ok_or(edge)?;
         }
     }
     if covered.len() != blocks.len() {

@@ -55,13 +55,7 @@ impl Route {
         }
     }
     pub(super) fn edge(&mut self, target: &crate::VirBlockTarget, b: &VirBasicBlock) -> Option<()> {
-        let renames = target
-            .arguments
-            .iter()
-            .zip(&b.parameters)
-            .map(|(a, v)| (*a, v.id))
-            .collect::<Vec<_>>();
-        *self.state_mut() = self.state().project_cfg_case(&renames).ok()?;
+        *self.state_mut() = self.state().project_linear_edge(target, b)?;
         Some(())
     }
     pub(super) fn export(&self, values: &[VirValueId]) -> Option<BTreeSet<AbstractAllocationId>> {

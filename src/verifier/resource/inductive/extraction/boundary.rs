@@ -145,7 +145,8 @@ impl ResourceState {
         let Some(Obligation::Pending(p, 0)) = &after.predicates.extraction else {
             return None;
         };
-        after.delivery_continuation(p.holder)?;
+        let expected = after.delivery_continuation(p.holder)?;
+        transition::frame::continuation(after, &p.projected_frame, expected, &p.elimination)?;
         p.reservation
             .matches_call(p.holder, self, input, after, answer, returned)?;
         Some(p.holder)
@@ -207,7 +208,7 @@ impl ResourceState {
         {
             return None;
         }
-        edge.transported(self, after, renames, &p.reservation)?;
+        edge.transported(self, after, renames, &p.reservation, &p.projected_frame)?;
         after.predicates.extraction = Some(Obligation::Pending(Arc::clone(p), next + 1));
         Some(())
     }

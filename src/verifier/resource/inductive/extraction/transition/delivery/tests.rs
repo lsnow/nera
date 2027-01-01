@@ -275,6 +275,56 @@ fn check_routes(source: &str, expected: &[usize]) {
         ghost.id = InductiveInstanceId(u64::MAX);
         extra.predicates.sealed_inductive.insert(ghost.id, ghost);
         assert!(check(before, &extra, part, w, &mut LogicBudget::default()).is_err());
+        if after.pending_result().is_some()
+            && let Some((&other, node)) = after.predicates.inductive.first_key_value()
+        {
+            // Hold the selected segment, diagnostic row and suspended state
+            // fixed. Only change the *other* list in the continuation.
+            let tail = step_of(node).unwrap().tail;
+            for fault in 0..6 {
+                let mut damaged = after.clone();
+                let Some(Obligation::Pending(p, _)) = &mut damaged.predicates.extraction else {
+                    unreachable!()
+                };
+                let expected = std::sync::Arc::make_mut(p).prediction_mut();
+                let frame = expected.predicates.inductive.get_mut(&other).unwrap();
+                let step = frame.construction.step_mut().unwrap();
+                let binding = step.binding.unwrap();
+                match fault {
+                    0 => step.binding = None,
+                    1 => frame.stale = true,
+                    2 => frame.id = tail,
+                    3 => expected
+                        .predicates
+                        .sealed_inductive
+                        .get_mut(&tail)
+                        .unwrap()
+                        .arguments
+                        .clear(),
+                    4 => {
+                        *expected.value_mut(binding.permission).unwrap() =
+                            AbstractValue::Permission(step_of(node).unwrap().permission)
+                    }
+                    _ => {
+                        let alias = VirValueId::new(9900);
+                        step.binding.as_mut().unwrap().permission = alias;
+                        expected
+                            .define_value(alias, *expected.value(binding.permission).unwrap())
+                            .unwrap();
+                    }
+                }
+                assert!(
+                    check(before, &damaged, part, w, &mut LogicBudget::default()).is_err(),
+                    "frame delivery {fault}"
+                );
+                assert!(
+                    !crate::verifier::summary::transition::matches_instance(
+                        body, before, &damaged, arguments, results, w
+                    ),
+                    "frame substitution {fault}"
+                );
+            }
+        }
         if let Some(Obligation::Detached(holder, _)) = before.predicates.extraction {
             let new = word(after, root, || Ok(())).unwrap();
             let maps = |post: &ResourceState| {

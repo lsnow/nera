@@ -316,6 +316,9 @@ match does. Comparing `addr` with `h` selects the branch but does not recover
 the list. On a hit, `detach_owner(answer,h)` recovers the remaining list.
 The client can then move `answer` into `item` and pass it to `insert` once.
 The verifier follows the result permission through every intervening jump.
+It also checks that the untouched `right` list keeps its original root and
+reserved permission. The hit branch can therefore insert into that same list,
+while the miss branch can destroy it intact.
 
 The [sequence checks](../tests/intrusive/sequence.rs) also verify the first
 matching interior node, the order of the remaining list and insertion after

@@ -44,8 +44,14 @@ All notable changes to the public Nera preview are documented here.
 - Track the intact result through each branch and jump, including empty
   blocks. Unpacking rebuilds the list from the records removed at the call
   rather than installing a predicted result.
+- Check ownership transfers across blocks using the actual arguments. A
+  sealed permission passed twice can no longer reopen a package through the
+  first destination. List and tree proofs reject omitted live permissions
+  before projecting the destination state.
+- Preserve the root binding and hidden nodes of each untouched list while
+  the caller handles a search result.
 - Restored compatibility with Rust 1.88. Updated HIR to v71, VIR to v75,
-  public summaries to V4 and resource summaries to v258. Providers must be
+  public summaries to V4 and resource summaries to v260. Providers must be
   reissued. The runtime ABI is unchanged.
 
 - Added optional `verifier::proof` APIs for checking typed derivations,

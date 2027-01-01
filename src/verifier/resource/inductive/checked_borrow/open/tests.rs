@@ -224,7 +224,9 @@ fn branch_projection_requires_unique_live_reference_bindings() {
     let (state, action) = opened();
     let original = state.predicates.inductive[&action.holder].clone();
     let mut same = original.clone();
-    project(&state, &mut same, Some);
+    let identities = || state.values().keys().map(|&id| (id, id));
+    let exact = Coordinates::new(identities());
+    project(&state, &mut same, &exact);
     assert_eq!(same, original);
     let Construction::BorrowedTail(view) = &original.construction else {
         panic!()
@@ -232,7 +234,12 @@ fn branch_projection_requires_unique_live_reference_bindings() {
     let binding = view.opened.as_ref().unwrap().binding;
     for missing in [binding.pointer, binding.permission] {
         let mut bad = original.clone();
-        project(&state, &mut bad, |id| (id != missing).then_some(id));
+        let partial = Coordinates::new(identities().filter(|&(id, _)| id != missing));
+        project(&state, &mut bad, &partial);
+        assert!(bad.stale);
+        let duplicate = Coordinates::new(identities().chain([(missing, VirValueId::new(98000))]));
+        let mut bad = original.clone();
+        project(&state, &mut bad, &duplicate);
         assert!(bad.stale);
     }
     let mut stale = state.clone();
@@ -241,6 +248,6 @@ fn branch_projection_requires_unique_live_reference_bindings() {
         .unwrap()
         .set_activity(LoanActivity::Ended);
     let mut bad = original.clone();
-    project(&stale, &mut bad, Some);
+    project(&stale, &mut bad, &exact);
     assert!(bad.stale);
 }

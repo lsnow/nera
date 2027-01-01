@@ -223,30 +223,14 @@ impl ResourceState {
         &self,
         ledger: &mut PredicateLedger,
         remapper: &ExpressionRemapper,
-        renames: &[(VirValueId, VirValueId)],
+        coordinates: &Coordinates,
     ) {
-        let mut sources = BTreeMap::new();
-        let mut targets = BTreeMap::new();
-        for &(source, target) in renames {
-            sources
-                .entry(source)
-                .and_modify(|entry| *entry = None)
-                .or_insert(Some(target));
-            *targets.entry(target).or_insert(0usize) += 1;
-        }
-        let unique = |source: VirValueId| {
-            sources
-                .get(&source)
-                .copied()
-                .flatten()
-                .filter(|target| targets.get(target) == Some(&1))
-        };
         for parent in ledger
             .inductive
             .values_mut()
             .chain(ledger.sealed_inductive.values_mut())
         {
-            super::checked_borrow::open::project(self, parent, unique);
+            super::checked_borrow::open::project(self, parent, coordinates);
             // Project only the authenticated result SSA, never search for
             // an address-equal replacement. The original binding must still
             // pass all carrier checks below, including unique permission flow.
@@ -254,7 +238,7 @@ impl ResourceState {
                 step.returned_root = step
                     .returned_root
                     .filter(|id| self.value(*id) == Some(&AbstractValue::Pointer(step.pointer)))
-                    .and_then(unique);
+                    .and_then(|id| coordinates.unique(id));
                 step.returned_root
             });
             let opened_permission = match &parent.construction {
@@ -289,14 +273,14 @@ impl ResourceState {
                 {
                     return None;
                 }
-                Some(PredicateBinding {
-                    pointer: if sources.contains_key(&binding.pointer) {
-                        unique(binding.pointer)?
-                    } else {
-                        returned?
-                    },
-                    permission: unique(binding.permission)?,
-                })
+                if coordinates.mentions(binding.pointer) {
+                    coordinates.binding(binding)
+                } else {
+                    Some(PredicateBinding {
+                        pointer: returned?,
+                        permission: coordinates.unique(binding.permission)?,
+                    })
+                }
             });
             head.pointer = remapper.pointer(head.pointer);
         }

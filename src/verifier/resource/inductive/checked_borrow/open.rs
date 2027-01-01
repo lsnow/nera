@@ -168,7 +168,7 @@ impl ResourceState {
 pub(in crate::verifier::resource::inductive) fn project(
     state: &ResourceState,
     parent: &mut InductiveInstance,
-    unique: impl Fn(VirValueId) -> Option<VirValueId>,
+    coordinates: &Coordinates,
 ) {
     let Construction::BorrowedTail(view) = &parent.construction else {
         return;
@@ -178,10 +178,7 @@ pub(in crate::verifier::resource::inductive) fn project(
     let binding = (|| {
         check_view(state, parent, view, opened.binding, &mut budget).ok()?;
         opaque::tail::check(state, &reservation(parent).ok()?, &mut budget).ok()?;
-        Some(PredicateBinding {
-            pointer: unique(opened.binding.pointer)?,
-            permission: unique(opened.binding.permission)?,
-        })
+        coordinates.binding(opened.binding)
     })();
     let Construction::BorrowedTail(view) = &mut parent.construction else {
         unreachable!()

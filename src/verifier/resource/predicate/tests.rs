@@ -828,7 +828,31 @@ fn cfg_renames_and_duplicate_slots_cannot_copy_a_sealed_token() {
         ])
         .unwrap();
     assert!(reopen_carrier(&projected, 9, 30, 31).is_err());
-    let opened = reopen_carrier(&projected, 9, 20, 21).unwrap().output;
+    assert!(reopen_carrier(&projected, 9, 20, 21).is_err());
+    assert_eq!(
+        projected.check_predicate_boundary(&[]),
+        Err(PredicateError::OutstandingCleanup)
+    );
+    // A repeated raw view is fine when the permission has one destination.
+    // Keep the identical spent history at 31, but not as a second use of 1.
+    let mut history = closed.clone();
+    history
+        .define_value(
+            VirValueId::new(11),
+            *closed.value(VirValueId::new(1)).unwrap(),
+        )
+        .unwrap();
+    let unique = history
+        .project_cfg_case(&[
+            (VirValueId::new(0), VirValueId::new(20)),
+            (VirValueId::new(1), VirValueId::new(21)),
+            (VirValueId::new(0), VirValueId::new(30)),
+            (VirValueId::new(11), VirValueId::new(31)),
+        ])
+        .unwrap();
+    assert_eq!(unique.values(), projected.values());
+    assert!(reopen_carrier(&unique, 9, 30, 31).is_err());
+    let opened = reopen_carrier(&unique, 9, 20, 21).unwrap().output;
     assert!(reopen_carrier(&opened, 10, 30, 31).is_err());
     let mut dropped = closed.project_cfg_case(&[]).unwrap();
     dropped

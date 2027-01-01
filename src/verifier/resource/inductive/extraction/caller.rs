@@ -329,10 +329,8 @@ pub(super) fn discriminate(
             } => (),
             // Until the discriminator, a move only changes the SSA carrier
             // of the unopened result. No other live permission may substitute.
-            I::PermissionMove { source, result }
-                if raw.is_none() && source == answer.permission =>
-            {
-                answer.permission = result.id;
+            I::PermissionMove { source, result } if raw.is_none() => {
+                answer = answer.moved(source, result).ok_or(fail)?;
             }
             I::RawAddress {
                 result,
@@ -406,23 +404,10 @@ pub(super) fn first_use(
         if !seen.insert(b.id) {
             return Err(edge);
         }
-        let forward = |id| {
-            let mut ids = target
-                .arguments
-                .iter()
-                .zip(&b.parameters)
-                .filter(|(arg, _)| **arg == id)
-                .map(|(_, p)| p.id);
-            let value = ids.next().ok_or(edge)?;
-            if ids.next().is_some() {
-                return Err(edge);
-            }
-            Ok(value)
-        };
-        answer.pointer = forward(answer.pointer)?;
-        answer.permission = forward(answer.permission)?;
+        let coords = BlockArguments::to(target, b).ok_or(edge)?.coordinates;
+        answer = coords.binding(answer).ok_or(edge)?;
         if hit {
-            old = forward(old)?;
+            old = coords.unique(old).ok_or(edge)?;
         }
         for (i, op) in b.instructions.iter().enumerate() {
             charge(budget, 1)?;
@@ -455,17 +440,17 @@ pub(super) fn first_use(
                 }
                 // Only a miss eliminates by moving the root. On a hit the
                 // member still carries the root through every such move.
-                I::PermissionMove { source, result } if hit && source == answer.permission => {
-                    answer.permission = result.id;
-                }
-                I::PermissionMove { source, result } if !hit && source == answer.permission => {
+                I::PermissionMove { source, result } => {
+                    answer = answer
+                        .moved(source, result)
+                        .ok_or(Error::Instruction(site))?;
+                    if hit {
+                        continue;
+                    }
                     return Ok((
                         OutputSites {
                             location: site,
-                            root: PredicateBinding {
-                                permission: result.id,
-                                ..answer
-                            },
+                            root: answer,
                             removed: None,
                         },
                         seen,
