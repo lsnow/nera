@@ -3,12 +3,14 @@
 //! root, or with the returned slot mistaken for an ordinary field, escapes.
 use super::*;
 use crate::VirBasicBlock;
+use crate::predicate_logic::delivery::word::Delivery;
 use crate::verifier::inductive::boundary::caller::factory;
 use decomposition::{DecompositionRequest, check_path};
 use step::Node;
 mod delivery;
 pub(crate) use delivery::check_delivery;
 mod elimination;
+mod exposure;
 pub(super) use elimination::Elimination;
 pub(super) mod frame;
 mod reservation;
@@ -376,8 +378,8 @@ pub(super) fn transfer_with(
     if input.value(old) != Some(&AbstractValue::Pointer(head.pointer)) {
         return Err(Error::Instruction(compare));
     }
-    let miss_arm = caller::first_use(function, &blocks, miss, forwarded, old, false, budget)?;
-    let hit_arm = caller::first_use(function, &blocks, hit, forwarded, old, true, budget)?;
+    let miss_arm = caller::first_use(function, &blocks, miss, forwarded, None, budget)?;
+    let hit_arm = caller::first_use(function, &blocks, hit, forwarded, Some(old), budget)?;
     check_suspension(unit, call, [&miss_arm, &hit_arm])?;
     let (miss_sites, hit_sites) = (miss_arm.0, hit_arm.0);
     let plan = obtain(body, &root.definition.body, budget)?;
@@ -400,7 +402,7 @@ pub(super) fn transfer_with(
     for cell in selectors {
         let plan::Selection {
             evidence,
-            selected,
+            delivery,
             stores,
             local,
             start,
@@ -427,6 +429,7 @@ pub(super) fn transfer_with(
             )
             .ok_or(Error::Profile)?;
         apply_stores(&mut out, runtime.memory, &bound, body, stores)?;
+        let selected = delivery.envelope(path.len()).ok_or(Error::Profile)?;
         let (sites, branch) = match selected {
             Some(_) => (hit_sites.clone(), hit),
             None => (miss_sites.clone(), miss),
@@ -434,7 +437,7 @@ pub(super) fn transfer_with(
         // Withdraw the complete package before crossing SSA edges. All returned
         // bindings are derived from these original reservations, not the raw test.
         let originals = product::Product::bind(input, &path, None)?;
-        let reservation = Reservation::new(originals.withdraw(&mut out, holder)?, selected);
+        let reservation = Reservation::new(originals.withdraw(&mut out, holder)?, delivery);
         let (suspended, mut out, elimination) = unpack::transfer(
             out,
             runtime.memory,
@@ -450,37 +453,13 @@ pub(super) fn transfer_with(
         // Only the selected chain was withdrawn. Capture the actual projected
         // reservations of every other package before reinstalling this one.
         let projected_frame = out.predicates.clone();
-        #[cfg(test)]
-        let mut reference = out.clone();
         let instance = originals.install(
             &mut out,
-            selected,
+            delivery,
             (holder, sites.root),
             sites.removed.map(|b| (removed, b)),
             budget,
         )?;
-        #[cfg(test)]
-        {
-            let base = originals.base().unwrap();
-            assert!(
-                reference
-                    .predicates
-                    .sealed_inductive
-                    .insert(base.id, base.clone())
-                    .is_none()
-            );
-            legacy_rebuild(
-                &mut reference,
-                &path,
-                selected,
-                &sites,
-                holder,
-                removed,
-                &mut LogicBudget::default(),
-            )
-            .unwrap();
-            assert_eq!(reference, out);
-        }
         let current = audited_spine(
             &out,
             DecompositionRequest {
@@ -501,7 +480,7 @@ pub(super) fn transfer_with(
         };
         originals.verify(
             product::Product::bind(&out, &current, separate)?,
-            selected,
+            delivery,
             budget,
         )?;
         let T::Branch { then_target, .. } = &b.terminator.terminator else {
@@ -659,105 +638,6 @@ fn apply_stores(
         };
         store::apply(state, memory, pair, h.pointer, h.permission, address)
             .ok_or(Error::Profile)?;
-    }
-    Ok(())
-}
-
-// Reissue the prefix through the right neighbour. Below it keep the old
-// suffix identities and Base. Its first edge now belongs to a fresh parent.
-#[cfg(test)]
-fn legacy_rebuild(
-    out: &mut ResourceState,
-    path: &[&InductiveInstance],
-    selected: Option<usize>,
-    sites: &OutputSites,
-    holder: PredicateHolder,
-    removed: PredicateHolder,
-    budget: &mut LogicBudget,
-) -> Result<(), Error> {
-    let profile = traversal_shape(&path[0].definition.body).ok_or(Error::Profile)?;
-    let before = profile.before.ok_or(Error::Profile)?;
-    let mut parent = None;
-    let mut previous = None;
-    let mut chain = Vec::new();
-    for (i, old) in path.iter().enumerate() {
-        charge(budget, 1)?;
-        let mut record = (*old).clone();
-        if let Some(x) = selected {
-            if i == x {
-                let h = record.construction.step_mut().ok_or(Error::Profile)?;
-                h.attached_to = None;
-                h.binding = Some(sites.removed.ok_or(Error::Profile)?);
-                record.folded = false;
-                relink::record_reassignment(out, removed, record).map_err(resource)?;
-                continue;
-            }
-            if i <= x + 1 {
-                record.id = out.fresh_inductive_id().map_err(resource)?;
-            }
-            if i == x - 1 && !record.witnesses.is_empty() {
-                let [w] = record.witnesses.as_mut_slice() else {
-                    return Err(Error::Profile);
-                };
-                *w = path[x + 1].arguments[profile.root].clone();
-            }
-            if i == x + 1 {
-                record.arguments[before] = path[x - 1].arguments[profile.root].clone();
-            }
-        }
-        let h = record.construction.step_mut().ok_or(Error::Profile)?;
-        h.attached_to = parent;
-        h.binding = parent.is_none().then_some(sites.root);
-        parent = Some(record.id);
-        if let Some(mut p) = previous.replace(record) {
-            p.construction.step_mut().ok_or(Error::Profile)?.tail = parent.ok_or(Error::Profile)?;
-            chain.push(p);
-        }
-    }
-    chain.push(previous.ok_or(Error::Profile)?);
-    if let Some(index) = selected
-        && matches!(
-            step_of(path[0])?.allocation,
-            AbstractAllocationId::SummaryInstance { .. }
-        )
-    {
-        // Issue the residual order from the authenticated *old* spine minus
-        // exactly the selected item. No fresh or reassigned physical IDs.
-        if chain.len() + 1 != path.len() {
-            return Err(Error::Profile);
-        }
-        let order = path
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != index)
-            .zip(&chain)
-            .map(|((_, r), new)| {
-                let old = step_of(r)?;
-                let actual = step_of(new)?;
-                if old.allocation != actual.allocation
-                    || old.pointer != actual.pointer
-                    || old.permission != actual.permission
-                {
-                    return Err(Error::Profile);
-                }
-                Ok((new.id, old.allocation, actual.tail))
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
-        chain[0]
-            .construction
-            .step_mut()
-            .ok_or(Error::Profile)?
-            .residual = Some(std::sync::Arc::new(Residual(order)));
-    }
-    for (i, record) in chain.into_iter().enumerate() {
-        let existing = if i == 0 {
-            out.predicates.inductive.insert(holder, record)
-        } else {
-            out.predicates.sealed_inductive.insert(record.id, record)
-        };
-        if existing.is_some() {
-            return Err(Error::Profile);
-        }
     }
     Ok(())
 }

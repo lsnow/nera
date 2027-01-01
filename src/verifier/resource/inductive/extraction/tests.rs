@@ -193,9 +193,22 @@ fn bound_rows_follow_the_submitted_leaf_and_rebuild_every_strict_continuation() 
             |_, _, _, _| Ok(()),
         )
         .unwrap();
-        // The parent world is not the call block's case ordinal. Compare
-        // the joint assignment against the historical five-name oracle.
+        // The parent world is not the call block's case ordinal. Check the
+        // actual evidence even when the recursive hit is the first row.
         let exits = order.map(|i| labels[i]);
+        if exits
+            == [
+                Case::ThereHit,
+                Case::Singleton,
+                Case::LastChild,
+                Case::Here,
+                Case::ThereMiss,
+            ]
+        {
+            assert_eq!(proof.child_evidence(0, true), Some(vec![0, 3]));
+            assert_eq!(proof.child_evidence(4, false), Some(vec![2, 4]));
+            assert_eq!(proof.child_evidence(3, true), None);
+        }
         for (parent, &label) in exits.iter().enumerate() {
             for detached in [false, true] {
                 let expected = (label
@@ -355,7 +368,7 @@ fn frozen_routes_stop_at_the_first_defined_match_and_retain_the_body_budget() {
             let last = hit.unwrap_or(n.saturating_sub(2));
             assert_eq!(tested, (1..=last).collect::<Vec<_>>());
             assert_eq!(start - b.remaining(), last);
-            assert_eq!(actual.selected, hit);
+            assert_eq!(actual.delivery.envelope(n), Some(hit));
             assert_eq!(actual.stores.len(), if hit.is_some() { 4 } else { 0 });
             let expected = match (n, hit) {
                 (1, _) => Case::Singleton,

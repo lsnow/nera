@@ -67,6 +67,45 @@ fn explicit_position_premises_cover_the_product_without_encoding_a_move() {
 }
 
 #[test]
+fn declared_backlink_and_endpoint_follow_the_child_substitution() {
+    use crate::predicate_logic::delivery::slots::Branch;
+    use InductiveTerm::Parameter;
+    let preview = session().verify("garden").unwrap();
+    let unit = preview.validated_unit().unwrap().as_unit();
+    let Some(crate::PredicateBody::Inductive(body)) = &unit.specs.predicates()[0].representation
+    else {
+        panic!()
+    };
+    let compile = |d: &InductiveDefinition<VirMemoryAccess>| {
+        Branch::compile(
+            d,
+            &crate::vir::inductive_schema::Schema(&unit.memory),
+            &mut Default::default(),
+        )
+    };
+    let initial = compile(body).unwrap();
+    assert_eq!(initial.application(4, 8, 9), [4, 8, 9]);
+    let mut d = body.as_ref().clone();
+    d.parameters.swap(1, 2);
+    d.guard.right = Parameter(2);
+    d.step.relations[0].right = Parameter(1);
+    for child in &mut d.step.children {
+        child[1] = Parameter(0);
+        child[2] = Parameter(2);
+    }
+    let changed = compile(&d).unwrap();
+    assert_eq!(initial.backlink, changed.backlink);
+    assert_eq!(changed.application(4, 8, 9), [4, 9, 8]);
+    for i in 0..d.step.children.len() {
+        for j in 1..=2 {
+            let mut bad = d.clone();
+            bad.step.children[i][j] = Parameter(1);
+            assert!(compile(&bad).is_none());
+        }
+    }
+}
+
+#[test]
 fn block_coordinates_check_live_tree_arguments_before_projection_can_erase_them() {
     let preview = session().verify("garden").unwrap();
     let runtime = preview.validated_unit().unwrap().runtime();
@@ -231,11 +270,7 @@ fn graft_rebinds_only_the_changed_frontier_and_never_publishes_a_partial_transit
     assert!(s.segment_exit().is_none());
     assert_eq!(proof.exits.len(), 4);
     for (frontier, (occupied, _)) in proof.frontiers.iter().zip(&proof.exits) {
-        assert_eq!(
-            frontier.relocation().is_some(),
-            crate::predicate_logic::delivery::slots::fill(occupied.map(|v| v.then_some(())))
-                .is_some()
-        );
+        assert_eq!(frontier.relocation().is_some(), *occupied == [true, false]);
     }
     assert_eq!(graft.cfg().returns().len(), 4);
     for case in 0..11 {
@@ -304,7 +339,7 @@ fn graft_rebinds_only_the_changed_frontier_and_never_publishes_a_partial_transit
     let leaf = child(c);
     let sibling = child(b);
     let mut cost = LogicBudget::default();
-    let accepted = apply(before, &unit, *function, args, results, proof, &mut cost).unwrap();
+    let accepted = apply(before, &unit, *function, args, results, s, &mut cost).unwrap();
     for h in [a, b] {
         let group = before
             .delivery_originals(nodes[&h].binding.unwrap())
@@ -359,7 +394,33 @@ fn graft_rebinds_only_the_changed_frontier_and_never_publishes_a_partial_transit
     assert_eq!(changed[&b].children[1].target, Some((c, changed[&c].id)));
     let frame = |post: &ResourceState| before.closed_frame(post, &mut LogicBudget::default());
     frame(after).unwrap();
-    for case in 0..7 {
+    let accepted_world = |post: &ResourceState| {
+        crate::verifier::summary::transition::substitute(
+            s,
+            before,
+            post,
+            args,
+            results,
+            accepted.evidence,
+        )
+        .is_some()
+    };
+    assert!(accepted_world(after));
+    for node in changed.values() {
+        for availability in [
+            PermissionAvailability::Available,
+            PermissionAvailability::MaybeConsumed,
+        ] {
+            let mut bad = after.clone();
+            bad.define_value(
+                VirValueId::new(90000),
+                AbstractValue::Permission(node.permission.with_availability(availability)),
+            )
+            .unwrap();
+            assert!(!accepted_world(&bad));
+        }
+    }
+    for case in 0..11 {
         let mut bad = after.clone();
         match case {
             0 => {
@@ -376,9 +437,27 @@ fn graft_rebinds_only_the_changed_frontier_and_never_publishes_a_partial_transit
                 bad.predicates.compositions.get_mut(&a).unwrap().children[0].slot =
                     nodes[&a].children[0].slot
             }
-            _ => bad.next_predicate_scope += 1,
+            6 => bad.next_predicate_scope += 1,
+            7 => {
+                bad.predicates
+                    .compositions
+                    .get_mut(&c)
+                    .unwrap()
+                    .frozen
+                    .as_mut()
+                    .unwrap()[2] = nodes[&a].pointer
+            }
+            8 => bad.predicates.compositions.get_mut(&a).unwrap().storage = changed[&b].storage,
+            9 => bad
+                .allocation_mut(nodes[&b].allocation)
+                .unwrap()
+                .clear_address_contents(),
+            _ => bad.predicates.compositions.get_mut(&b).unwrap().children[1].target = None,
         }
-        assert!(frame(&bad).is_err(), "frame {case}");
+        if case < 7 {
+            assert!(frame(&bad).is_err(), "frame {case}");
+        }
+        assert!(!accepted_world(&bad), "hidden forest {case}");
     }
     for case in 0..12 {
         let mut state = before.clone();
@@ -442,15 +521,7 @@ fn graft_rebinds_only_the_changed_frontier_and_never_publishes_a_partial_transit
             _ => budget.charge(cost.remaining() + 1).unwrap(),
         }
         let original = state.clone();
-        let failure = apply(
-            &state,
-            &unit,
-            *function,
-            &inputs,
-            results,
-            proof,
-            &mut budget,
-        );
+        let failure = apply(&state, &unit, *function, &inputs, results, s, &mut budget);
         assert!(failure.is_err(), "transition {case}");
         assert_eq!(state, original);
         if case == 11 {

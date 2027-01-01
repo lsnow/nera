@@ -1,5 +1,5 @@
 //! Rebuild only the linear transport on the actual frozen instruction states.
-//! Neither the new exit check nor the old oracle supplies an input slot.
+//! No expected exit supplies an input slot.
 use super::*;
 // Historical spellings for the unoccupied namespace in these fixtures.
 const CHILD: AbstractAllocationId = AbstractAllocationId::External(u32::MAX);
@@ -632,19 +632,26 @@ fn frozen_products_bind_each_carry_and_do_not_recover_a_spent_slot_from_links() 
                 assert_eq!((exit.block(), exit.case_ordinal()), (block, ordinal));
                 assert_eq!(exit.observation_state(), &path.state);
                 let hidden = path.export(values).unwrap();
-                assert_eq!(path.legacy_export(values), Some(hidden));
+                let returned = id(path.permission(values[1]).unwrap().provenance()).unwrap();
+                let mut originals: BTreeSet<_> = path.state.allocations.keys().copied().collect();
+                assert!(originals.remove(&returned));
+                assert_eq!(hidden, originals);
+                assert_eq!(hidden.len(), path.slots.len());
+                if returned != path.root {
+                    assert_eq!(id(path.slots[&returned].provenance()), Some(path.root));
+                }
                 counts[0] += 1;
                 for (parent, token) in path.slots.clone() {
                     counts[1] += 1;
                     path.slots.remove(&parent);
                     assert!(path.export(values).is_none());
-                    assert!(path.legacy_export(values).is_none());
+                    assert!(!path.slots.contains_key(&parent));
                     // A matching address and provenance are insufficient.
                     path.slots.insert(
                         parent,
                         token.with_availability(PermissionAvailability::Consumed),
                     );
-                    assert!(path.legacy_export(values).is_some());
+                    assert_eq!(path.slots[&parent].provenance(), token.provenance());
                     assert!(path.export(values).is_none());
                     path.slots.insert(parent, token);
                 }

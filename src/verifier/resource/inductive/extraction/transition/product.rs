@@ -2,7 +2,6 @@
 //! have been audited separately, including the predecessor links and Base.
 //! No selector, key, raw pointer or diagnostic substitution supplies a leaf.
 use super::*;
-use crate::predicate_logic::delivery::{Equation, word::Cut};
 
 type Spine<'a> = &'a [&'a InductiveInstance];
 
@@ -30,31 +29,6 @@ impl<'a> Product<'a> {
                 .ok_or(Error::Profile)?,
             spine,
             separate,
-        })
-    }
-
-    pub(super) fn equation(self, at: Option<usize>, detach: bool) -> Result<Equation, Error> {
-        let n = self.spine.len();
-        if n == 0 {
-            return Err(Error::Profile);
-        }
-        Ok(match (at, self.separate, detach) {
-            (Some(i), None, true) if i > 0 && i < n - 1 => Cut {
-                left: i,
-                middle: 1,
-                right: n - i - 1,
-            }
-            .split(),
-            (Some(i), Some(_), false) if i > 0 && i <= n => Cut {
-                left: i,
-                middle: 1,
-                right: n - i,
-            }
-            .join(),
-            (None, None, false) => Equation {
-                sources: (0..n).map(|j| (0, j)).collect(),
-            },
-            _ => return Err(Error::Profile),
         })
     }
 
@@ -116,26 +90,35 @@ impl<'a> Product<'a> {
 
     // Recover the cut from the actual sealed originals, never the builder's
     // position or the order of resources in a call observation.
-    pub(super) fn placement(self, after: Product<'_>) -> Result<Cut, Error> {
-        let moved = step_of(self.separate.ok_or(Error::Profile)?)?;
-        if after.separate.is_some() {
-            return Err(Error::Profile);
-        }
-        Cut::recover(&self.ids()?, &[moved.allocation], &after.ids()?).ok_or(Error::Profile)
+    pub(super) fn recover(self, after: Product<'_>) -> Result<Delivery, Error> {
+        let extra = |p: Product<'_>| {
+            p.separate
+                .map(|n| step_of(n).map(|s| s.allocation))
+                .transpose()
+        };
+        Delivery::recover(
+            &self.ids()?,
+            extra(self)?.as_slice(),
+            &after.ids()?,
+            extra(after)?.as_slice(),
+        )
+        .ok_or(Error::Profile)
     }
 
     pub(super) fn verify(
         self,
         after: Product<'_>,
-        at: Option<usize>,
+        delivery: Delivery,
         budget: &mut LogicBudget,
     ) -> Result<(), Error> {
-        let eq = self.equation(at, after.separate.is_some())?;
-        if after.spine.is_empty() || self.spine[0].arguments != after.spine[0].arguments {
+        let eq = delivery
+            .equation(self.spine.len(), self.separate.as_slice().len())
+            .ok_or(Error::Profile)?;
+        if self.recover(after)? != delivery || self.spine[0].arguments != after.spine[0].arguments {
             return Err(Error::Profile);
         }
         self.check_order(false)?;
-        after.check_order(at.is_some())?;
+        after.check_order(delivery.edited())?;
         let main = self.ids()?;
         let extra = self
             .separate

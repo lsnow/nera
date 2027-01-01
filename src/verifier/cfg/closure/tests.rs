@@ -323,7 +323,6 @@ fn strict_frame_requires_both_complete_frozen_routes_not_just_the_call_journal()
 
 #[test]
 fn frozen_join_checks_every_permission_use_even_when_the_collapsed_view_agrees() {
-    use crate::VirInstruction as I;
     let v = choice_preview();
     let runtime = v.validated_unit().unwrap().runtime();
     let f = runtime
@@ -342,14 +341,86 @@ fn frozen_join_checks_every_permission_use_even_when_the_collapsed_view_agrees()
         )
     };
     check(cfg).unwrap();
+    assert_eq!(damage_transport(&v, f, cfg, check), [2, 6, 1, 3]);
+}
+
+#[test]
+fn frozen_positions_replay_every_transfer_and_share_one_audit_budget() {
+    use crate::{
+        predicate_logic::LogicBudget,
+        session::CompilerSession,
+        source::{SourceDatabase, SourceInput},
+    };
+    let files = [
+        (
+            "nursery",
+            include_str!("../../../../spec/cases/modules/intrusive/nursery.nera"),
+        ),
+        (
+            "garden",
+            include_str!("../../../../spec/cases/modules/intrusive/garden.nera"),
+        ),
+    ]
+    .map(|(name, s)| SourceInput::new(name, SourceFile::from_text(format!("{name}.nera"), s)));
+    let v = CompilerSession::modules(
+        SourceDatabase::new(files.into()).unwrap(),
+        Default::default(),
+        "garden::main",
+    )
+    .unwrap()
+    .verify("garden")
+    .unwrap();
+    let unit = v.validated_unit().unwrap().resolve().unwrap();
+    let f = unit
+        .runtime()
+        .functions
+        .iter()
+        .find(|f| f.name == "nursery::graft")
+        .unwrap();
+    let proof = &v.verification().unwrap().functions()[&f.id];
+    let cfg = proof.cfg();
+    let audit = |c: &FunctionCfgAnalysis, b: &mut LogicBudget| {
+        crate::verifier::resource_steps::audit_positions(
+            &unit,
+            f,
+            proof.summary(),
+            c,
+            v.config(),
+            b,
+        )
+    };
+    let mut measured = LogicBudget::default();
+    audit(cfg, &mut measured).unwrap();
+    for short in [0, 1] {
+        let mut b = LogicBudget::default();
+        b.charge(measured.remaining() + short).unwrap();
+        assert_eq!(audit(cfg, &mut b).is_some(), short == 0);
+    }
+    assert_eq!(
+        damage_transport(&v, f, cfg, |c| audit(c, &mut Default::default())),
+        [8, 4, 1, 1]
+    );
+}
+
+fn damage_transport(
+    v: &crate::verification::VerificationPreview,
+    f: &crate::VirFunction,
+    cfg: &FunctionCfgAnalysis,
+    check: impl Fn(&FunctionCfgAnalysis) -> Option<()>,
+) -> [usize; 4] {
+    use crate::VirInstruction as I;
     let mut counts = [0; 4];
     for b in &f.blocks {
         for (index, op) in b.instructions.iter().enumerate() {
             let (kind, key) = match op.instruction {
                 I::Load { permission, .. } => (0, permission),
                 I::Write { permission, .. } => (1, permission),
-                I::PermissionDetach { result, .. } => (2, result.id),
-                I::PermissionAttach { child, .. } => (3, child),
+                I::PermissionDetach { result, .. } | I::PermissionDetachAt { result, .. } => {
+                    (2, result.id)
+                }
+                I::PermissionAttach { child, .. } | I::PermissionAttachAt { child, .. } => {
+                    (3, child)
+                }
                 _ => continue,
             };
             let states = &cfg.blocks[&b.id].instruction_conditional_states[index];
@@ -387,7 +458,7 @@ fn frozen_join_checks_every_permission_use_even_when_the_collapsed_view_agrees()
             }
         }
     }
-    assert_eq!(counts, [2, 6, 1, 3]);
+    counts
 }
 
 #[test]

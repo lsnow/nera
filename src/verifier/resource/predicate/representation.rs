@@ -13,27 +13,6 @@ impl PredicateDefinition {
     }
 }
 
-#[cfg(test)]
-impl PredicateInstance {
-    // Historical uniform-layout admission for the repartition oracle.
-    pub(super) fn can_relink_to(&self, next: &PredicateDefinition) -> bool {
-        let old = &self.definition;
-        !self.folded
-            && !self.dropping
-            && self.borrowed_by.is_empty()
-            && old.module == next.module
-            && (old.id != next.id || old == next)
-            && old.plain_link_group()
-            && next.plain_link_group()
-            && old.resources == next.resources
-            && old.linked_types == next.linked_types
-            && old
-                .linked_types
-                .iter()
-                .all(|t| Some(t) == old.linked_types.first())
-    }
-}
-
 impl ResourceState {
     // Only a fresh function-entry premise can seed unknown raw cells. The
     // ordinary fold path (including actual call results) must observe them.

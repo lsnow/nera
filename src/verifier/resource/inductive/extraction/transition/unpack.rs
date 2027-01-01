@@ -96,8 +96,10 @@ pub(super) fn transfer<'a>(
         return Err(Error::Profile);
     };
     let (head, result) = reservation.carriers().ok_or(Error::Profile)?;
-    let removed = sites.removed.is_some();
-    if current_address_equality(&state, result.pointer, head.pointer) != Some(!removed) {
+    let removed = reservation.envelope().ok_or(Error::Profile)?.is_some();
+    if removed != sites.removed.is_some()
+        || current_address_equality(&state, result.pointer, head.pointer) != Some(!removed)
+    {
         return Err(Error::Profile);
     }
     state
@@ -176,12 +178,11 @@ pub(super) fn transfer<'a>(
         from = b.id;
         target = next;
     }
-    if elimination.input() != Some(binding) || reservation.live(&state) != Some(binding.permission)
-    {
+    if elimination.input(reservation) != Some(binding) {
         return Err(Error::Instruction(sites.location));
     }
     let state = elimination
-        .apply(state, memory, head, result)
+        .apply(state, reservation)
         .ok_or(Error::Instruction(sites.location))?;
     Ok((suspended, state, elimination))
 }

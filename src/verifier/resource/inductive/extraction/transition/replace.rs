@@ -42,12 +42,26 @@ impl Product<'_> {
     pub(super) fn install(
         self,
         out: &mut ResourceState,
-        at: Option<usize>,
+        delivery: Delivery,
         (holder, binding): Destination,
         detached: Option<Destination>,
         budget: &mut LogicBudget,
     ) -> Result<InductiveInstanceId, Error> {
-        let eq = self.equation(at, detached.is_some())?;
+        if self.separate.is_none() {
+            if delivery
+                .envelope(self.spine.len())
+                .ok_or(Error::Profile)?
+                .is_some()
+                != detached.is_some()
+            {
+                return Err(Error::Profile);
+            }
+        } else if detached.is_some() {
+            return Err(Error::Profile);
+        }
+        let eq = delivery
+            .equation(self.spine.len(), self.separate.as_slice().len())
+            .ok_or(Error::Profile)?;
         charge(budget, eq.sources.len())?;
         let mut sources = eq
             .instantiate(&[self.spine, self.separate.as_slice()])
@@ -64,6 +78,8 @@ impl Product<'_> {
         let profile = traversal_shape(&root.definition.body).ok_or(Error::Profile)?;
         let prior = profile.before.ok_or(Error::Profile)?;
         let base = self.base()?;
+        #[cfg(test)]
+        let mut frame = out.clone();
         let mut chain = Vec::with_capacity(sources.len() + 1);
         for (i, old) in sources.iter().copied().chain([base]).enumerate() {
             // Keep the deterministic scope allocation order of the input
@@ -136,6 +152,34 @@ impl Product<'_> {
             if out.predicates.sealed_inductive.insert(r.id, r).is_some() {
                 return Err(Error::Profile);
             }
+        }
+        #[cfg(test)]
+        {
+            // Strip the observed product rather than building another one.
+            // Installation may change no other ledger, heap or SSA value.
+            let mut rest = out.clone();
+            let mut node = rest.predicates.inductive.remove(&holder).unwrap();
+            assert_eq!(node.id, id);
+            assert_eq!(node.construction.step().unwrap().binding, Some(binding));
+            for source in sources {
+                let step = node.construction.step().unwrap();
+                let original = source.construction.step().unwrap();
+                assert_eq!(step.allocation, original.allocation);
+                assert_eq!(step.permission, original.permission);
+                node = rest.predicates.sealed_inductive.remove(&step.tail).unwrap();
+            }
+            assert_eq!(node.branch(), Some(BranchId::Base));
+            if let Some((source, (h, b))) = receipt {
+                let item = rest.predicates.inductive.remove(&h).unwrap();
+                let step = item.construction.step().unwrap();
+                assert_eq!(step.binding, Some(b));
+                assert_eq!(
+                    step.permission,
+                    source.construction.step().unwrap().permission
+                );
+            }
+            frame.next_predicate_scope = rest.next_predicate_scope;
+            assert_eq!(frame, rest);
         }
         Ok(id)
     }

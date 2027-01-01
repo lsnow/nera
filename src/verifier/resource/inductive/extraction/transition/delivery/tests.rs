@@ -275,6 +275,84 @@ fn check_routes(source: &str, expected: &[usize]) {
         ghost.id = InductiveInstanceId(u64::MAX);
         extra.predicates.sealed_inductive.insert(ghost.id, ghost);
         assert!(check(before, &extra, part, w, &mut LogicBudget::default()).is_err());
+        if after.pending_result().is_some() {
+            // The original order, allocation set and public result stay fixed.
+            // An unpack must pay exactly the SSA sites of the first use.
+            for fault in 0..5 {
+                let mut bad = after.clone();
+                let Some(Obligation::Pending(p, _)) = &mut bad.predicates.extraction else {
+                    unreachable!()
+                };
+                let expected = std::sync::Arc::make_mut(p).prediction_mut();
+                let head = step_of(&expected.predicates.inductive[&root]).unwrap();
+                let binding = head.binding.unwrap();
+                let alias = VirValueId::new(9901);
+                let live = AbstractValue::Permission(head.permission);
+                match fault {
+                    0 => *expected.value_mut(binding.permission).unwrap() = live,
+                    1 => {
+                        expected
+                            .define_value(alias, *expected.value(binding.permission).unwrap())
+                            .unwrap();
+                        expected
+                            .predicates
+                            .inductive
+                            .get_mut(&root)
+                            .unwrap()
+                            .construction
+                            .step_mut()
+                            .unwrap()
+                            .binding
+                            .as_mut()
+                            .unwrap()
+                            .permission = alias;
+                    }
+                    2 => expected.define_value(alias, live).unwrap(),
+                    3 => {
+                        let Some(Obligation::Detached(h, _)) = expected.predicates.extraction
+                        else {
+                            continue;
+                        };
+                        let member = step_of(&expected.predicates.inductive[&h]).unwrap();
+                        let b = member.binding.unwrap();
+                        *expected.value_mut(b.permission).unwrap() = live;
+                    }
+                    _ => {
+                        let Some(Obligation::Detached(h, _)) = expected.predicates.extraction
+                        else {
+                            continue;
+                        };
+                        let member = step_of(&expected.predicates.inductive[&h]).unwrap();
+                        let b = member.binding.unwrap();
+                        expected
+                            .define_value(alias, *expected.value(b.pointer).unwrap())
+                            .unwrap();
+                        expected
+                            .predicates
+                            .inductive
+                            .get_mut(&h)
+                            .unwrap()
+                            .construction
+                            .step_mut()
+                            .unwrap()
+                            .binding
+                            .as_mut()
+                            .unwrap()
+                            .pointer = alias;
+                    }
+                }
+                assert!(
+                    check(before, &bad, part, w, &mut LogicBudget::default()).is_err(),
+                    "elimination delivery {fault}"
+                );
+                assert!(
+                    !crate::verifier::summary::transition::matches_instance(
+                        body, before, &bad, arguments, results, w
+                    ),
+                    "elimination substitution {fault}"
+                );
+            }
+        }
         if after.pending_result().is_some()
             && let Some((&other, node)) = after.predicates.inductive.first_key_value()
         {
@@ -342,7 +420,7 @@ fn check_routes(source: &str, expected: &[usize]) {
             let spent = *after.value(*q).unwrap();
             assert_ne!(moved, spent);
             let history = VirValueId::new(900);
-            for fault in 0..11 {
+            for fault in 0..13 {
                 let mut pre = before.clone();
                 let mut post = after.clone();
                 match fault {
@@ -366,6 +444,21 @@ fn check_routes(source: &str, expected: &[usize]) {
                     9 => {
                         pre.define_value(history, spent).unwrap();
                         post.define_value(history, spent).unwrap();
+                    }
+                    10 | 11 => {
+                        let token = if fault == 10 {
+                            step_of(separate(before).unwrap().unwrap())
+                                .unwrap()
+                                .permission
+                                .with_availability(PermissionAvailability::MaybeConsumed)
+                        } else {
+                            let Some(child) = old.get(1) else { continue };
+                            step_of(child).unwrap().permission
+                        };
+                        for s in [&mut pre, &mut post] {
+                            s.define_value(history, AbstractValue::Permission(token))
+                                .unwrap();
+                        }
                     }
                     _ => {
                         let receipt = before.predicates.inductive[&holder].clone();
@@ -438,6 +531,13 @@ fn check_routes(source: &str, expected: &[usize]) {
             let (base, replaced) = (terminal(&new), terminal(&old));
             assert_eq!(base == replaced, old.len() > 1);
             assert_eq!(after.next_predicate_scope - before.next_predicate_scope, 3);
+            // Root, inserted member and first neighbour (possibly Base).
+            assert_eq!(new[0].id.0, before.next_predicate_scope);
+            assert_eq!(new[1].id.0, before.next_predicate_scope + 1);
+            assert_eq!(
+                step_of(new[1]).unwrap().tail.0,
+                before.next_predicate_scope + 2
+            );
             if old.len() > 2 {
                 assert_eq!(old[2].id, new[3].id);
                 assert_ne!(

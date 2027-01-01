@@ -30,9 +30,8 @@ pub(in crate::verifier) struct Frontier {
     pub(super) blocks: Vec<VirBlockId>,
     positions: [u32; 2],
     parent: u32,
-    change: Option<slots::Move<usize>>,
     pub(super) events: Vec<At>,
-    pub(super) destination: [Option<usize>; 2],
+    pub(in crate::verifier) delivery: slots::Delivery<2>,
 }
 
 // A position and its backlink are one exposed two-component word. Neither
@@ -67,7 +66,7 @@ fn incidence(
         if before.get(&(node, side))? != &address {
             let field = match side {
                 Side::Next => *proof.positions.get(node)?,
-                Side::Previous => proof.parent,
+                Side::Previous => proof.branch.backlink,
             };
             events.push(Event::Store(node, field, address));
         }
@@ -85,33 +84,19 @@ impl Frontier {
         self.evidence == evidence
             && self.occupied == occupied
             && self.positions == proof.positions
-            && self.parent == proof.parent
+            && self.parent == proof.branch.backlink
             && self.blocks.first() == Some(&proof.body.entry)
             && self.blocks.last() == proof.exits.get(evidence).map(|e| &e.1)
-            && self.destinations() == Some(self.destination)
-            && self.change.is_none_or(|m| {
-                m.from != m.to && m.from < self.positions.len() && m.to < self.positions.len()
-            })
-            && self
-                .events
-                .iter()
-                .filter_map(|at| match at.event {
-                    e @ (Event::Take(..) | Event::Put(..)) => Some(e),
-                    _ => None,
-                })
-                .eq(self.change.into_iter().flat_map(|m| {
-                    [
-                        Event::Take(m.from, self.positions[m.from]),
-                        Event::Put(m.to, self.positions[m.to]),
-                    ]
-                }))
+            && Self::movement(proof, &self.events)
+                .and_then(|m| slots::Delivery::substitute(occupied, m.as_slice()))
+                == Some(self.delivery)
     }
 
     #[cfg(test)]
     pub(in crate::verifier) fn relabel_unchanged(&mut self, occupied: [bool; 2]) {
-        assert!(self.change.is_none());
+        assert!(self.relocation().is_none());
         self.occupied = occupied;
-        self.destination = self.destinations().unwrap();
+        self.delivery = slots::Delivery::substitute(occupied, &[]).unwrap();
     }
 
     #[cfg(test)]
@@ -129,24 +114,14 @@ impl Frontier {
             }
             3 => self.events[i].event = Event::Store(0, self.parent, None),
             4 => self.events[0].event = Event::Read(1, self.positions[1]),
-            5 => self.change = None,
-            _ => self.destination.swap(0, 1),
+            5 => self.delivery = slots::Delivery::substitute(self.occupied, &[]).unwrap(),
+            _ => self.delivery = slots::Delivery::substitute([false; 2], &[]).unwrap(),
         }
     }
 
     pub(in crate::verifier) fn relocation(&self) -> Option<slots::Move<usize>> {
-        self.change
-    }
-
-    fn destinations(&self) -> Option<[Option<usize>; 2]> {
-        let input = self
-            .occupied
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, present)| present.then_some((i, i)))
-            .collect();
-        let output = slots::Move::substitute(self.change.as_slice(), input)?;
-        Some([0, 1].map(|i| output.get(&i).copied()))
+        // `check` admits at most one transport pair on this ABI.
+        self.delivery.changes().next()
     }
 
     // Infer the change from actual transport endpoints. Both orientations
@@ -191,17 +166,14 @@ impl Frontier {
         events: Vec<At>,
     ) -> Option<Self> {
         let change = Self::movement(proof, &events)?;
-        let mut result = Self {
+        Some(Self {
             evidence: proof.exits.len(),
             occupied,
             blocks: blocks.to_vec(),
             positions: proof.positions,
-            parent: proof.parent,
-            change,
+            parent: proof.branch.backlink,
             events,
-            destination: [None; 2],
-        };
-        result.destination = result.destinations()?;
-        Some(result)
+            delivery: slots::Delivery::substitute(occupied, change.as_slice())?,
+        })
     }
 }

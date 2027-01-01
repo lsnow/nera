@@ -175,7 +175,12 @@ fn all_connected_folds_replay_in_any_order_with_an_open_frame() {
                 .count(),
             1
         );
-        assert!(input.repartition_links(&folds).is_err());
+        let (holder, frame) = expected
+            .predicate_instances()
+            .iter()
+            .find(|(_, p)| !p.is_folded())
+            .unwrap();
+        assert_eq!(&input.predicate_instances()[holder], frame);
         let mut short = LogicBudget::default();
         short.charge(MAX_SUBSTITUTION_NODES - cost + 1).unwrap();
         let mut state = input.clone();

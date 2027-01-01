@@ -255,6 +255,46 @@ fn exercise(v: &VerificationPreview, name: &str) -> usize {
         if o.partition != Partition::Ordinary {
             continue;
         }
+        // Same original, slot, permission and audit row, but a different
+        // private invariant. Check every participating group on both sides.
+        for (post, state) in [(false, before), (true, after)] {
+            let ledger = capture(state, rt.memory, &mut LogicBudget::default()).unwrap();
+            let mut groups = BTreeSet::new();
+            for flow in &checked.flows {
+                let Seal::Finite { holder, .. } = ledger.owners[&flow.source].seal else {
+                    panic!()
+                };
+                if !groups.insert(holder) {
+                    continue;
+                }
+                for module in [false, true] {
+                    let mut wrong = state.clone();
+                    wrong
+                        .predicates
+                        .finite
+                        .get_mut(&holder)
+                        .unwrap()
+                        .corrupt_seal(module);
+                    assert_eq!(wrong.allocations(), state.allocations());
+                    let changed = if post {
+                        Pair {
+                            after: &wrong,
+                            ..pair
+                        }
+                    } else {
+                        Pair {
+                            before: &wrong,
+                            ..pair
+                        }
+                    };
+                    assert!(
+                        delta(&changed).is_err(),
+                        "wrong seal: {name} post={post} module={module}"
+                    );
+                }
+            }
+            assert!(!groups.is_empty());
+        }
         for flow in &checked.flows {
             let Carrier::Stored(id, key) = flow.destination.as_ref().unwrap().carrier else {
                 panic!()

@@ -9,9 +9,22 @@ pub(in crate::verifier) struct Trace {
     occupied: [bool; 2],
     pub(in crate::verifier) visits: Vec<(VirBlockId, usize)>,
     events: Vec<At>,
+    returned: Option<(Delivery<2>, Delivery<2>)>,
 }
 
 impl Trace {
+    pub(super) fn finish(&mut self, roots: Delivery<2>, children: Delivery<2>) -> Option<()> {
+        if self.returned.is_some() {
+            return None;
+        }
+        self.returned = Some((roots, children));
+        Some(())
+    }
+
+    pub(in crate::verifier) fn roots(&self) -> Option<Delivery<2>> {
+        Some(self.returned?.0)
+    }
+
     pub(in crate::verifier) fn source(&self) -> Option<usize> {
         self.events.iter().find_map(|at| match at.event {
             Event::Take(root, _) => Some(root),
@@ -27,6 +40,9 @@ impl Trace {
     ) -> bool {
         self.occupied == frontier.occupied
             && self.events == frontier.events
+            && self
+                .returned
+                .is_some_and(|(_, children)| children == frontier.delivery)
             && Frontier::movement(proof, &self.events) == Some(frontier.relocation())
             && self
                 .visits
@@ -84,6 +100,7 @@ impl Path {
         }
         Some(Trace {
             occupied,
+            returned: None,
             visits: vec![],
             events: vec![],
         })

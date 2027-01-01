@@ -52,8 +52,15 @@ All notable changes to the public Nera preview are documented here.
   the caller handles a search result.
 - Derive recursive list steps from the predicate declaration and check every
   child argument, including the last node of a segment when specified.
+- Check the order and grouping of original list nodes at removal, unpacking
+  and reinsertion. Forwarding an intact result does not unpack it.
+- Match each package predicate in `requires` and `ensures` to a complete
+  sealed group. Correct individual fields alone are not sufficient.
+- Replay all four subtree transfer cases and check hidden descendants at the
+  call boundary. Closed programs may return the two roots in a different
+  order. V4 still requires parameter order on every path.
 - Restored compatibility with Rust 1.88. Updated HIR to v71, VIR to v75,
-  public summaries to V4 and resource summaries to v261. Providers must be
+  public summaries to V4 and resource summaries to v264. Providers must be
   reissued. The runtime ABI is unchanged.
 
 - Added optional `verifier::proof` APIs for checking typed derivations,

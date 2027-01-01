@@ -226,6 +226,7 @@ impl SummaryRegistry {
         if cfg.function() != summary.binding.function
             || !self.ready(name, summary)
             || (summary.insertion.is_some() && projection::segment_returns(summary, cfg).is_none())
+            || (summary.graft.is_some() && projection::position_returns(summary, cfg).is_none())
         {
             return;
         }

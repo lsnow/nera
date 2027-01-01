@@ -28,143 +28,6 @@ pub(super) fn descent(s: &FunctionSummary, e: &ExtractionSummary) -> bool {
     descent::check(s, e).is_some()
 }
 
-#[cfg(test)]
-pub(super) fn legacy_descent(s: &FunctionSummary, e: &ExtractionSummary) -> bool {
-    let ([call], [dep]) = (s.call_uses.as_slice(), s.dependencies.as_slice()) else {
-        return false;
-    };
-    let o = &call.observation;
-    Case::covers(e.exits.iter().map(|p| p.0))
-        && dep.binding == s.binding
-        && call.outcome == CallSummaryOutcome::Inductive
-        && o.dependency.as_ref() == Some(&s.binding)
-        && o.mapping_loss.is_none()
-        && o.finding.map(|f| f.site()) == Some(crate::VerifierFindingSite::Runtime(e.descent))
-        && o.worlds.iter().map(|w| w.return_evidence).eq(e
-            .exits
-            .iter()
-            .enumerate()
-            .filter_map(|(i, (c, _))| c.has_child().then_some(i)))
-        && o.worlds.iter().all(|w| {
-            w.effects == e.effects
-                && w.alternative == 0
-                && w.guard.is_empty()
-                && w.results.len() == s.results.len()
-                && w.resources.len() == 2
-        })
-}
-
-#[cfg(test)]
-pub(super) fn profile(s: &FunctionSummary) -> bool {
-    let Some(e) = &s.extraction else { return false };
-    let Knowledge::Known(alts) = &s.normal_returns else {
-        return false;
-    };
-    let [a] = alts.as_slice() else { return false };
-    let [call] = s.call_uses.as_slice() else {
-        return false;
-    };
-    let [dep] = s.dependencies.as_slice() else {
-        return false;
-    };
-    let [input] = s.input_resources.as_slice() else {
-        return false;
-    };
-    let root = ResourceName::Input {
-        parameter: 0,
-        payload_offsets: vec![],
-    };
-    let Some(shape) = s.extraction_shape.as_ref() else {
-        return false;
-    };
-    if e != &shape.proof
-        || s.call_uses != shape.calls
-        || s.inputs != shape.inputs
-        || s.input_resources != shape.resources
-        || call
-            .observation
-            .worlds
-            .iter()
-            .map(|w| w.return_evidence)
-            .ne(1..e.exits.len())
-        || call.observation.worlds.iter().any(|w| {
-            w.effects != e.effects
-                || w.alternative != 0
-                || !w.guard.is_empty()
-                || w.results.len() != 2
-                || w.resources.len() != 2
-        })
-        || s.inductive.is_some()
-        || !s.link_requirements.is_empty()
-        || !s.audit_complete
-        || s.effects != s.effects_shape
-        || s.effects != e.effects
-        || !matches!(s.effects.may_free,Knowledge::Known(ref v) if v.is_empty())
-        || !matches!(s.effects.may_read,Knowledge::Known(ref v) if !v.is_empty())
-        || !matches!(s.effects.may_write,Knowledge::Known(ref v) if !v.is_empty())
-        || dep.binding != s.binding
-        || call.outcome != CallSummaryOutcome::Inductive
-        || call.observation.dependency.as_ref() != Some(&s.binding)
-        || call.observation.finding.map(|f| f.site())
-            != Some(crate::VerifierFindingSite::Runtime(e.descent))
-        || call.observation.mapping_loss.is_some()
-        || input.name != root
-        || !a.guard.is_empty()
-        || a.worlds.len() != 5
-        || a.worlds != s.world_shapes
-        || s.return_count != 5
-        || e.exits.iter().map(|p| p.0).ne([
-            Case::Singleton,
-            Case::LastChild,
-            Case::Here,
-            Case::ThereMiss,
-            Case::ThereHit,
-        ])
-        || s.faults.requirements != s.evidence_shape
-        || s.faults.requirements.iter().any(|r| !r.status.is_proven())
-    {
-        return false;
-    }
-    a.worlds.iter().enumerate().all(|(i, w)| {
-        let [addr, token] = w.values.as_slice() else {
-            return false;
-        };
-        let (SummaryValue::Pointer(p), SummaryValue::Permission(t)) = (&addr.value, &token.value)
-        else {
-            return false;
-        };
-        let hit = matches!(e.exits[i].0, Case::Here | Case::ThereHit);
-        let name = if hit {
-            ResourceName::InductiveChild { parameter: 0 }
-        } else {
-            root.clone()
-        };
-        w.return_evidence == i
-            && w.effects == e.effects
-            && w.links.is_empty()
-            && p.resource == Knowledge::Known(name.clone())
-            && p.offset == U64Interval::exact(0)
-            && p.domain == SummaryDomain::Allocation
-            && t.resource == p.resource
-            && t.authority == SummaryAuthority::Owner
-            && t.availability == PermissionAvailability::Available
-            && t.free == FreeCapability::Yes
-            && t.access == AccessPermission::Write
-            && matches!(t.range, SummaryRange::Exact(r) if r.start()==0 && r.end()==input.size)
-            && w.resources.len() == 1 + usize::from(hit)
-            && w.resources.iter().any(|r| r.name == root)
-            && w.resources.iter().any(|r| r.name == name)
-            && w.resources.iter().all(|r| {
-                r.liveness == LivenessState::Live
-                    && r.ownership == OwnershipState::Owned
-                    && r.storage == ResourceStorage::Input
-                    && r.size == input.size
-                    && r.alignment == input.alignment
-                    && r.region == input.region
-            })
-    })
-}
-
 pub(crate) fn authorized(s: &FunctionSummary) -> bool {
     let Some(r) = s.recursion.as_ref() else {
         return false;
@@ -208,7 +71,9 @@ fn extraction_authorization_requires_each_disposition_and_the_exact_recursive_ev
         assert!(s.validate_structure(&unit, f, cfg).is_err());
         assert!(!recursive::covers(summary, &s));
     };
-    for i in 0..5 {
+    let exits = summary.extraction.as_ref().unwrap().exits.len();
+    assert_eq!(exits, 5);
+    for i in 0..exits {
         let mut t = summary.clone();
         t.extraction.as_mut().unwrap().exits.remove(i);
         reject(t);
@@ -230,12 +95,14 @@ fn extraction_authorization_requires_each_disposition_and_the_exact_recursive_ev
                     };
                     p.resource = Knowledge::Known(ResourceName::Fresh(0));
                 }
-                _ => w.return_evidence = (i + 1) % 5,
+                _ => w.return_evidence = (i + 1) % exits,
             }
             reject(t);
         }
     }
-    for i in 0..4 {
+    let worlds = summary.call_uses[0].observation.worlds.len();
+    assert_eq!(worlds, 4);
+    for i in 0..worlds {
         let mut t = summary.clone();
         t.call_uses[0].observation.worlds.remove(i);
         reject(t);

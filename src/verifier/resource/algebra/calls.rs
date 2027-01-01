@@ -539,7 +539,7 @@ pub(super) fn walk(
                     }
                     Source::Independent(_) => {
                         let replayed = inductive::composition::graft::apply(
-                            before, &resolved, callee, args, results, proof, b,
+                            before, &resolved, callee, args, results, summary, b,
                         )
                         .map_err(|e| {
                             if e == inductive::extraction::ExtractionFailure::Budget {

@@ -199,8 +199,8 @@ fn events(
 fn guard(
     body: &FunctionSummary,
     (evidence, partition): (usize, Partition),
-    before: &ResourceState,
-    args: &[VirValueId],
+    (before, after): (&ResourceState, &ResourceState),
+    (abi, args): (&VirAbiSignature, &[VirValueId]),
     inputs: &Inputs<'_>,
     rows: &[Row],
     returned: Option<usize>,
@@ -220,14 +220,6 @@ fn guard(
     };
     match partition {
         Partition::Selection { case, .. } => {
-            let abi = &body
-                .binding
-                .unit
-                .implementation
-                .runtime()
-                .abis
-                .function(body.binding.function)?
-                .signature;
             let &[slot] = abi.parameters().get(1)?.parameter_slots() else {
                 return None;
             };
@@ -250,18 +242,9 @@ fn guard(
         Partition::Attachment { occupied, .. } => {
             (occupied == (width(owner(0)?) > 1)).then_some(())
         }
-        Partition::Positions {
-            positions,
-            occupied,
-            ..
-        } => {
-            for (i, (field, expected)) in positions.into_iter().zip(occupied).enumerate() {
-                if before.delivery_occupancy(*args.get(owner(i)?)?, field)? != expected {
-                    return None;
-                }
-            }
-            Some(())
-        }
+        Partition::Positions { .. } => crate::verifier::inductive::composition::graft::delivered(
+            body, evidence, before, after, abi, args,
+        ),
         Partition::Ordinary => Some(()),
     }
 }
@@ -403,7 +386,7 @@ pub(in crate::verifier) fn substitute(
                                 permission: *args.get(q as usize)?,
                             })
                         };
-                        before.spends_receipt(owner(0)?, owner(1)?, after, binding)?;
+                        let paid = before.spends_receipt(owner(0)?, owner(1)?, after, binding)?;
                         let held = &edge.as_ref()?.held;
                         let mut spine = vec![];
                         let mut middle = vec![];
@@ -415,15 +398,19 @@ pub(in crate::verifier) fn substitute(
                             };
                             part.push((original.pointer, original.token));
                         }
-                        let actual = crate::predicate_logic::delivery::word::Cut::recover(
-                            &spine, &middle, &group,
+                        let actual = crate::predicate_logic::delivery::word::Delivery::recover(
+                            &spine,
+                            &middle,
+                            &group,
+                            &[],
                         )?;
-                        if actual
-                            != body
-                                .insertion
-                                .as_ref()?
-                                .plan
-                                .expand(evidence, spine.len())?
+                        if actual != paid
+                            || actual
+                                != body
+                                    .insertion
+                                    .as_ref()?
+                                    .plan
+                                    .expand(evidence, spine.len())?
                         {
                             return None;
                         }
@@ -503,8 +490,8 @@ pub(in crate::verifier) fn substitute(
     guard(
         body,
         (evidence, partition),
-        before,
-        args,
+        (before, after),
+        (abi, args),
         &inputs,
         &rows,
         returned,

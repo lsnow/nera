@@ -17,9 +17,10 @@ pub(in crate::verifier) fn apply(
     callee: crate::VirFunctionId,
     args: &[VirValueId],
     results: &[VirValue],
-    proof: &GraftSummary,
+    summary: &FunctionSummary,
     budget: &mut LogicBudget,
 ) -> Result<Call, Error> {
+    let proof = summary.graft.as_ref().ok_or(Error::Profile)?;
     let rt = unit.runtime();
     let body = rt
         .functions
@@ -81,6 +82,19 @@ pub(in crate::verifier) fn apply(
     let inputs = [left, right];
     let holders = inputs.map(|v| PredicateHolder(v.pointer.get()));
     let nodes = &input.predicates.compositions;
+    let vir = unit.as_unit();
+    let [decl] = vir.specs.predicates() else {
+        return Err(Error::Profile);
+    };
+    let Some(crate::PredicateBody::Inductive(def)) = &decl.representation else {
+        return Err(Error::Profile);
+    };
+    let module = vir
+        .source_map
+        .source_span_for_origin(decl.origin)
+        .ok_or(Error::Profile)?
+        .source
+        .get();
     let mut before = input.transition_candidate();
     let mut edges = [None; 2];
     for (i, &h) in holders.iter().enumerate() {
@@ -88,10 +102,15 @@ pub(in crate::verifier) fn apply(
         let binding = inputs[i];
         if root.binding != Some(binding)
             || root.declaration.declaration != proof.predicate
-            || root
-                .frozen
-                .as_ref()
-                .is_none_or(|args| args.len() != 3 || args[1..].iter().any(|p| !p.is_exact_null()))
+            || decl.id != proof.predicate
+            || root.declaration.module != module
+            || &root.declaration.body != def.as_ref()
+            || root.frozen.as_deref()
+                != Some(&proof.branch.application(
+                    root.pointer,
+                    AbstractPointer::null(),
+                    AbstractPointer::null(),
+                ))
         {
             return Err(Error::Profile);
         }
@@ -146,7 +165,8 @@ pub(in crate::verifier) fn apply(
     let dest = next.allocation_mut(storage).ok_or(Error::Profile)?;
     dest.mark_initialized(whole).map_err(|_| Error::Profile)?;
     dest.mark_valid(whole).map_err(|_| Error::Profile)?;
-    for (h, key) in holders.into_iter().zip(proof.keys) {
+    let keys = summary.root_keys(evidence).ok_or(Error::Profile)?;
+    for (h, key) in holders.into_iter().zip(keys) {
         let n = next
             .predicates
             .compositions

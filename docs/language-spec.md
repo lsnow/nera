@@ -1003,7 +1003,7 @@ are not provided.
 Definitions and proof actions are erased before execution. Actual checked borrows
 and accesses still execute; the interpreter checks runtime liveness, ranges, and
 loan conflicts, while package membership requires static verification. Runtime
-execution alone is not a resource proof. The resource summary profile is v261;
+execution alone is not a resource proof. The resource summary profile is v264;
 providers issued under earlier profiles must be reissued. The public summary
 format is V4 and the relation kernel is v174. HIR is V71, VIR is V75, and the
 runtime dump is `runtime-vir-v29`.
@@ -1195,6 +1195,11 @@ at the destination do not justify changing the source binding. The first
 root move on a miss, or the first root detach on a hit, rebuilds the closed
 list from the records withdrawn at the call. The predicted state is used only
 for comparison. A hit also produces a single-use receipt for the member.
+For example, if the input is `A · X · B` and the selected node is `X`, the
+caller receives `A · B` and the separate owner of `X`. The verifier checks
+both the order of the remaining nodes and the separation of `X`. A hidden
+node cannot have a second usable permission. Forwarding an intact result
+does not release the reserved root.
 
 Across a control-flow edge, a required binding must have exactly one destination
 among the actual block arguments. An ordinary scalar can be passed more than
@@ -1284,8 +1289,18 @@ The four occupancy cases remain distinct even if they end at the same return.
 The actual loads identify the positions; detaching and reattaching the same
 child permission establishes the direction. Closed implementations may move
 a branch in reverse or choose opposite directions on mutually exclusive paths.
-V4 `TreeTransferred` permits only a move from the first root to the second.
-Returning both roots in order is not enough to establish that guarantee.
+Closed implementations may also return the original roots in either order.
+For example, `Roots{remaining:target,joined:source}` puts the original target
+in `remaining`, regardless of which root received a subtree. Each return
+must deliver both original roots and their permissions exactly once.
+
+V4 `TreeTransferred` permits only a move from the first root to the second
+and requires the original roots in parameter order on **every** path. A
+reversed result on a path that a particular client never takes still prevents
+issuance. Verification replays the actual reads, branches, writes and owner
+transfers for all four cases. At a call, it checks the declared parent
+arguments, empty positions, unchanged siblings and hidden descendants against
+the sealed trees before and after the transfer.
 
 For the supported pair of nested guards and four ordered link writes, the
 compiler infers a detach before clearing the source edge and an attach after
@@ -1405,6 +1420,13 @@ an equal payload. The left side names a result package field, optionally under
 one public product field. The right side names an input package field of the
 same type. Each result and input leaf must occur exactly once. Equation order
 does not change the public result order.
+
+Each predicate application in `requires` or `ensures` must match one complete
+sealed group with the same declaration and the same ordered, typed storage
+locations. The order of independent applications does not determine the order
+of result fields. Covering each field exactly once is not enough if the
+implementation groups those fields under the wrong predicate. These checks
+also apply after creation and before destruction.
 
 The provider must prove the equations on every return, including the separate
 return of permissions for argument storage and the result buffer. The client

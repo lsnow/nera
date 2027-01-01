@@ -15,7 +15,7 @@ pub(crate) mod segment_choices;
 mod substitution;
 pub(crate) use positions::positions_abi;
 pub(in crate::verifier) use product::{Buffer, project_product};
-pub(crate) use product::{product_abi, separate_births};
+pub(crate) use product::{StoredProduct, product_abi, separate_births};
 pub(in crate::verifier) use substitution::substitute;
 pub(crate) use substitution::{covered_inputs, matches_instance};
 #[cfg(test)]

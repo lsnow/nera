@@ -2,7 +2,7 @@
 //! exposed frontier. The stored links and the linear envelope are different
 //! projections: packing two results does not write an edge between them.
 use super::*;
-use crate::predicate_logic::delivery::word::{Cells, Cut, Side, Strict, expose};
+use crate::predicate_logic::delivery::word::{Cells, Cut, Delivery, Side, Strict, expose};
 
 struct Product {
     word: Vec<Node>,
@@ -303,7 +303,10 @@ impl Boundary {
         if !Self::valid_gap(&input, cut) {
             return None;
         }
-        let mut word = cut.split().instantiate(&[&input.word])?;
+        let width = input.word.len();
+        let mut word = Delivery::under(width, 0, cut)?
+            .equation(width, 0)?
+            .instantiate(&[&input.word])?;
         let separate = Some(word.pop()?);
         let open_tail = input.open_tail;
         Some(Self::between(
@@ -397,7 +400,10 @@ impl Boundary {
         {
             return None;
         }
-        let word = cut.join().instantiate(&[&before.word, &[ITEM]])?;
+        let width = before.word.len();
+        let word = Delivery::join(width, cut)?
+            .equation(width, 1)?
+            .instantiate(&[&before.word, &[ITEM]])?;
         Some(Self::between(
             before,
             Product {

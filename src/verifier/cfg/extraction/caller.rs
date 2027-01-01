@@ -90,13 +90,13 @@ pub(in crate::verifier::cfg) fn call(
                 extraction::insert(state, program, site, proof, &mut Default::default())
                     .map(|c| vec![c])
             }
-            (None, None, Some(proof), None) => graft::apply(
+            (None, None, Some(_), None) => graft::apply(
                 state,
                 program,
                 id,
                 arguments,
                 results,
-                proof,
+                body,
                 &mut Default::default(),
             )
             .map(|c| vec![c]),

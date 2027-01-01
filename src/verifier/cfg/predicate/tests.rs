@@ -244,8 +244,7 @@ fn repartition_rolls_back_the_first_fold_if_the_second_owner_has_no_permission()
             .all(|o| o.obligation.status() == ObligationStatus::Proven)
     );
     assert_eq!(complete.predicate_instances().len(), 2);
-    // Historical partition is available only in test builds. Neither it
-    // nor an endpoint from it is used in production.
+    // Each output must seal its own declaration without changing the heap.
     let module = unit
         .source_map
         .source_span_for_origin(unit.specs.predicates()[actions[2].predicate.get() as usize].origin)
@@ -253,7 +252,12 @@ fn repartition_rolls_back_the_first_fold_if_the_second_owner_has_no_permission()
         .source
         .get();
     let folds = decode_folds(unit, &[&actions[2], &actions[3]], module).unwrap();
-    assert_eq!(input.repartition_links(&folds).unwrap(), complete);
+    assert_eq!(input.allocations(), complete.allocations());
+    for (holder, definition, _) in &folds {
+        let result = &complete.predicate_instances()[holder];
+        assert!(result.is_folded());
+        assert_eq!(result.declaration(), definition.id());
+    }
     use crate::predicate_logic::{LogicBudget, MAX_SUBSTITUTION_NODES};
     let mut budget = LogicBudget::default();
     assert_eq!(
@@ -294,14 +298,22 @@ fn repartition_rolls_back_the_first_fold_if_the_second_owner_has_no_permission()
     let mut state = before(framed, actions[3].location);
     let snapshot = state.clone();
     let folds = decode_folds(framed, &[&actions[3], &actions[4]], module).unwrap();
-    let legacy = snapshot.repartition_links(&folds).unwrap();
+    let expected = snapshot
+        .fold_product(&framed.memory, &folds, &mut LogicBudget::default())
+        .unwrap();
     let findings = apply_unit(framed, actions[3].location, &mut state).unwrap();
     assert!(
         findings
             .iter()
             .all(|o| o.obligation.status() == ObligationStatus::Proven)
     );
-    assert_eq!(state, legacy);
+    assert_eq!(state, expected);
+    let (holder, untouched) = snapshot
+        .predicate_instances()
+        .iter()
+        .find(|(_, p)| p.is_folded())
+        .unwrap();
+    assert_eq!(&state.predicate_instances()[holder], untouched);
     assert_eq!(state.predicate_instances().len(), 3);
     let mut broken = input;
     let Some(AbstractValue::Permission(p)) = broken.value(owner).copied() else {

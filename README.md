@@ -189,6 +189,9 @@ also pass two existing trees to `graft` and get both original roots back. If
 the source branch exists and the destination is empty, the entire branch moves.
 Otherwise both trees stay unchanged. The compiler infers the paired owner
 transfers for this guarded edit. Parent links never confer ownership.
+The verifier checks where the subtree goes separately from which root each
+result field holds. The public contract requires both roots in parameter
+order on every path.
 
 The [cyclic graph examples](examples/README.md#cyclic-graphs) separate raw
 edges from ownership. The verifier checks any number of laps around a fixed
@@ -219,6 +222,8 @@ be returned to each other's issuer.
 The [package delivery example](examples/README.md#finite-package-delivery)
 shows how a library proves which original node it hands to a client. Provider
 issuance and linking check the mapping even when two nodes store equal values.
+Each declared group must also match a complete sealed package, not just a
+collection of occupied fields.
 The [local regrouping example](tests/support/fold-components.nera) shows how
 consecutive `fold` operations can exchange owners between packages while
 leaving an unrelated owner untouched. The order of these proof steps does
@@ -234,7 +239,8 @@ ownership through every branch and jump until the client unpacks the result.
 Each recursive call must follow the direct child declared by the list predicate.
 The destination list stays sealed throughout the search. The verifier tracks
 its original root and reserved permission separately from the search result.
-Reinsertion consumes the detached node's permission exactly once.
+Unpacking checks that the original nodes are in the right order and that only
+the selected node is separate. Reinsertion consumes its permission exactly once.
 
 The [dynamic region examples](examples/README.md#dynamic-regions) borrow
 multiple parts of the same allocation for writing. They cover adjacent or

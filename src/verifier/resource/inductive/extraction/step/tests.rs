@@ -234,7 +234,7 @@ fn deferred_cuts_require_all_reservations_and_the_exact_opaque_endpoint() {
 }
 
 #[test]
-fn constructor_products_and_legacy_equations_agree_on_every_exposed_cell_and_exit() {
+fn constructor_products_require_exactly_the_changed_cells_on_every_exit() {
     let access = VirMemoryAccess::new(crate::VirTypeId::new(3), crate::VirLayoutId::new(2));
     let layout = Layout {
         node: access,
@@ -243,9 +243,8 @@ fn constructor_products_and_legacy_equations_agree_on_every_exposed_cell_and_exi
         forward: VirFieldId::new(7),
         backward: VirFieldId::new(2),
     };
-    let resolved = |case| {
+    let resolved = |case: Case| {
         let mut frame = Frame::start(false);
-        frame.case = Some(case);
         assert!(frame.boundary.output.is_empty() && frame.boundary.writes.is_empty());
         let cut = (case == Case::Here).then_some(crate::predicate_logic::delivery::word::Cut {
             left: 1,
@@ -269,18 +268,6 @@ fn constructor_products_and_legacy_equations_agree_on_every_exposed_cell_and_exi
         frame.slots = frame.boundary.input.clone();
         frame
     };
-    let mut cases: Vec<_> = [
-        Case::Singleton,
-        Case::LastChild,
-        Case::Here,
-        Case::ThereMiss,
-        Case::ThereHit,
-    ]
-    .into_iter()
-    .map(resolved)
-    .collect();
-    // Compare each cell with the old oracle *after* a complete transport.
-    // A pending input deliberately has no output equation yet.
     let joined = |suffix| {
         let mut f = Frame::start(true);
         f.boundary = Boundary::pending(suffix);
@@ -291,21 +278,37 @@ fn constructor_products_and_legacy_equations_agree_on_every_exposed_cell_and_exi
             slots.insert(Rest, Opaque);
         }
         f.boundary = f.boundary.placement(Root, &slots).unwrap().0;
+        assert_eq!(f.boundary.output, slots);
         f
     };
-    cases.extend([joined(false), joined(true)]);
+    let (next, prev) = (layout.forward, layout.backward);
+    let cut = [
+        ((Root, next), Address(Rest)),
+        ((Rest, prev), Address(Root)),
+        ((Child, next), Null),
+        ((Child, prev), Null),
+    ];
+    let join = [
+        ((Root, next), Address(Child)),
+        ((Child, prev), Address(Root)),
+        ((Child, next), Address(Rest)),
+        ((Rest, prev), Address(Child)),
+    ];
+    let cases = [
+        (resolved(Case::Singleton), Root, false, &[][..]),
+        (resolved(Case::LastChild), Root, false, &[]),
+        (resolved(Case::Here), Child, false, &cut),
+        (resolved(Case::ThereMiss), Root, true, &[]),
+        (resolved(Case::ThereHit), Selected, true, &[]),
+        (joined(false), Root, false, &join[..2]),
+        (joined(true), Root, false, &join[..]),
+    ];
     let ptr = VirValueId::new(1);
     let token = VirValueId::new(3);
-    for mut frame in cases {
-        let prepare = || match frame.case {
-            Some(c) => resolved(c),
-            None => joined(frame.slots.contains_key(&Rest)),
-        };
-        let mut reference = prepare();
+    for (mut frame, result, recursive, writes) in cases {
+        assert_eq!(frame.boundary.result, Some(result));
+        assert_eq!(frame.boundary.recursive(), recursive);
         for node in [Root, Child, Rest, Selected] {
-            if !reference.slots.contains_key(&node) {
-                continue;
-            }
             for field in [layout.forward, layout.backward] {
                 for value in [
                     Null,
@@ -314,30 +317,24 @@ fn constructor_products_and_legacy_equations_agree_on_every_exposed_cell_and_exi
                     Address(Rest),
                     Address(Selected),
                 ] {
-                    let mut old = prepare();
-                    let mut new = prepare();
-                    new.write(node, field, value).unwrap();
-                    let actual = new.valid_write(&layout, node, field).then_some(());
-                    assert_eq!(actual, old.legacy_write(&layout, node, field, value));
-                    if actual.is_some() {
-                        assert!(new.write(node, field, value).is_none());
-                        reference.writes.insert((node, field), value);
-                    }
+                    frame.write(node, field, value).unwrap();
+                    assert_eq!(
+                        frame.valid_write(&layout, node, field),
+                        writes.contains(&((node, field), value))
+                    );
+                    assert!(frame.write(node, field, value).is_none());
+                    assert!(frame.writes.remove(&(node, field)) == Some(value));
                 }
             }
         }
-        let result = frame.boundary.result.unwrap();
-        frame.writes = reference.writes.clone();
-        for f in [&mut reference, &mut frame] {
-            f.called = f.boundary.recursive();
-            f.slots = f.boundary.output.clone();
-            f.values.insert(ptr, Address(result));
-            f.values.insert(token, Owner(result));
-        }
-        assert!(reference.legacy_finish(&[ptr, token]));
+        frame.writes.extend(writes.iter().copied());
+        frame.called = recursive;
+        frame.slots = frame.boundary.output.clone();
+        frame.values.insert(ptr, Address(result));
+        frame.values.insert(token, Owner(result));
         assert_eq!(
             frame.complete(result).unwrap().is_some(),
-            frame.case.is_none() || frame.case == Some(Case::Here)
+            !writes.is_empty()
         );
         assert!(frame.finish(&layout, &[ptr, token]));
         assert!(!frame.finish(&layout, &[ptr, token]));

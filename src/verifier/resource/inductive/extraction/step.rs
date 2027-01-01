@@ -81,11 +81,8 @@ impl Case {
 }
 
 pub(super) struct Frame {
-    // In the inverse step Child is the independent input. No path label
-    // or supposed return value is available during execution.
+    // No path label or supposed return value is available during execution.
     inverse: bool,
-    #[cfg(test)]
-    case: Option<Case>,
     boundary: Boundary,
     values: BTreeMap<VirValueId, Term>,
     slots: Slots,
@@ -99,8 +96,6 @@ impl Frame {
         let boundary = Boundary::start(inverse);
         Self {
             inverse,
-            #[cfg(test)]
-            case: None,
             values: BTreeMap::new(),
             slots: boundary.input.clone(),
             boundary,
@@ -223,36 +218,7 @@ impl Frame {
             .get(&(node, field))
             .is_some_and(|&value| self.boundary.write(layout, node, field) == Some(value))
     }
-    #[cfg(test)]
-    fn legacy_write(
-        &mut self,
-        layout: &Layout,
-        node: Node,
-        field: VirFieldId,
-        value: Term,
-    ) -> Option<()> {
-        if self.case.is_none() {
-            let expected = match node {
-                Root if field == layout.forward => Address(Child),
-                ITEM if field == layout.backward => Address(Root),
-                ITEM if field == layout.forward && self.slots.contains_key(&Rest) => Address(Rest),
-                SUFFIX if field == layout.backward => Address(Child),
-                _ => return None,
-            };
-            return (expected == value && self.writes.insert((node, field), value).is_none())
-                .then_some(());
-        }
-        if self.case != Some(Case::Here) {
-            return None;
-        }
-        let expected = match node {
-            Root if field == layout.forward => Address(Rest),
-            SUFFIX if field == layout.backward => Address(Root),
-            ITEM => Null,
-            _ => return None,
-        };
-        (expected == value && self.writes.insert((node, field), value).is_none()).then_some(())
-    }
+
     fn descend(
         &mut self,
         arguments: &[VirValueId],
@@ -528,55 +494,5 @@ impl Frame {
             && self.get(*pointer) == Some(Address(result))
             && self.take(*permission) == Some(result)
             && self.no_owners()
-    }
-    #[cfg(test)]
-    fn legacy_finish(&mut self, values: &[VirValueId]) -> bool {
-        let [pointer, permission] = values else {
-            return false;
-        };
-        let Some(case) = self.case else {
-            let suffix = self.slots.contains_key(&Rest);
-            let mut expected = Slots::from([(Root, Attached(Child)), (Child, Empty)]);
-            if suffix {
-                expected.insert(Child, Attached(Rest));
-                expected.insert(Rest, Opaque);
-            }
-            return self.get(*pointer) == Some(Address(Root))
-                && self.take(*permission) == Some(Root)
-                && self.no_owners()
-                && !self.called
-                && self.slots == expected
-                && self.writes.len() == if suffix { 4 } else { 2 };
-        };
-        let (result, expected, descent, writes) = match case {
-            Case::Singleton | Case::LastChild => (Root, case.input(), false, 0),
-            Case::Here => (
-                Child,
-                Slots::from([
-                    (Root, Attached(Rest)),
-                    (Rest, Opaque),
-                    (Child, Attached(Root)),
-                ]),
-                false,
-                4,
-            ),
-            Case::ThereMiss => (Root, case.input(), true, 0),
-            Case::ThereHit => (
-                Selected,
-                Slots::from([
-                    (Root, Attached(Child)),
-                    (Child, Opaque),
-                    (Selected, Attached(Root)),
-                ]),
-                true,
-                0,
-            ),
-        };
-        self.get(*pointer) == Some(Address(result))
-            && self.take(*permission) == Some(result)
-            && self.no_owners()
-            && self.called == descent
-            && self.slots == expected
-            && self.writes.len() == writes
     }
 }

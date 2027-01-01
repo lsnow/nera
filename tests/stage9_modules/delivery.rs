@@ -102,6 +102,77 @@ fn private_position_policies_follow_the_actual_donor_without_redefining_v4() {
 }
 
 #[test]
+fn private_root_permutation_is_not_a_v4_handoff() {
+    use nera::verifier::summary::transition::{Destination, Role, observe};
+    let reversed = |src: &str| {
+        src.replace(
+            "remaining:source,joined:target",
+            "remaining:target,joined:source",
+        )
+    };
+    // In the third provider only two unselected, no-op worlds swap roots.
+    // The running client sees a conventional, directed transfer.
+    let conditional = trees::NURSERY_EXPLICIT.replace(
+        "    }\n    return Roots",
+        "    } else { return Roots{remaining:target,joined:source}; }\n    return Roots",
+    );
+    for (lib, always) in [
+        (reversed(trees::NURSERY), true),
+        (reversed(trees::NURSERY_EXPLICIT), true),
+        (conditional, false),
+    ] {
+        let v = intrusive::garden(&lib, trees::GARDEN)
+            .verify("garden")
+            .unwrap();
+        assert!(v.is_checked());
+        let id = transitions::id(&v, "nursery::graft");
+        let t = observe(&v, id).unwrap();
+        assert_eq!(t.outcomes.len(), 4);
+        for o in &t.outcomes {
+            let mut roots = o
+                .destinations
+                .iter()
+                .filter_map(|(n, d)| match d {
+                    Destination::Stored { key, .. } => Some((*key, t.inputs[n])),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            roots.sort_by_key(|r| r.0);
+            let nera::verifier::summary::transition::Partition::Positions { occupied, .. } =
+                o.partition
+            else {
+                panic!()
+            };
+            let first = usize::from(always || !occupied[0]);
+            assert_eq!(
+                roots.iter().map(|r| r.1).collect::<Vec<_>>(),
+                [Role::Owner(first), Role::Owner(1 - first)]
+            );
+        }
+        assert_eq!(
+            algebra::exact(|b| nera::verifier::algebra::calls(&v, id, b))
+                .steps
+                .len(),
+            1
+        );
+        assert_eq!(
+            interpret(v.validated_unit().unwrap().resolve().unwrap().runtime())
+                .unwrap()
+                .values(),
+            [VirRuntimeValue::U64(42)]
+        );
+        let issuer =
+            CompilerSession::new(intrusive::db(&[("nursery", &lib)]), Default::default()).unwrap();
+        let err = issuer.verify_provider("nursery").unwrap_err();
+        assert!(
+            matches!(err, ProviderError::Interface(_))
+                && format!("{err:?}").contains("incompatible position delivery"),
+            "{err:?}"
+        );
+    }
+}
+
+#[test]
 fn stored_roots_use_the_exact_private_frontier_even_when_all_returns_share_one_block() {
     use nera::verifier::summary::transition::{Destination, Partition, observe};
     let p = provider("nursery", trees::NURSERY);
@@ -1519,7 +1590,9 @@ fn missing_mistyped_or_duplicated_delivery_is_not_an_implicit_permutation() {
         );
     assert!(matches!(
         sign("splice", &swapped),
-        Err(ProviderError::Interface(_))
+        Err(ProviderError::Interface(
+            nera::InterfaceArtifactError::Inconsistent("incomplete package exit or effects")
+        ))
     ));
     // Even a physically valid implementation of a *different* partition
     // cannot silently change the advertised order by changing its proof.
@@ -1528,7 +1601,9 @@ fn missing_mistyped_or_duplicated_delivery_is_not_an_implicit_permutation() {
         .replace("Short{head:h,last:b}","Short{head:h,last:a}").replace("Item{node:a}","Item{node:b}");
     assert!(matches!(
         sign("splice", &both),
-        Err(ProviderError::Interface(_))
+        Err(ProviderError::Interface(
+            nera::InterfaceArtifactError::Inconsistent("incompatible package delivery")
+        ))
     ));
 }
 

@@ -1,6 +1,8 @@
 //! A partial injection on an exposed frontier. A vacant coordinate must be
 //! proved by the representation; absence of a raw address is not evidence.
 //! Neither the coordinates nor the substitution contain any permission.
+mod branch;
+pub(crate) use branch::Branch;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +34,63 @@ impl<K: Copy + Ord> Move<K> {
     }
 }
 
+/// A total observation of a finite domain. Each output position names its
+/// input original, or is witnessed empty. The outer Option on recovery is
+/// essential: neither missing evidence nor a lost original denotes vacancy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Delivery<const N: usize> {
+    sources: [Option<usize>; N],
+}
+
+impl<const N: usize> Delivery<N> {
+    pub(crate) fn recover<T: Copy + Eq>(
+        before: [Option<T>; N],
+        after: [Option<T>; N],
+    ) -> Option<Self> {
+        let mut unspent = before;
+        let mut sources = [None; N];
+        for (slot, item) in sources.iter_mut().zip(after) {
+            if let Some(item) = item {
+                let mut candidates = unspent
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| **v == Some(item));
+                let (i, _) = candidates.next()?;
+                if candidates.next().is_some() {
+                    return None;
+                }
+                unspent[i] = None;
+                *slot = Some(i);
+            }
+        }
+        unspent
+            .iter()
+            .all(Option::is_none)
+            .then_some(Self { sources })
+    }
+
+    pub(crate) fn substitute(occupied: [bool; N], changes: &[Move<usize>]) -> Option<Self> {
+        let before = std::array::from_fn(|i| occupied[i].then_some(i));
+        let input = before.iter().flatten().map(|&i| (i, i)).collect();
+        let output = Move::substitute(changes, input)?;
+        Self::recover(before, std::array::from_fn(|i| output.get(&i).copied()))
+    }
+
+    pub(crate) fn destination(self, original: usize) -> Option<usize> {
+        self.sources.iter().position(|&s| s == Some(original))
+    }
+
+    pub(crate) fn changes(self) -> impl Iterator<Item = Move<usize>> {
+        self.sources
+            .into_iter()
+            .enumerate()
+            .filter_map(|(to, source)| {
+                let from = source?;
+                (from != to).then_some(Move { from, to })
+            })
+    }
+}
+
 /// The support of a change in the directed incidences of a forest. Keys
 /// identify whole originals, never their generation or their address bits.
 /// Merely refreshing an attachment to the same parent is not a new edge.
@@ -50,16 +109,33 @@ pub(crate) fn changed<T: Copy + Ord, F: Ord>(
     out
 }
 
-/// For a conditional fill the vacant slot and the original are both
-/// premises. Otherwise the complete product, including Base, is framed.
-#[cfg(test)]
-pub(crate) fn fill<T: Copy>([source, target]: [Option<T>; 2]) -> Option<T> {
-    if target.is_none() { source } else { None }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovered_slots_preserve_every_original_and_only_proved_vacancies() {
+        let a = [Some('x'), None, Some('y'), Some('z')];
+        let b = [Some('y'), Some('x'), Some('z'), None];
+        let d = Delivery::recover(a, b).unwrap();
+        assert_eq!(d.destination(1), None);
+        assert_eq!(d.destination(2), Some(0));
+        let moves = d.changes().collect::<Vec<_>>();
+        assert_eq!(
+            Delivery::substitute(a.map(|v| v.is_some()), &moves),
+            Some(d)
+        );
+        for i in 0..4 {
+            for j in 0..4 {
+                let mut wrong = b;
+                wrong[i] = b[j];
+                assert_eq!(Delivery::recover(a, wrong).is_some(), i == j);
+                assert_eq!(Delivery::recover(wrong, a).is_some(), i == j);
+            }
+        }
+        assert!(Delivery::recover([Some(1); 2], [Some(1); 2]).is_none());
+        assert!(Delivery::substitute([true], &[Move { from: 0, to: 1 }]).is_none());
+    }
 
     #[test]
     fn changed_incidences_exclude_unmoved_siblings_and_deep_descendants() {

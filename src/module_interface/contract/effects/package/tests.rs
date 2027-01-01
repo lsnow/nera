@@ -6,6 +6,129 @@ use crate::{
 };
 
 #[test]
+fn two_by_two_delivery_uses_real_groups_before_v4_rejects_the_arity() {
+    let lib = concat!(
+        include_str!("../../../../../spec/cases/modules/intrusive/splice.nera"),
+        "\n",
+        include_str!("../../../../../tests/support/cross-packages.nera")
+    );
+    let app = include_str!("../../../../../spec/cases/modules/intrusive/exchange.nera")
+        .replace(
+            "use splice::Parts;",
+            "use splice::Parts; use splice::Both; use splice::cross;",
+        )
+        .replace(
+            "let other=y.rest;",
+            "let pair=cross(x.rest,y.rest); let other=pair.right;",
+        )
+        .replace("let rest=x.rest;", "let rest=pair.left;");
+    let file = |name: &str, src: &str| {
+        SourceInput::new(name, SourceFile::from_text(format!("{name}.nera"), src))
+    };
+    let c = CompilerSession::modules(
+        SourceDatabase::new(vec![file("splice", lib), file("exchange", &app)]).unwrap(),
+        Default::default(),
+        "exchange::main",
+    )
+    .unwrap();
+    let a = c.analyze("exchange").unwrap();
+    let hir = a.frontend().hir().unwrap();
+    let v = c.verify("exchange").unwrap();
+    assert!(v.is_checked(), "{:?}", v.diagnostics());
+    let unit = v.validated_unit().unwrap();
+    let runtime = unit.runtime();
+    let id = runtime
+        .functions
+        .iter()
+        .find(|f| f.name == "splice::cross")
+        .unwrap()
+        .id;
+    let f = &hir.functions()[id.get() as usize];
+    let abi = &runtime.abis.function(id).unwrap().signature;
+    let proof = &v.verification().unwrap().functions()[&id];
+    let product = crate::verifier::summary::transition::product_abi(
+        proof.summary(),
+        unit,
+        id,
+        proof.cfg(),
+        &mut LogicBudget::default(),
+    )
+    .unwrap();
+    let short = hir.layout_of(f.signature.parameters[0]).unwrap();
+    let both = hir.layout_of(f.signature.return_type).unwrap();
+    let parts = [short, short];
+    let rows = offsets(both, &parts).unwrap();
+    let binding = &abi.results()[0];
+    assert!(product.agrees(binding, &rows).is_some());
+    let [a, b, c, d] = rows.iter().flatten().copied().collect::<Vec<_>>()[..] else {
+        panic!()
+    };
+    for wrong in [
+        vec![vec![a, b, c, d]],
+        vec![vec![a], vec![b, c, d]],
+        vec![vec![a, c], vec![b, d]],
+        vec![vec![b, a], vec![c, d]],
+        vec![vec![a, b], vec![a, b]],
+    ] {
+        assert!(product.agrees(binding, &wrong).is_none());
+    }
+    let check = |eq: Option<&Equation>| {
+        prove(
+            proof.summary(),
+            (abi, &product),
+            &parts,
+            Some(both),
+            &parts,
+            eq,
+            &mut LogicBudget::default(),
+        )
+    };
+    let eq = &hir.specs().deliveries[&f.id];
+    assert_eq!(eq.sources, [(0, 0), (1, 1), (1, 0), (0, 1)]);
+    let checked = check(Some(eq)).unwrap();
+    assert!(checked.v4().is_none());
+    assert!(check(None).is_none());
+    for mut rank in 1..24 {
+        let mut wrong = eq.clone();
+        for i in (1..4).rev() {
+            wrong.sources.swap(i, i - rank % (i + 1));
+            rank /= i + 1;
+        }
+        assert!(check(Some(&wrong)).is_none());
+    }
+    let report = crate::verifier::algebra::calls(&v, id, &mut LogicBudget::default()).unwrap();
+    assert_eq!(report.steps.len(), 1);
+    let delta = &report.steps[0].delta;
+    assert_eq!(delta.flows.len(), 4);
+    assert_eq!(delta.returned_buffers.len(), 3);
+    assert_eq!(delta.frame.len(), 2);
+    assert!(
+        v.verification()
+            .unwrap()
+            .trust_report()
+            .entries()
+            .is_empty()
+    );
+    assert_eq!(
+        crate::interpret(unit.resolve().unwrap().runtime())
+            .unwrap()
+            .values(),
+        [crate::VirRuntimeValue::U64(42)]
+    );
+    let issuer = CompilerSession::new(
+        SourceDatabase::new(vec![file("splice", lib)]).unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    assert!(matches!(
+        issuer.verify_provider("splice"),
+        Err(crate::session::ProviderError::Interface(
+            crate::InterfaceArtifactError::Inconsistent("unsupported by-value package signature")
+        ))
+    ));
+}
+
+#[test]
 fn split_and_merge_require_each_actual_slot_and_footprint_in_every_world() {
     let file = |name: &str, src: &str| {
         SourceInput::new(name, SourceFile::from_text(format!("{name}.nera"), src))
@@ -50,23 +173,35 @@ fn split_and_merge_require_each_actual_slot_and_footprint_in_every_world() {
             }
         }
         let declaration = &hir.specs().deliveries[&hir.functions()[id.get() as usize].id];
+        let expected = if exit == SealedExit::PackageSplit {
+            [(0, 0), (0, 2), (0, 1)]
+        } else {
+            [(0, 0), (1, 0), (0, 1)]
+        };
+        assert_eq!(declaration.sources, expected);
+        let s = preview.verification().unwrap().functions()[&id].summary();
+        let cfg = preview.verification().unwrap().functions()[&id].cfg();
+        let product = crate::verifier::summary::transition::product_abi(
+            s,
+            preview.validated_unit().unwrap(),
+            id,
+            cfg,
+            &mut Default::default(),
+        )
+        .unwrap();
         let check = |s: &FunctionSummary| {
-            let legacy = audit(s, abi, &inputs, Some(output), &parts);
-            let projected = prove(
+            prove(
                 s,
-                abi,
+                (abi, &product),
                 &inputs,
                 Some(output),
                 &parts,
                 Some(declaration),
                 &mut Default::default(),
-            );
-            assert_eq!(projected, legacy);
-            projected
+            )?
+            .v4()
         };
-        let s = preview.verification().unwrap().functions()[&id].summary();
         assert_eq!(check(s).unwrap().0, exit);
-        let cfg = preview.verification().unwrap().functions()[&id].cfg();
         let valid = |summary: &FunctionSummary| {
             crate::verifier::summary::transition::product_abi(
                 summary,
@@ -102,13 +237,14 @@ fn split_and_merge_require_each_actual_slot_and_footprint_in_every_world() {
             budget.charge(MAX_SUBSTITUTION_NODES - n).unwrap();
             let result = prove(
                 s,
-                abi,
+                (abi, &product),
                 &inputs,
                 Some(output),
                 &parts,
                 Some(declaration),
                 &mut budget,
-            );
+            )
+            .and_then(Checked::v4);
             (result, n - budget.remaining())
         };
         let (_, cost) = run(MAX_SUBSTITUTION_NODES);
@@ -136,34 +272,22 @@ fn split_and_merge_require_each_actual_slot_and_footprint_in_every_world() {
             std::mem::swap(&mut head[1].state, &mut tail[0].state);
         }
         let mut b = LogicBudget::default();
-        let physical = inspect(
+        let physical = prove(
             &other,
-            abi,
+            (abi, &product),
             &inputs,
             Some(output),
             &parts,
-            |groups, result| {
-                let rows = groups.iter().map(|(_, g)| g.as_slice()).collect::<Vec<_>>();
-                permuted.check(&rows, result, &mut b)
-            },
-        );
-        assert!(physical.is_some());
-        assert!(
-            prove(
-                &other,
-                abi,
-                &inputs,
-                Some(output),
-                &parts,
-                Some(&permuted),
-                &mut LogicBudget::default()
-            )
-            .is_none()
-        );
+            Some(&permuted),
+            &mut b,
+        )
+        .unwrap();
+        assert!(physical.v4().is_none());
+        assert!(check(&other).is_none());
         assert!(
             prove(
                 s,
-                abi,
+                (abi, &product),
                 &inputs,
                 Some(output),
                 &parts,
@@ -261,19 +385,25 @@ fn a_second_bad_world_cannot_hide_behind_a_complete_package_or_a_may_free_union(
             None
         };
         let summary = preview.verification().unwrap().functions()[&id].summary();
+        let product = crate::verifier::summary::transition::product_abi(
+            summary,
+            preview.validated_unit().unwrap(),
+            id,
+            preview.verification().unwrap().functions()[&id].cfg(),
+            &mut Default::default(),
+        )
+        .unwrap();
         let check = |body: &FunctionSummary| {
-            let legacy = audit(body, abi, &[before.unwrap()], after, &[]);
-            let current = prove(
+            prove(
                 body,
-                abi,
+                (abi, &product),
                 &[before.unwrap()],
                 after,
                 &[],
                 None,
                 &mut Default::default(),
-            );
-            assert_eq!(current, legacy);
-            current
+            )?
+            .v4()
         };
         assert_eq!(check(summary).unwrap().0, expected);
         let root = buffer(&abi.parameters()[0]).unwrap();

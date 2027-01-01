@@ -1,11 +1,7 @@
-//! Old per-operation judgments exist only here as a differential oracle.
+//! Exercise the common delivery judgment and the actual publication boundary.
 mod admission;
 use super::super::tests::preview;
 use super::*;
-
-fn legacy(s: &FunctionSummary) -> bool {
-    extraction::profile(s) || s.insertion_worlds() || s.graft_worlds()
-}
 
 // Exercise the real publication boundary with a fresh private registry.
 // In particular an unchanged SCC candidate cannot authorize a final recheck
@@ -125,7 +121,7 @@ fn strict_descent_binds_both_continuations_to_the_actual_child_and_selector() {
     let s = v.verification().unwrap().functions()[&f.id].summary();
     let publish = publisher(&v);
     let proof = s.extraction.as_ref().unwrap();
-    assert!(extraction::legacy_descent(s, proof) && s.delivery_profile());
+    assert!(extraction::descent(s, proof) && s.delivery_profile());
     let traces = &s.extraction_shape.as_ref().unwrap().segment_traces;
     let crate::VirLocation::Instruction { block, .. } = proof.descent else {
         panic!()
@@ -145,6 +141,17 @@ fn strict_descent_binds_both_continuations_to_the_actual_child_and_selector() {
     assert_ne!(cuts[0].1.exposed, cuts[1].1.exposed);
     let worlds = &s.call_uses[0].observation.worlds;
     assert_eq!(worlds.len(), 4);
+    let outline = |s: &FunctionSummary| {
+        let [call] = s.call_uses.as_slice() else {
+            panic!()
+        };
+        call.observation
+            .worlds
+            .iter()
+            .map(|w| (w.return_evidence, w.resources.len(), w.results.len()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(outline(s), [(1, 2, 2), (2, 2, 2), (3, 2, 2), (4, 2, 2)]);
     for (i, w) in worlds.iter().enumerate() {
         let other = worlds.iter().find(|x| x.results != w.results).unwrap();
         for fault in 0..6 {
@@ -162,10 +169,9 @@ fn strict_descent_binds_both_continuations_to_the_actual_child_and_selector() {
                     x.resources.clone_from(&other.resources);
                 }
             }
-            // Mutate the redundant snapshot too. A count and the same
-            // return-evidence sequence still satisfy the old admission.
+            // Preserve the row sequence and widths even in the redundant copy.
             bad.extraction_shape.as_mut().unwrap().calls = bad.call_uses.clone();
-            assert!(extraction::legacy_descent(&bad, proof));
+            assert_eq!(outline(&bad), outline(s));
             assert!(!bad.delivery_profile() && !publish(name, s, &bad));
             assert!(recursive::seed(&bad).is_none() && !recursive::covers(s, &bad));
             assert!(bad.validate_structure(&unit, f.id, v.config()).is_err());
@@ -192,7 +198,7 @@ fn strict_descent_binds_both_continuations_to_the_actual_child_and_selector() {
                 .clone_from(&cuts[0].1.results),
         }
         shape.calls = bad.call_uses.clone();
-        assert!(extraction::legacy_descent(&bad, proof));
+        assert_eq!(outline(&bad), outline(s));
         assert!(!bad.delivery_profile() && !publish(name, s, &bad));
         assert!(bad.validate_structure(&unit, f.id, v.config()).is_err());
     }
@@ -641,6 +647,17 @@ fn position_tags_require_physical_occupancy_even_when_the_reads_and_blocks_coinc
         assert!(!bad.delivery_profile() && !publish(name, s, bad));
         assert!(bad.validate_structure(&unit, id, v.config()).is_err());
     };
+    let cfg = v.verification().unwrap().functions()[&id].cfg();
+    for i in 0..4 {
+        let mut frozen = cfg.clone();
+        frozen.position_traces.remove(i);
+        let mut trial = s.clone();
+        trial.closed = false;
+        trial.state = SummaryState::Candidate;
+        trial.projected_state = SummaryState::Candidate;
+        SummaryRegistry::new(s.binding.clone()).close(name, &mut trial, &frozen);
+        assert!(!trial.closed, "missing frozen position trace {i}");
+    }
     for (i, j) in [(0, 2), (0, 3), (2, 3)] {
         // Do not swap evidence numbers, traces, or any transport. Even the
         // new no-op destination map is consistent with the proposed labels.
@@ -692,7 +709,7 @@ fn position_tags_require_physical_occupancy_even_when_the_reads_and_blocks_coinc
 }
 
 #[test]
-fn delivery_products_replace_the_three_legacy_world_judgments() {
+fn delivery_products_bind_every_segment_and_tree_exit_to_the_frozen_world() {
     for (v, names) in [
         (
             preview(
@@ -723,10 +740,7 @@ fn delivery_products_replace_the_three_legacy_world_judgments() {
                 .find(|f| f.name == name)
                 .unwrap();
             let s = v.verification().unwrap().functions()[&f.id].summary();
-            assert!(
-                legacy(s) && s.delivery_profile() && publish(name, s, s),
-                "{name}"
-            );
+            assert!(s.delivery_profile() && publish(name, s, s), "{name}");
             let mut wrong = s.clone();
             let exits = if let Some(shape) = &mut wrong.insertion_shape {
                 &mut shape.exits
@@ -736,10 +750,11 @@ fn delivery_products_replace_the_three_legacy_world_judgments() {
                 &mut wrong.graft_shape.as_mut().unwrap().exits
             };
             // Change only the last frozen case, not the constructor proof,
-            // return_evidence, alternative or world. Legacy checked blocks
-            // at best and cannot distinguish this mutation.
+            // return_evidence, alternative or world.
             exits.last_mut().unwrap().1 += 1;
-            assert!(legacy(&wrong) && !wrong.delivery_profile());
+            assert_eq!(wrong.world_shapes, s.world_shapes);
+            assert_eq!(wrong.normal_returns, s.normal_returns);
+            assert!(!wrong.delivery_profile());
             assert!(!publish(name, s, &wrong));
             if s.extraction.is_some() {
                 assert!(recursive::seed(&wrong).is_none());
@@ -953,7 +968,7 @@ fn delivery_products_replace_the_three_legacy_world_judgments() {
                     // Debug DTO by equality alone is not a product proof.
                     bad.world_shapes[i] = w.clone();
                     assert!(
-                        !legacy(&bad) && !bad.delivery_profile(),
+                        bad.world_shapes[i] != s.world_shapes[i] && !bad.delivery_profile(),
                         "{name} {i} {fault}"
                     );
                     assert!(!publish(name, s, &bad));

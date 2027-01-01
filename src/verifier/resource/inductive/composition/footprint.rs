@@ -142,23 +142,6 @@ impl ResourceState {
         Ok(())
     }
 
-    pub(in crate::verifier) fn delivery_occupancy(
-        &self,
-        pointer: VirValueId,
-        field: u32,
-    ) -> Option<bool> {
-        let root = self
-            .predicates
-            .compositions
-            .get(&PredicateHolder(pointer.get()))?;
-        if !root.whole_root() || root.binding?.pointer != pointer {
-            return None;
-        }
-        let mut edges = root.children.iter().filter(|e| e.field == field);
-        let occupied = edges.next()?.target.is_some();
-        edges.next().is_none().then_some(occupied)
-    }
-
     // The transfer checked the packed forest. Reconstruct its ordered input
     // domain independently of any reported member list or group boundary.
     pub(in crate::verifier::resource::inductive) fn forest_originals(

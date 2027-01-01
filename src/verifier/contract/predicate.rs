@@ -11,6 +11,67 @@ pub(in crate::verifier) struct Interface {
 }
 
 impl Interface {
+    /// Resolve the declared interface itself. A helper premise, if any, is a
+    /// separate call adapter and cannot replace the declared result seal.
+    pub(in crate::verifier) fn resolve(
+        unit: &crate::VirUnit,
+        usage: &crate::VirPredicateInterface,
+    ) -> Result<Self, ContractDefinitionError> {
+        use ContractDefinitionError::{InvalidRange, MissingOrigin};
+        let declaration = unit
+            .specs
+            .predicates()
+            .get(usage.predicate.get() as usize)
+            .ok_or(InvalidRange)?;
+        let module = unit
+            .source_map
+            .source_span_for_origin(declaration.origin)
+            .ok_or(MissingOrigin(declaration.origin))?
+            .source
+            .get();
+        let definition = PredicateDefinition::from_vir(&unit.memory, declaration, module)
+            .map_err(|_| MissingOrigin(declaration.origin))?;
+        let abi = &unit
+            .runtime
+            .abis
+            .function(usage.function)
+            .ok_or(InvalidRange)?
+            .signature;
+        let projections = usage
+            .bindings
+            .iter()
+            .zip(&usage.fields)
+            .map(|(&(p, q), path)| {
+                if path.is_empty() {
+                    return Ok(None);
+                }
+                let binding = if usage.ensures {
+                    abi.results().iter().find(|b| {
+                        b.parameter_slots().first() == Some(&p) && b.result_slots() == [q]
+                    })
+                } else {
+                    abi.parameters()
+                        .iter()
+                        .find(|b| b.parameter_slots() == [p, q])
+                }
+                .ok_or(InvalidRange)?;
+                let crate::VirAbiValue::IndirectAggregate { access } = binding.value() else {
+                    return Err(InvalidRange);
+                };
+                let (offset, access, _) =
+                    crate::vir::predicate_owner_field(&unit.memory, *access, path)
+                        .ok_or(InvalidRange)?;
+                Ok(Some((offset, access)))
+            })
+            .collect::<Result<_, ContractDefinitionError>>()?;
+        Ok(Self {
+            definition,
+            projections,
+            metadata: usage.clone(),
+            helper_premise: None,
+        })
+    }
+
     fn arguments(
         &self,
         values: &[VirValueId],

@@ -7,7 +7,10 @@ use crate::verifier::{
 };
 use crate::{
     FunctionVerification, VirFunction,
-    predicate_logic::{LogicBudget, delivery::slots::Move},
+    predicate_logic::{
+        LogicBudget,
+        delivery::slots::{Delivery, Move},
+    },
 };
 
 fn allocation(p: AbstractPointer) -> Option<crate::verifier::AbstractAllocationId> {
@@ -23,8 +26,8 @@ fn incidences(
     state: &ResourceState,
     roots: [AbstractPointer; 2],
     proof: &GraftSummary,
-) -> Option<BTreeMap<usize, crate::verifier::AbstractAllocationId>> {
-    let mut children = BTreeMap::new();
+) -> Option<[Option<crate::verifier::AbstractAllocationId>; 2]> {
+    let mut children = [None; 2];
     for (i, root) in roots.into_iter().enumerate() {
         let (range, access) = proof.cells[i];
         let child = state
@@ -38,10 +41,15 @@ fn incidences(
             {
                 return None;
             }
-            children.insert(i, id);
+            children[i] = Some(id);
         }
     }
     Some(children)
+}
+
+pub(crate) struct CheckedPositions {
+    pub(crate) movements: Vec<Move<usize>>,
+    pub(crate) roots: Vec<Delivery<2>>,
 }
 
 pub(crate) fn positions_abi(
@@ -49,9 +57,10 @@ pub(crate) fn positions_abi(
     function: &VirFunction,
     abi: &VirAbiSignature,
     budget: &mut LogicBudget,
-) -> Option<Vec<Move<usize>>> {
+) -> Option<CheckedPositions> {
     let cfg = verified.cfg();
     let body = verified.summary();
+    projection::position_returns(body, cfg)?;
     let proof = body.graft.as_ref()?;
     let entries = cfg.block(function.entry)?.entry_conditional_state().cases();
     let params = &function
@@ -71,7 +80,10 @@ pub(crate) fn positions_abi(
     };
     let buffer = formal(Role::ResultStorage(0))?;
     let owners = [formal(Role::Owner(0))?, formal(Role::Owner(1))?];
-    let mut movements = vec![];
+    let mut checked = CheckedPositions {
+        movements: vec![],
+        roots: vec![],
+    };
     for o in outcomes {
         let Partition::Positions {
             occupied,
@@ -117,20 +129,32 @@ pub(crate) fn positions_abi(
             return None;
         }
         let mut roots = [AbstractPointer::null(); 2];
-        for (i, name) in owners.into_iter().enumerate() {
+        let mut originals = [None; 2];
+        let mut stored = [None; 2];
+        for (i, key) in proof.keys.into_iter().enumerate() {
             let (p, q) = binding(abi.parameters().get(i)?.parameter_slots())?;
-            let key = proof.keys[i];
-            if o.destinations.get(name) != Some(&Destination::Stored { buffer, key })
-                || storage.resource_payload(key)
-                    != MovePathState::available(TypedResourcePayload::new(p, q))
+            let MovePathState::Available(payload) = storage.resource_payload(key) else {
+                return None;
+            };
+            originals[i] = Some(TypedResourcePayload::new(p, q));
+            stored[i] = Some(*payload);
+            roots[i] = p;
+        }
+        let order = Delivery::recover(originals, stored)?;
+        let evidence = o.world.return_evidence;
+        let keys = body.root_keys(evidence)?;
+        for (i, name) in owners.into_iter().enumerate() {
+            let key = proof.keys[order.destination(i)?];
+            if key != keys[i]
+                || o.destinations.get(name) != Some(&Destination::Stored { buffer, key })
             {
                 return None;
             }
-            roots[i] = p;
         }
+        checked.roots.push(order);
         let input = incidences(entry, roots, proof)?;
         let output = incidences(exit, roots, proof)?;
-        if occupied != [0, 1].map(|i| input.contains_key(&i)) {
+        if occupied != input.map(|item| item.is_some()) {
             return None;
         }
         let index = |position: Position<'_>| {
@@ -143,10 +167,11 @@ pub(crate) fn positions_abi(
                 to: index(b)?,
             }),
         };
-        if Move::substitute(change.as_slice(), input)? != output {
+        let actual = Delivery::recover(input, output)?;
+        if actual != proof.frontiers.get(evidence)?.delivery || actual.changes().ne(change) {
             return None;
         }
-        movements.extend(change);
+        checked.movements.extend(actual.changes());
     }
-    Some(movements)
+    Some(checked)
 }

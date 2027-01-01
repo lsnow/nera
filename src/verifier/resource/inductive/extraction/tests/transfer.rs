@@ -389,6 +389,12 @@ fn extracted_package_is_rebuilt_only_on_a_hit_and_real_owner_crosses_the_discrim
             .zip(&after)
         {
             assert_eq!(a.id == b.id, hit.is_none_or(|x| i > x + 1));
+            if let Some(x) = hit
+                && i <= x + 1
+            {
+                // The detached record and opening occupy consecutive stamps.
+                assert_eq!(b.id.0, s.next_predicate_scope + i as u64 + u64::from(i > x));
+            }
             let Some(old) = a.construction.step() else {
                 assert_eq!(a, b);
                 continue;
@@ -407,6 +413,8 @@ fn extracted_package_is_rebuilt_only_on_a_hit_and_real_owner_crosses_the_discrim
         if let Some(x) = hit {
             let h = before[x].construction.step().unwrap();
             let receipt = &t.state.predicates.inductive[&REMOVED];
+            assert_eq!(receipt.id.0, s.next_predicate_scope + x as u64);
+            assert_eq!(receipt.opening.as_ref().unwrap().id.0, receipt.id.0 + 1);
             assert!(!before.iter().any(|r| r.id == receipt.id));
             assert_eq!(
                 receipt.construction.step().unwrap().allocation,

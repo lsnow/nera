@@ -300,8 +300,6 @@ fn open(
         let (route, boundary) = row?;
         let mut path = Path {
             inverse: true,
-            #[cfg(test)]
-            case: None,
             boundary,
             bindings: bindings(
                 entry,

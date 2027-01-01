@@ -140,7 +140,10 @@ impl Pair<'_> {
                 .ok_or(E::Unpaired)?
                 .world
             }
-            Partition::Ordinary => self.stored(t, o, memory).ok_or(E::Storage)?,
+            Partition::Ordinary => {
+                let product = boundary::StoredProduct::compile(body, abi).ok_or(E::Storage)?;
+                self.stored(t, o, memory, &product).ok_or(E::Storage)?
+            }
             _ => return Err(E::Unsupported),
         };
         let mut actuals = BTreeMap::new();
@@ -186,6 +189,7 @@ impl Pair<'_> {
         t: &Transition<'_>,
         o: &Outcome<'_>,
         memory: &VirMemorySchema,
+        product: &boundary::StoredProduct,
     ) -> Option<WorldInstantiation> {
         let [result] = t.abi.results() else {
             return None;
@@ -193,8 +197,10 @@ impl Pair<'_> {
         let mut rows = BTreeMap::new();
         let mut originals = BTreeMap::new();
         let output = Buffer::bind(result, true, self.args, self.before, memory)?;
+        product.check(&output, self.after)?;
         for (i, binding) in t.abi.parameters().iter().enumerate() {
             let buf = Buffer::bind(binding, false, self.args, self.before, memory)?;
+            product.check(&buf, self.before)?;
             self.storage(&buf, Role::ArgumentStorage(i), &t.inputs, o, &mut rows)?;
             let before = self.before.allocation(buf.id)?;
             let after = self.after.allocation(buf.id)?;
@@ -208,7 +214,6 @@ impl Pair<'_> {
                 let name = buf.name(vec![key.offset_bytes()]);
                 if t.inputs.get(&name) != Some(&Role::Owner(i))
                     || payload.pointer().memory_access() != Some(access)
-                    || self.before.finite_storage_claims(buf.id, key) != 1
                     || after.resource_payload(key) != MovePathState::Moved
                     || rows.insert(name.clone(), id).is_some()
                     || originals.insert(id, (name, payload)).is_some()
@@ -231,7 +236,6 @@ impl Pair<'_> {
             if before.resource_payload(key) != MovePathState::Moved
                 || payload.pointer().memory_access() != Some(access)
                 || payload != original
-                || self.after.finite_storage_claims(output.id, key) != 1
                 || o.destinations.get(&name)
                     != Some(&Destination::Stored {
                         buffer: &output.name(vec![]),

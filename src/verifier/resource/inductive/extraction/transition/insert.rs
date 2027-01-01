@@ -130,7 +130,7 @@ pub(in crate::verifier) fn insert(
         return Err(Error::Profile);
     }
     let (evidence, route, boundary) = proof.plan.insertion(path.len() > 1).ok_or(Error::Profile)?;
-    let cut = proof
+    let delivery = proof
         .plan
         .expand(evidence, path.len())
         .ok_or(Error::Profile)?;
@@ -158,25 +158,8 @@ pub(in crate::verifier) fn insert(
         permission: token.id,
     };
     let originals = product::Product::bind(input, &path, Some(item))?;
-    #[cfg(test)]
-    let mut reference = out.clone();
     originals.withdraw(&mut out, holder)?;
-    let instance = originals.install(&mut out, Some(cut.left), (holder, binding), None, budget)?;
-    #[cfg(test)]
-    {
-        let mut expected = path.clone();
-        expected.insert(1, item);
-        let id = legacy_splice(
-            &mut reference,
-            &expected,
-            holder,
-            binding,
-            &mut LogicBudget::default(),
-        )
-        .unwrap();
-        assert_eq!(id, instance);
-        assert_eq!(reference, out);
-    }
+    let instance = originals.install(&mut out, delivery, (holder, binding), None, budget)?;
     let current = audited_spine(
         &out,
         DecompositionRequest {
@@ -188,107 +171,14 @@ pub(in crate::verifier) fn insert(
         budget,
     )?;
     let joined = product::Product::bind(&out, &current, None)?;
-    let actual = originals.placement(joined)?;
-    if actual != cut {
+    originals.verify(joined, delivery, budget)?;
+    factory::check_frame(&out).map_err(|e| resource(InductiveCheckError::Resource(e)))?;
+    if input.spends_receipt(incoming, member, &out, binding) != Some(delivery) {
         return Err(Error::Profile);
     }
-    originals.verify(joined, Some(actual.left), budget)?;
-    factory::check_frame(&out).map_err(|e| resource(InductiveCheckError::Resource(e)))?;
-    input
-        .spends_receipt(incoming, member, &out, binding)
-        .ok_or(Error::Profile)?;
     Ok(Call {
         state: out,
         before,
         evidence,
     })
-}
-
-// The two inputs and the original right neighbour get fresh constructor
-// identities. For a singleton the neighbour is Base: its incoming predecessor
-// also changes. Everything strictly below the neighbour stays in place.
-#[cfg(test)]
-fn legacy_splice(
-    state: &mut ResourceState,
-    expected: &[&InductiveInstance],
-    holder: PredicateHolder,
-    binding: PredicateBinding,
-    budget: &mut LogicBudget,
-) -> Result<InductiveInstanceId, Error> {
-    let mut root = state
-        .predicates
-        .inductive
-        .remove(&holder)
-        .ok_or(Error::Profile)?;
-    let mut item = expected[1].clone();
-    let mut right = state
-        .predicates
-        .sealed_inductive
-        .remove(&step_of(&root)?.tail)
-        .ok_or(Error::Profile)?;
-    let profile = traversal_shape(&root.definition.body).ok_or(Error::Profile)?;
-    let prior = profile.before.ok_or(Error::Profile)?;
-    let coordinate = profile.root;
-    let singleton = expected.len() == 2;
-    if singleton != (right.branch() == Some(BranchId::Base)) || !singleton && right != *expected[2]
-    {
-        return Err(Error::Profile);
-    }
-    root.id = state.fresh_inductive_id().map_err(resource)?;
-    item.id = state.fresh_inductive_id().map_err(resource)?;
-    right.id = state.fresh_inductive_id().map_err(resource)?;
-    item.opening = None;
-    item.folded = true;
-    item.arguments = root.arguments.clone();
-    item.arguments[coordinate] = expected[1].arguments[coordinate].clone();
-    item.arguments[prior] = root.arguments[coordinate].clone();
-    right.arguments[prior] = item.arguments[coordinate].clone();
-    item.witnesses = root.witnesses.clone();
-    if let [w] = root.witnesses.as_mut_slice() {
-        *w = item.arguments[coordinate].clone();
-    }
-    let head = root.construction.step_mut().ok_or(Error::Profile)?;
-    head.binding = Some(binding);
-    head.tail = item.id;
-    let h = item.construction.step_mut().ok_or(Error::Profile)?;
-    h.binding = None;
-    h.attached_to = Some(root.id);
-    h.tail = right.id;
-    if let Some(child) = right.construction.step_mut() {
-        child.attached_to = Some(item.id);
-        let tail = state
-            .predicates
-            .sealed_inductive
-            .get_mut(&child.tail)
-            .ok_or(Error::Profile)?;
-        if let Some(s) = tail.construction.step_mut() {
-            s.attached_to = Some(right.id);
-        }
-    }
-    let id = root.id;
-    let mut order = Vec::with_capacity(expected.len());
-    for (i, old) in expected.iter().enumerate() {
-        charge(budget, 1)?;
-        let r = match i {
-            0 => &root,
-            1 => &item,
-            2 => &right,
-            _ => *old,
-        };
-        order.push((r.id, step_of(old)?.allocation, step_of(r)?.tail));
-    }
-    root.construction.step_mut().ok_or(Error::Profile)?.residual =
-        Some(std::sync::Arc::new(Residual(order)));
-    for record in [right, item] {
-        if state
-            .predicates
-            .sealed_inductive
-            .insert(record.id, record)
-            .is_some()
-        {
-            return Err(Error::Profile);
-        }
-    }
-    state.predicates.inductive.insert(holder, root);
-    Ok(id)
 }

@@ -304,6 +304,43 @@ fn lifetime_calls_check_the_actual_site_buffer_and_every_fresh_leaf() {
 }
 
 #[test]
+fn lifetime_calls_bind_the_occupied_side_to_the_declared_group() {
+    let v = preview("binder", LIB, "reader", APP);
+    for (name, create) in [("binder::start", true), ("binder::close", false)] {
+        let count = inspect(&v, name, |cx, f, worlds, _| {
+            let mut before = cx.transfer.before.clone();
+            let mut outcomes = cx.transfer.outcomes.to_vec();
+            let state = if create {
+                &mut outcomes[0]
+            } else {
+                &mut before
+            };
+            assert_eq!(state.predicates.finite.len(), 1);
+            state
+                .predicates
+                .finite
+                .values_mut()
+                .next()
+                .unwrap()
+                .corrupt_seal(false);
+            let changed = Lifetime {
+                transfer: IndirectTransfer {
+                    before: &before,
+                    outcomes: &outcomes,
+                    ..cx.transfer
+                },
+                ..*cx
+            };
+            assert_eq!(
+                changed.check(f, worlds, &mut LogicBudget::default()),
+                Err(E::Storage)
+            );
+        });
+        assert_eq!(count, 1);
+    }
+}
+
+#[test]
 fn lifetime_calls_keep_two_retirements_even_when_all_installed_values_coincide() {
     for equal in [false, true] {
         let lib = if equal {

@@ -10,12 +10,9 @@ pub(in crate::verifier) use observe::Trace;
 
 pub(in crate::verifier) struct Path {
     inverse: bool,
-    #[cfg(test)]
-    case: Option<Case>,
     pub blocks: Vec<VirBlockId>,
     pub state: ResourceState,
-    // Only exposed slots. The unobserved suffix remains inside the Rest
-    // premise (and, on an IH hit, inside the returned child premise).
+    // Only exposed slots. An unread suffix stays in its enclosing premise.
     slots: BTreeMap<AbstractAllocationId, AbstractPermission>,
     direct: Option<Strict<AbstractAllocationId>>,
     root: AbstractAllocationId,
@@ -256,8 +253,6 @@ pub(in crate::verifier) fn open_paths(
         let (forward, backward) = ranges(unit, &layout)?;
         let mut path = Path {
             inverse: false,
-            #[cfg(test)]
-            case: Some(route.guard),
             boundary,
             bindings: bindings(entry, layout, forward, backward, &route.spine, None, root)?,
             spine: route.spine.clone(),
@@ -550,64 +545,5 @@ impl Path {
             next == self.address(child)
                 && current_address_equality(&self.state, back, self.address(parent))?,
         )
-    }
-    #[cfg(test)]
-    fn legacy_export(&self, values: &[VirValueId]) -> Option<BTreeSet<AbstractAllocationId>> {
-        let [a, p] = values else { return None };
-        let mut node = id(self.permission(*p)?.provenance())?;
-        let expected = match self.case {
-            Some(Case::Here) => self.original(step::ITEM)?,
-            Some(Case::ThereHit) => self.original(step::ANSWER)?,
-            _ => self.root,
-        };
-        let AbstractValue::Pointer(pointer) = *self.state.value(*a)? else {
-            return None;
-        };
-        if node != expected
-            || id(pointer.provenance())? != node
-            || pointer.offset_bytes() != U64Interval::exact(0)
-        {
-            return None;
-        }
-        let mut hidden = BTreeSet::new();
-        if node != self.root {
-            for field in [self.forward, self.backward] {
-                if !self
-                    .state
-                    .allocation(node)?
-                    .address_content(field, self.layout.raw)?
-                    .is_exact_null()
-                {
-                    return None;
-                }
-            }
-            if id(self.slots.get(&node)?.provenance())? != self.root {
-                return None;
-            }
-        }
-        while let Some(p) = self.slots.get(&node) {
-            let parent = node;
-            node = id(p.provenance())?;
-            // The selected owner's slot is an ABI envelope, not a raw edge.
-            // Every other exposed edge must still agree in both directions.
-            if (node != self.root && !self.linked(parent, node)?) || !hidden.insert(node) {
-                return None;
-            }
-        }
-        if (matches!(self.case, Some(Case::Singleton | Case::LastChild))
-            || (self.case.is_none()
-                && !self
-                    .original(step::SUFFIX)
-                    .is_some_and(|id| hidden.contains(&id))))
-            && !self
-                .state
-                .allocation(node)?
-                .address_content(self.forward, self.layout.raw)?
-                .is_exact_null()
-        {
-            return None;
-        }
-        (hidden.len() == self.slots.len() && hidden.len() + 1 == self.state.allocations.len())
-            .then_some(hidden)
     }
 }

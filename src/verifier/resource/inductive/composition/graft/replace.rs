@@ -32,27 +32,116 @@ fn edges(nodes: &BTreeMap<PredicateHolder, Node>) -> Option<Forest> {
     Some(edges)
 }
 
-// Resolve the parent parameter from the checked child argument and the
-// defining relation, not the ordinal of the field or a matching address.
-fn parent_parameter(node: &Node, field: u32) -> Option<usize> {
-    use InductiveTerm::{Field, Parameter};
-    let body = &node.declaration.body;
-    let [rel] = body.step.relations.as_slice() else {
+// Project the complete audited domain, removing just the selected coordinates.
+// A missing position is not an empty edge. Check the physical incidences and
+// declared child arguments as well as the packed attachment generations.
+fn split(
+    state: &ResourceState,
+    proof: &GraftSummary,
+    holders: [PredicateHolder; 2],
+) -> Option<(Forest, [Option<PredicateHolder>; 2])> {
+    let nodes = &state.predicates.compositions;
+    let mut rest = edges(nodes)?;
+    let mut selected = [None; 2];
+    let nil = AbstractPointer::null();
+    for (i, h) in holders.into_iter().enumerate() {
+        let root = nodes.get(&h)?;
+        let field = proof.positions[i];
+        let mut slot = root.children.iter().filter(|e| e.field == field);
+        let child = slot.next()?.target.map(|t| t.0);
+        if slot.next().is_some()
+            || !root.whole_root()
+            || rest.remove(&(h, field)) != child
+            || root.frozen.as_deref()? != proof.branch.application(root.pointer, nil, nil)
+        {
+            return None;
+        }
+        let address = if let Some(c) = child {
+            let n = nodes.get(&c)?;
+            let (range, access) = proof.cells[2];
+            if n.frozen.as_deref()? != proof.branch.application(n.pointer, nil, root.pointer)
+                || state
+                    .allocation(n.allocation)?
+                    .address_content(range, access)?
+                    != root.pointer
+            {
+                return None;
+            }
+            n.pointer
+        } else {
+            nil
+        };
+        let (range, access) = proof.cells[i];
+        if state
+            .allocation(root.allocation)?
+            .address_content(range, access)?
+            != address
+        {
+            return None;
+        }
+        selected[i] = child;
+    }
+    Some((rest, selected))
+}
+
+/// Check the committed call, independently of the builder and the diagnostic
+/// member list. A correct pair of visible payloads alone cannot discharge it.
+pub(in crate::verifier) fn delivered(
+    summary: &FunctionSummary,
+    evidence: usize,
+    before: &ResourceState,
+    after: &ResourceState,
+    abi: &crate::VirAbiSignature,
+    args: &[VirValueId],
+) -> Option<()> {
+    let proof = summary.graft.as_ref()?;
+    let [a, b, out] = bindings(abi, args)?;
+    let AbstractValue::Pointer(buffer) = before.value(out.pointer)? else {
         return None;
     };
-    let (root, index) = match (&rel.left, &rel.right) {
-        (Field { root, field: f }, Parameter(p)) | (Parameter(p), Field { root, field: f })
-            if *f == field && rel.equal =>
-        {
-            (*root, *p as usize)
-        }
-        _ => return None,
+    let AbstractProvenance::Known(storage) = buffer.provenance() else {
+        return None;
     };
-    body.step
-        .children
-        .iter()
-        .all(|args| args.get(index) == Some(&Parameter(root)))
-        .then_some(index)
+    let keys = summary.root_keys(evidence)?;
+    let holders = [a, b].map(|pair| PredicateHolder(pair.pointer.get()));
+    for (i, h) in holders.into_iter().enumerate() {
+        let input = before.predicates.compositions.get(&h)?;
+        let post = after.predicates.compositions.get(&h)?;
+        if input.binding != Some([a, b][i])
+            || input.storage.is_some()
+            || post.storage != Some((storage, keys[i]))
+        {
+            return None;
+        }
+        post.check_storage(after, storage, keys[i]).ok()?;
+    }
+    before.check_rebinding(after).ok()?;
+    for (&h, old) in &before.predicates.compositions {
+        let new = after.predicates.compositions.get(&h)?;
+        if !holders.contains(&h) && (old.binding != new.binding || old.storage != new.storage) {
+            return None;
+        }
+        // Closed bindings (including retained historical SSA coordinates)
+        // are consumed. Only the exact stored carrier may be exempt.
+        for (state, node) in [(before, old), (after, new)] {
+            check_exclusive_except_storage(
+                state,
+                node.allocation,
+                None,
+                node.pointer,
+                node.storage,
+            )
+            .ok()?;
+        }
+    }
+    let (prior, input) = split(before, proof, holders)?;
+    let (rest, output) = split(after, proof, holders)?;
+    let actual = Delivery::recover(input, output)?;
+    let frontier = proof.frontiers.get(evidence)?;
+    (prior == rest
+        && input.map(|v| v.is_some()) == frontier.occupied
+        && actual == frontier.delivery)
+        .then_some(())
 }
 
 struct Edit {
@@ -82,7 +171,7 @@ fn prepare(
     let previous = nodes.get(&from.0)?.pointer;
     let next = nodes.get(&to.0)?.pointer;
     let memory = nodes.get(&moving)?.memory.clone();
-    let parameter = parent_parameter(nodes.get(&moving)?, proof.parent)?;
+    let child = nodes.get(&moving)?.pointer;
     for at in &frontier.events {
         if let Event::Store(i, field, value) = at.event {
             let pair = store::pair(body, at.block, at.index)?;
@@ -121,12 +210,12 @@ fn prepare(
         .compositions
         .get_mut(&moving)?
         .frozen
-        .as_mut()?
-        .get_mut(parameter)?;
-    if *frozen != previous {
+        .as_mut()?;
+    let nil = AbstractPointer::null();
+    if frozen.as_slice() != proof.branch.application(child, nil, previous) {
         return None;
     }
-    *frozen = next;
+    frozen.copy_from_slice(&proof.branch.application(child, nil, next));
     Some(Edit {
         new,
         changed,

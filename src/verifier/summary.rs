@@ -9,8 +9,6 @@
 pub mod audit;
 mod borrow;
 pub(super) mod drain;
-#[cfg(test)]
-mod graft;
 pub use drain::DrainSummary;
 mod effects;
 pub(super) mod extraction;
@@ -53,8 +51,8 @@ use std::{fmt, sync::Arc};
 pub(crate) use projection::{project, retirement_returns};
 pub use validate::SummaryValidationError;
 
-pub const SUMMARY_SCHEMA_VERSION: u32 = 261;
-pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v261";
+pub const SUMMARY_SCHEMA_VERSION: u32 = 264;
+pub const SUMMARY_VERIFIER_PROFILE: &str = "nera-resource-summary-v264";
 
 /// Private only. Four probes cover all occupancies of the two observed
 /// positions. Untouched subpackages never enter the physical result ABI.
@@ -63,7 +61,7 @@ pub(super) struct GraftSummary {
     pub body: std::sync::Arc<crate::VirFunction>,
     pub predicate: crate::VirPredicateId,
     pub positions: [u32; 2],
-    pub parent: u32,
+    pub branch: crate::predicate_logic::delivery::slots::Branch<VirMemoryAccess>,
     pub cells: [(ByteRange, VirMemoryAccess); 3],
     pub keys: [super::ResourcePayloadKey; 2],
     pub exits: Vec<([bool; 2], crate::VirBlockId)>,

@@ -321,6 +321,9 @@ match does. Comparing `addr` with `h` selects the branch but does not recover
 the list. On a hit, `detach_owner(answer,h)` recovers the remaining list.
 The client can then move `answer` into `item` and pass it to `insert` once.
 The verifier follows the result permission through every intervening jump.
+Moving the intact answer to another local does not unpack it. When the client
+unpacks a hit, the remaining nodes must still occur in their original order,
+with only the selected node held separately.
 It also checks that the untouched `right` list keeps its original root and
 reserved permission. The hit branch can therefore insert into that same list,
 while the miss branch can destroy it intact.
@@ -395,6 +398,13 @@ but an unrelated fold cannot interrupt the exchange.
 cargo run --bin nera -- verify tests/support/fold-components.nera
 ```
 
+The [cross-package fixture](../tests/support/cross-packages.nera) extends
+`splice` with the same exchange across a call. It lists the right pair first
+in the contract, but returns `(a,d)` on the left and `(c,b)` on the right.
+The verifier checks each pair as a whole. The [package tests](../src/module_interface/contract/effects/package/tests.rs)
+check the private equations separately: V4 cannot issue this two-input,
+two-output exchange as a public operation.
+
 In [binder](../tests/support/binder.nera), `start` creates one header and two
 pages. All three store `14`. `flip` must return the same header and exchange
 the original pages. The [reader](../tests/support/reader.nera) calls `close`
@@ -451,6 +461,9 @@ The [independent caller tests](../tests/intrusive/tree_graft.rs) cover all four
 source and destination occupancy combinations. The [tree variants](../tests/support/parent_tree.rs)
 also show a reverse transfer and a round trip. These verify with the full
 source, but neither implements the one-way public `TreeTransferred` contract.
+The [result-order tests](../tests/stage9_modules/delivery.rs) keep the transfer
+direction and swap the returned roots instead. Even swapping them only when
+the source position is empty makes the provider incompatible with V4.
 
 The following closed programs
 show the underlying ownership operations, including a separate empty-tree

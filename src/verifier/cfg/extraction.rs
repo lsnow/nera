@@ -58,11 +58,15 @@ impl Route {
         *self.state_mut() = self.state().project_linear_edge(target, b)?;
         Some(())
     }
-    pub(super) fn export(&self, values: &[VirValueId]) -> Option<BTreeSet<AbstractAllocationId>> {
+    pub(super) fn export(
+        &self,
+        values: &[VirValueId],
+        positions: Option<&mut graft::Trace>,
+    ) -> Option<BTreeSet<AbstractAllocationId>> {
         match self {
             Self::Segment(p) => p.export(values),
             Self::Positions(p) => p.export(),
-            Self::Graft(p) => p.export(values),
+            Self::Graft(p) => p.export(values, positions?),
         }
     }
 }
@@ -612,7 +616,7 @@ pub(super) fn analyze(
                         p.observe_return(segment_traces.last_mut()?, values)?;
                     }
                     let exports = ReturnPredicateExports {
-                        attached: path.export(values)?,
+                        attached: path.export(values, position_traces.last_mut())?,
                         ..Default::default()
                     };
                     let t = transfer_return(

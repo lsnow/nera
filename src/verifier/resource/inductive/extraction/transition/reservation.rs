@@ -8,12 +8,16 @@ use super::*;
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::verifier::resource::inductive::extraction) struct Reservation {
     records: Vec<InductiveInstance>,
-    selected: Option<usize>,
+    delivery: Delivery,
 }
 
 impl Reservation {
-    pub(super) fn new(records: Vec<InductiveInstance>, selected: Option<usize>) -> Self {
-        Self { records, selected }
+    pub(super) fn new(records: Vec<InductiveInstance>, delivery: Delivery) -> Self {
+        Self { records, delivery }
+    }
+
+    pub(super) fn envelope(&self) -> Option<Option<usize>> {
+        self.delivery.envelope(self.records.len().checked_sub(1)?)
     }
 
     pub(super) fn memory(&self) -> Option<&VirMemorySchema> {
@@ -24,7 +28,7 @@ impl Reservation {
         let head = self.records.first()?.construction.step()?;
         let result = self
             .records
-            .get(self.selected.unwrap_or(0))?
+            .get(self.envelope()?.unwrap_or(0))?
             .construction
             .step()?;
         Some((&head.carrier, &result.carrier))
@@ -107,7 +111,7 @@ impl Reservation {
             || frame.finite != old.finite
             || frame.compositions != old.compositions
             || head.binding != Some(input)
-            || self.selected.unwrap_or(0) != returned
+            || self.envelope()?.unwrap_or(0) != returned
             || before.value(input.pointer)? != &AbstractValue::Pointer(head.pointer)
             || before.value(input.permission)?
                 != &AbstractValue::Permission(
@@ -127,6 +131,25 @@ impl Reservation {
             return None;
         }
         Some(())
+    }
+
+    // Check the visible product against the withdrawn originals. This is
+    // read-only both on a frozen continuation and after real elimination.
+    // Neither a matching allocation set nor a matching root value suffices.
+    pub(super) fn exposes(
+        &self,
+        state: &ResourceState,
+        holder: PredicateHolder,
+        sites: &OutputSites,
+    ) -> Option<()> {
+        let (_, steps) = self.records.split_last()?;
+        let visible = exposure::Exposure::read(state, sites.root, sites.removed)?;
+        if let Some(Obligation::Detached(h, _)) = state.predicates.extraction
+            && h.0 != crate::vir::inductive_interface::result_receipt_holder(holder.0)
+        {
+            return None;
+        }
+        (visible.holder == holder && visible.recover(steps)? == self.delivery).then_some(())
     }
 
     pub(super) fn install(
@@ -153,12 +176,12 @@ impl Reservation {
             )
         });
         original
-            .install(out, self.selected, (holder, sites.root), detached, budget)
+            .install(out, self.delivery, (holder, sites.root), detached, budget)
             .ok()?;
         if let Some((h, _)) = detached {
             let id = out.inductive_predicate_instance(h)?.id;
             out.predicates.extraction = Some(Obligation::Detached(h, id));
         }
-        Some(())
+        self.exposes(out, holder, sites)
     }
 }

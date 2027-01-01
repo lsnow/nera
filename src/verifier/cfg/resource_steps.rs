@@ -8,7 +8,7 @@
 //! either a plan or a replay report.
 mod local;
 mod structural;
-pub(in crate::verifier) use structural::audit_segment;
+pub(in crate::verifier) use structural::{audit_positions, audit_segment};
 #[cfg(test)]
 mod tests;
 

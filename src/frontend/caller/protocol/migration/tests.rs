@@ -4,53 +4,61 @@ use crate::{
     source::{SourceDatabase, SourceInput},
 };
 
-// The old exit classifier is an oracle in this module only. It cannot
-// construct a plan for the production resolver, replay or relay.
-fn historical(imports: &Imports, m: &ImportAssumption) -> BTreeMap<String, (Key, usize, Action)> {
-    imports
-        .pending
-        .iter()
-        .map(|(key, name)| {
-            let f = m
-                .summary
-                .module()
-                .functions
-                .iter()
-                .find(|f| &f.identity == key)
-                .unwrap();
-            let (i, action) = package_action(
-                f,
-                m,
-                &imports.protocols,
-                &imports.products,
-                &m.summary.contracts().functions[key],
-            )
+// Check each installed coordinate against the imported signature, without
+// classifying a second set of operations from the public exit tags.
+fn check_imports(imports: &Imports, pending: &BTreeMap<Key, String>, m: &ImportAssumption) {
+    assert_eq!(
+        imports.actions.len() + imports.bindings.len(),
+        pending.len()
+    );
+    for (key, name) in pending {
+        let f = m
+            .summary
+            .module()
+            .functions
+            .iter()
+            .find(|f| &f.identity == key)
             .unwrap();
-            (name.clone(), (key.clone(), i, action))
-        })
-        .collect()
-}
-fn compare(imports: &Imports, old: &BTreeMap<String, (Key, usize, Action)>) {
-    assert_eq!(imports.actions.len() + imports.bindings.len(), old.len());
-    for (name, (key, i, action)) in old {
-        use ResultBinding::*;
-        let (inputs, result) = match *action {
-            Action::PackageSplit(product) => (vec![*i], Fields(product)),
-            Action::TreePair(product) => (vec![], Fields(product)),
-            Action::TreeTransfer(product) => (vec![*i, *i], Fields(product)),
-            Action::PackageMerge { second, dest } => (vec![*i, second], Single(dest)),
-            Action::PackageMove(dest) => (vec![*i], Single(dest)),
-            Action::PackageCreate if imports.bindings.contains_key(name) => (vec![], Single(*i)),
-            Action::PackageRelease if imports.bindings.contains_key(name) => (vec![*i], Word),
-            _ => {
-                assert_eq!(imports.actions[name], old[name]);
-                continue;
+        if let Some((target, plan)) = imports.bindings.get(name) {
+            assert_eq!(target, key);
+            assert_eq!(plan.inputs.len(), f.parameters.len());
+            for (&index, param) in plan.inputs.iter().zip(&f.parameters) {
+                let ty = if let Ty::Own(inner) = param {
+                    inner.as_ref()
+                } else {
+                    param
+                };
+                assert_eq!(ty, &Ty::Nominal(imports.protocols[index].nominal.clone()));
             }
-        };
-        assert_eq!(
-            imports.bindings[name],
-            (key.clone(), BindingPlan { inputs, result })
-        );
+            match plan.result {
+                ResultBinding::Fields(i) => {
+                    assert_eq!(f.result, Ty::Nominal(imports.products[i].0.clone()))
+                }
+                ResultBinding::Single(i) => {
+                    assert_eq!(f.result, Ty::Nominal(imports.protocols[i].nominal.clone()))
+                }
+                ResultBinding::Word => assert_eq!(f.result, Ty::Integer(I::U64)),
+            }
+        } else {
+            let (target, i, action) = &imports.actions[name];
+            assert_eq!(target, key);
+            let owner = Ty::Own(Box::new(Ty::Nominal(imports.protocols[*i].nominal.clone())));
+            if f.parameters.is_empty() {
+                assert_eq!(f.result, owner);
+            } else {
+                assert_eq!(f.parameters[0], owner);
+            }
+            let expected = match name.as_str() {
+                "create" | "empty" => Action::PackageCreate,
+                "walk" => Action::TreeReturn,
+                "take" => Action::SegmentExtract,
+                "insert" => Action::SegmentInsert,
+                "destroy" if f.parameters.len() == 3 => Action::SegmentRelease(2),
+                "destroy" => Action::PackageRelease,
+                _ => panic!("unexpected linear import {name}"),
+            };
+            assert_eq!(*action, expected);
+        }
     }
 }
 
@@ -89,15 +97,19 @@ fn fixture(
     )
     .unwrap();
     let m = &caller.assumptions()[lib];
-    let old = historical(&imports, m);
+    let pending = imports.pending.clone();
     assert!(imports.actions.is_empty() && imports.bindings.is_empty());
-    assert_eq!(imports.pending.len(), old.len());
     let plan = imports
         .migrate(caller.assumptions(), &mut LogicBudget::default())
         .unwrap();
-    compare(&imports, &old);
+    check_imports(&imports, &pending, m);
     assert_eq!(plan, caller.protocols().unwrap().operations);
-    let (key, index, action) = old[op].clone();
+    let key = pending
+        .iter()
+        .find(|(_, name)| *name == op)
+        .unwrap()
+        .0
+        .clone();
     let f = m
         .summary
         .module()
@@ -109,10 +121,17 @@ fn fixture(
         .replay_protocols(&mut LogicBudget::default())
         .unwrap();
     let projected = &report.operations[&key];
-    match imports.recipe(projected, f, m).unwrap() {
-        Recipe::Bind(plan) => assert_eq!(imports.bindings[op].1, plan),
-        x => assert!(x == Recipe::Linear(index, action)),
-    }
+    let index = match imports.recipe(projected, f, m).unwrap() {
+        Recipe::Bind(plan) => {
+            assert_eq!(imports.bindings[op].1, plan);
+            plan.inputs[0]
+        }
+        Recipe::Linear(i, action) => {
+            assert_eq!(imports.actions[op], (key.clone(), i, action));
+            i
+        }
+        _ => panic!("unexpected recipe for {op}"),
+    };
     check(&imports, f, m, projected);
     // An admitted action is only an equality oracle for the second dispatch.
     // Do not choose either side if they disagree.
@@ -162,13 +181,13 @@ fn by_value_imports_start_without_a_legacy_action_and_replay_the_same_public_pla
         &mut ModuleDiagnostic::new(ModuleReason::Unsupported),
     )
     .unwrap();
-    let old = historical(&current, &a.assumptions()["splice"]);
+    let pending = current.pending.clone();
     assert!(current.actions.is_empty());
     assert_eq!(current.pending.len(), 6);
     let ops = current
         .migrate(a.assumptions(), &mut LogicBudget::default())
         .unwrap();
-    compare(&current, &old);
+    check_imports(&current, &pending, &a.assumptions()["splice"]);
     assert!(current.actions.is_empty() && current.pending.is_empty());
     assert_eq!(current.bindings.len(), 6);
     assert_eq!(ops, a.protocols().unwrap().operations);

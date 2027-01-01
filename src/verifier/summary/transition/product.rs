@@ -12,6 +12,8 @@ use crate::{
     VirMemorySchema, VirPointerKind, VirValueId, predicate_logic::LogicBudget,
 };
 
+mod groups;
+pub(crate) use groups::StoredProduct;
 #[cfg(test)]
 mod tests;
 
@@ -145,6 +147,7 @@ impl Buffer {
 // A leaf is observed with its *reserved* token. Compare that token across
 // the cut, not just its name, pointee type, allocation or current contents.
 fn sealed(
+    product: &StoredProduct,
     state: &ResourceState,
     buffers: &[Buffer],
     output: bool,
@@ -173,6 +176,9 @@ fn sealed(
         }
         if payloads.len() != buf.slots.len() {
             return None;
+        }
+        if buf.result == output {
+            product.check(buf, state)?;
         }
         for (&key, &access) in &buf.slots {
             let slot = payloads.get(&key)?;
@@ -210,7 +216,7 @@ pub(crate) fn product_abi(
     id: VirFunctionId,
     cfg: &FunctionCfgAnalysis,
     budget: &mut LogicBudget,
-) -> Option<()> {
+) -> Option<StoredProduct> {
     if body.binding.function != id
         || cfg.function() != id
         || !cfg.closure_audited()
@@ -279,7 +285,8 @@ pub(crate) fn product_abi(
         buffers.push(buf);
     }
     budget.charge(1 + buffers.len() + outcomes.len()).ok()?;
-    let originals = sealed(entry, &buffers, false, memory, budget)?;
+    let product = StoredProduct::compile(body, abi)?;
+    let originals = sealed(&product, entry, &buffers, false, memory, budget)?;
     for buf in buffers.iter().filter(|b| !b.result) {
         let storage = entry.allocation(buf.id)?;
         for &key in buf.slots.keys() {
@@ -312,7 +319,7 @@ pub(crate) fn product_abi(
         {
             return None;
         }
-        let deposited = sealed(before, &buffers, true, memory, budget)?;
+        let deposited = sealed(&product, before, &buffers, true, memory, budget)?;
         let mut actual = names.clone();
         if outcome.partition != Partition::Ordinary
             || (!separate && outcome.world.effects != body.effects)
@@ -377,5 +384,5 @@ pub(crate) fn product_abi(
         }
         projector.product_exit(actual, cfg, before, &body.binding, &outcome)?;
     }
-    Some(())
+    Some(product)
 }

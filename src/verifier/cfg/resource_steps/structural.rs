@@ -22,22 +22,13 @@ fn routes(
     let entry = cfg.function_entry_state();
     let body = proof.summary();
     body.validate_structure(program, f.id, config).ok()?;
-    if let Some(expected) = &cfg.graft {
-        let cases = expected.exits.iter().map(|e| e.0).collect::<Vec<_>>();
-        let (actual, paths) = graft::check_cases(
+    if cfg.graft.is_some() {
+        return position_routes(
             program,
             f,
-            entry,
-            config.max_guarded_cases_per_block,
-            &cases,
-        )?;
-        if &actual != expected || body.graft.as_ref() != Some(expected) {
-            return None;
-        }
-        return Some((
-            actual.predicate,
-            paths.into_iter().map(Box::new).map(Route::Graft).collect(),
-        ));
+            &Frozen { body, cfg, config },
+            &mut Default::default(),
+        );
     }
     if let Some(expected) = &cfg.drain {
         if !summary::drain::authorized(body) {
@@ -87,6 +78,61 @@ struct Frozen<'a> {
     cfg: &'a FunctionCfgAnalysis,
     body: &'a summary::FunctionSummary,
     config: CfgAnalysisConfig,
+}
+
+fn position_routes(
+    program: &ResolvedVirUnit<'_>,
+    f: &VirFunction,
+    proof: &Frozen<'_>,
+    budget: &mut LogicBudget,
+) -> Option<(VirPredicateId, Vec<Route>)> {
+    let Frozen { cfg, body, config } = *proof;
+    let expected = cfg.graft.as_ref()?;
+    if cfg.function() != f.id
+        || body.graft.as_ref() != Some(expected)
+        || cfg.drain.is_some()
+        || cfg.pool.is_some()
+        || cfg.extraction.is_some()
+        || cfg.insertion.is_some()
+        || !cfg.segment_traces.is_empty()
+        || cfg.position_traces.len() != expected.exits.len()
+        || cfg.summary_events.incomplete
+        || !cfg.summary_events.calls.is_empty()
+        || !cfg.summary_pending.is_empty()
+        || !cfg.guarded_precision_losses.is_empty()
+        || !cfg.loop_blocks.is_empty()
+        || !cfg.widened_blocks.is_empty()
+    {
+        return None;
+    }
+    let cases = expected.exits.iter().map(|e| e.0).collect::<Vec<_>>();
+    let (actual, paths) = graft::reopen(
+        program,
+        f,
+        cfg.function_entry_state(),
+        config.max_guarded_cases_per_block,
+        &cases,
+        budget,
+    )?;
+    (&actual == expected).then(|| {
+        (
+            actual.predicate,
+            paths.into_iter().map(Box::new).map(Route::Graft).collect(),
+        )
+    })
+}
+
+pub(in crate::verifier) fn audit_positions(
+    program: &ResolvedVirUnit<'_>,
+    f: &VirFunction,
+    body: &summary::FunctionSummary,
+    cfg: &FunctionCfgAnalysis,
+    config: CfgAnalysisConfig,
+    budget: &mut LogicBudget,
+) -> Option<()> {
+    let proof = Frozen { body, cfg, config };
+    let (predicate, paths) = position_routes(program, f, &proof, budget)?;
+    audit(program, f, &proof, predicate, paths, budget)
 }
 
 /// Mandatory before publication and at the module boundary for either
@@ -147,21 +193,31 @@ pub(in crate::verifier) fn audit_segment(
         .map(Box::new)
         .map(Route::Segment)
         .collect();
-    let mut cursor = Cursor {
-        tape: Tape::Audit,
-        budget,
-        report: ReplayReport::default(),
-    };
-    check_routes(
+    audit(
         program,
         f,
         &Frozen { body, cfg, config },
         decl.id,
         paths,
-        &mut cursor,
+        budget,
     )
-    .ok()?;
-    (cursor.report.worlds == cfg.returns().len()).then_some(())
+}
+
+fn audit(
+    program: &ResolvedVirUnit<'_>,
+    f: &VirFunction,
+    proof: &Frozen<'_>,
+    predicate: VirPredicateId,
+    paths: Vec<Route>,
+    budget: &mut LogicBudget,
+) -> Option<()> {
+    let mut cursor = Cursor {
+        tape: Tape::Audit,
+        budget,
+        report: ReplayReport::default(),
+    };
+    check_routes(program, f, proof, predicate, paths, &mut cursor).ok()?;
+    (cursor.report.worlds == proof.cfg.returns().len()).then_some(())
 }
 
 pub(super) fn walk(
@@ -225,6 +281,10 @@ fn check_routes(
             Route::Segment(p) => Some(p.trace(abi).ok_or(E::Unsupported)?),
             _ => None,
         };
+        let mut positions = match &path {
+            Route::Graft(p) => Some(p.trace(runtime.memory).ok_or(E::Unsupported)?),
+            _ => None,
+        };
         let route = path.blocks();
         if route.first() != Some(&f.entry) {
             return Err(E::Unsupported);
@@ -235,6 +295,9 @@ fn check_routes(
             // cannot serve as evidence for a delivery route.
             let ordinal = *visits.entry(id).and_modify(|n| *n += 1).or_default();
             if let Some(t) = &mut trace {
+                t.visits.push((id, ordinal));
+            }
+            if let Some(t) = &mut positions {
                 t.visits.push((id, ordinal));
             }
             let frozen = if cfg.drain.is_none() {
@@ -260,6 +323,10 @@ fn check_routes(
                 };
                 if let (Route::Segment(p), Some(t)) = (&path, &mut trace) {
                     p.observe_access(t, abi, runtime.memory, id, i, &op.instruction)
+                        .ok_or(E::State(site))?;
+                }
+                if let (Route::Graft(p), Some(t)) = (&path, &mut positions) {
+                    p.observe(f, id, i, &op.instruction, runtime.memory, t)
                         .ok_or(E::State(site))?;
                 }
                 let before = path.state().clone();
@@ -358,6 +425,14 @@ fn check_routes(
                     else_target,
                 } => {
                     let yes = Some(then_target.block) == next;
+                    if positions.is_some() {
+                        use crate::verifier::AbstractBool::{False, True};
+                        if path.state().value(*condition)
+                            != Some(&AbstractValue::Bool(if yes { True } else { False }))
+                        {
+                            return Err(E::Transfer(site));
+                        }
+                    }
                     if then_target.block == else_target.block
                         || !path.state_mut().narrow_bool_value(*condition, yes)
                     {
@@ -380,9 +455,14 @@ fn check_routes(
                         return Err(E::State(site));
                     }
                     let exports = ReturnPredicateExports {
-                        attached: path.export(values).ok_or(E::Transfer(site))?,
+                        attached: path
+                            .export(values, positions.as_mut())
+                            .ok_or(E::Transfer(site))?,
                         ..Default::default()
                     };
+                    if positions.as_ref() != cfg.position_traces.get(world) {
+                        return Err(E::State(site));
+                    }
                     let t = transfer_return(
                         id,
                         path.state(),

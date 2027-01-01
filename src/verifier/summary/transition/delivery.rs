@@ -109,6 +109,22 @@ struct Product<'a> {
 }
 
 impl FunctionSummary {
+    // Keys in input-original order. ABI layout order remains a separate
+    // property of the buffer, not a rule for identifying its occupants.
+    pub(in crate::verifier) fn root_keys(
+        &self,
+        evidence: usize,
+    ) -> Option<[ResourcePayloadKey; 2]> {
+        let keys = self.graft.as_ref()?.keys;
+        let roots = self
+            .graft_shape
+            .as_ref()?
+            .position_traces
+            .get(evidence)?
+            .roots()?;
+        Some([keys[roots.destination(0)?], keys[roots.destination(1)?]])
+    }
+
     pub(crate) fn inserts_after_root(&self) -> bool {
         self.insertion.as_ref().is_some_and(|p| p.plan.after_root())
     }
@@ -272,7 +288,7 @@ fn check(s: &FunctionSummary) -> Option<()> {
         }
         let edge = carriage(s, i, partition, &inputs).ok()?;
         let actual = flow::destinations(abi, &inputs, world, edge.as_ref())?;
-        spec.verify(&inputs, &s.input_resources, world, edge.as_ref(), &actual)?;
+        spec.verify(s, &inputs, world, edge.as_ref(), &actual)?;
     }
     Some(())
 }
@@ -358,14 +374,15 @@ impl Product<'_> {
 
     fn verify(
         &self,
+        s: &FunctionSummary,
         inputs: &Inputs<'_>,
-        entry: &[ResourcePostState],
         w: &ReturnWorld,
         edge: Option<&Carriage>,
         actual: &flow::Destinations<'_>,
     ) -> Option<()> {
         // The only possible additional original must come from a held
         // subproduct of an existing input, never Fresh or a result buffer.
+        let entry = &s.input_resources;
         let exposed = edge.filter(|e| !inputs.contains_key(&e.carrier));
         let expected = exposed
             .map(|e| &e.carrier)
@@ -403,7 +420,7 @@ impl Product<'_> {
                 if *dest
                     != (D::Stored {
                         buffer,
-                        key: *self.stored.get(*i)?,
+                        key: *s.root_keys(w.return_evidence)?.get(*i)?,
                     })
                 {
                     return None;

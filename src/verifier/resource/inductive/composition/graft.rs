@@ -9,9 +9,11 @@ mod replace;
 pub(in crate::verifier) use frontier::Frontier;
 use frontier::{At, Event};
 pub(in crate::verifier) use observe::Trace;
+pub(in crate::verifier) use replace::delivered;
 #[cfg(test)]
 mod tests;
-use crate::verifier::summary::GraftSummary;
+use crate::predicate_logic::delivery::slots::Delivery;
+use crate::verifier::summary::{FunctionSummary, GraftSummary};
 use crate::{
     ResolvedVirUnit, VirBlockId, VirConstant, VirFunction, VirIntegerPredicate as C,
     VirTerminator as T,
@@ -350,7 +352,10 @@ impl GraftSummary {
         };
         self.body.as_ref() == body
             && a.value() == b.value()
-            && coordinates(memory, *pointee, self.positions, self.parent) == Some(self.cells)
+            && *pointee == self.branch.access
+            && self.positions.iter().all(|&f| self.branch.contains(f))
+            && coordinates(memory, *pointee, self.positions, self.branch.backlink)
+                == Some(self.cells)
             && memory.object_shape(*access).is_ok_and(|shape| {
                 shape
                     .resource_leaves()
@@ -380,6 +385,17 @@ pub(in crate::verifier) fn check_cases(
     limit: usize,
     cases: &[[bool; 2]],
 ) -> Option<(GraftSummary, Vec<Path>)> {
+    reopen(unit, f, entry, limit, cases, &mut Default::default())
+}
+
+pub(in crate::verifier) fn reopen(
+    unit: &ResolvedVirUnit<'_>,
+    f: &VirFunction,
+    entry: &ResourceState,
+    limit: usize,
+    cases: &[[bool; 2]],
+    budget: &mut LogicBudget,
+) -> Option<(GraftSummary, Vec<Path>)> {
     if cases.len() > limit
         || !crate::predicate_logic::delivery::cover::product([0, 1], cases.iter().copied())
     {
@@ -394,48 +410,13 @@ pub(in crate::verifier) fn check_cases(
     let crate::PredicateBody::Inductive(body) = decl.representation.as_ref()? else {
         return None;
     };
-    let mut budget = LogicBudget::default();
-    let positions = body
-        .validate_positions(
-            &crate::vir::inductive_schema::Schema(memory),
-            &mut budget,
-            false,
-        )
-        .ok()?;
-    use InductiveTerm::{Field, Parameter};
-    let [rel] = body.step.relations.as_slice() else {
-        return None;
-    };
-    let parent = match (&rel.left, &rel.right) {
-        (Field { root: 0, field }, Parameter(2)) | (Parameter(2), Field { root: 0, field })
-            if rel.equal =>
-        {
-            *field
-        }
-        _ => return None,
-    };
-    let access = positions.first()?.pointee;
-    if positions[0].root != 0
-        || positions[0].endpoint != Parameter(1)
-        || body.parameters.len() != 3
-        || body
-            .parameters
-            .iter()
-            .any(|p| p.ty != crate::predicate_logic::LogicType::Address(access))
-        || !body.base.relations.is_empty()
-        || !body.base.constraints.is_empty()
-        || !body.base.witnesses.is_empty()
-        || !body.step.constraints.is_empty()
-        || !body.step.witnesses.iter().all(|w| {
-            matches!(w.default, Some(Field { root: 0, field }) if positions.iter().any(|p| p.child_field == field))
-        })
-        || positions.iter().any(|p| p.child_field == parent)
-        || !body
-            .step
-            .children
-            .iter()
-            .all(|args| matches!(args.as_slice(), [_, Parameter(1), Parameter(0)]))
-        || entry.allocations.len() != 3
+    let branch = crate::predicate_logic::delivery::slots::Branch::compile(
+        body,
+        &crate::vir::inductive_schema::Schema(memory),
+        budget,
+    )?;
+    let access = branch.access;
+    if entry.allocations.len() != 3
         || !entry.loans.is_empty()
         || entry.predicate_instance_count() != 0
         || !vir.specs.trust_entries().is_empty()
@@ -455,7 +436,7 @@ pub(in crate::verifier) fn check_cases(
     let mut reads = [None; 2];
     let mut traces = vec![];
     for &occupied in cases {
-        let (blocks, events) = route(f, &inputs, occupied, fields, &mut budget)?;
+        let (blocks, events) = route(f, &inputs, occupied, fields, budget)?;
         for at in &events {
             if let Event::Read(i, field) = at.event
                 && reads.get_mut(i)?.replace(field).is_some_and(|v| v != field)
@@ -466,13 +447,10 @@ pub(in crate::verifier) fn check_cases(
         traces.push((occupied, blocks, events));
     }
     let pair = [reads[0]?, reads[1]?];
-    if !pair
-        .iter()
-        .all(|field| positions.iter().any(|p| p.child_field == *field))
-    {
+    if !pair.iter().all(|&field| branch.contains(field)) {
         return None;
     }
-    let cells = coordinates(memory, access, pair, parent)?;
+    let cells = coordinates(memory, access, pair, branch.backlink)?;
     let arg = |v: PredicateBinding| {
         let AbstractValue::Pointer(p) = *entry.value(v.pointer)? else {
             return None;
@@ -496,7 +474,7 @@ pub(in crate::verifier) fn check_cases(
         body: std::sync::Arc::new(f.clone()),
         predicate,
         positions: pair,
-        parent,
+        branch,
         cells,
         keys,
         exits: vec![],
@@ -621,7 +599,7 @@ impl Path {
         self.transport_index += 1;
         Some(())
     }
-    pub fn export(&self, values: &[VirValueId]) -> Option<BTreeSet<Id>> {
+    pub fn export(&self, values: &[VirValueId], trace: &mut Trace) -> Option<BTreeSet<Id>> {
         let [v] = values else { return None };
         let (out, token) = self.roots[2];
         let allocation = |p: AbstractPointer| match p.provenance() {
@@ -640,26 +618,24 @@ impl Path {
             return None;
         }
         let buffer = self.state.allocation(allocation(out)?)?;
+        // Recover both products from the actual return. The child edges
+        // are indexed by input root, not by the root's output field.
         let mut attached = BTreeSet::new();
-        for i in 0..2 {
-            let (p, q) = self.roots[i];
-            if buffer.resource_payload(self.keys[i])
-                != MovePathState::available(TypedResourcePayload::new(p, q))
-            {
+        let mut stored = [None; 2];
+        let mut links = [None; 2];
+        for (i, key) in self.keys.into_iter().enumerate() {
+            let MovePathState::Available(payload) = buffer.resource_payload(key) else {
                 return None;
-            }
-            let cell = self.cells[i];
-            let child = self.frontier.destination[i].and_then(|source| self.children[source]);
-            let expected = child.map_or(AbstractPointer::null(), |c| c.0);
-            if self
+            };
+            stored[i] = Some((payload.pointer(), payload.permission()));
+            let p = self.roots[i].0;
+            let (range, access) = self.cells[i];
+            let child = self
                 .state
                 .allocation(allocation(p)?)?
-                .address_content(cell.0, cell.1)
-                != Some(expected)
-            {
-                return None;
-            }
-            if let Some((child, _)) = child {
+                .address_content(range, access)?;
+            if !child.is_exact_null() {
+                links[i] = Some(child);
                 let id = allocation(child)?;
                 let (bytes, access) = self.cells[2];
                 if !attached.insert(id)
@@ -669,6 +645,12 @@ impl Path {
                 }
             }
         }
+        let roots = Delivery::recover(std::array::from_fn(|i| Some(self.roots[i])), stored)?;
+        let children = Delivery::recover(self.children.map(|pair| pair.map(|(p, _)| p)), links)?;
+        if children != self.frontier.delivery {
+            return None;
+        }
+        trace.finish(roots, children)?;
         Some(attached)
     }
 }

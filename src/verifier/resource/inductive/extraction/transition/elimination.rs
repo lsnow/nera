@@ -1,6 +1,5 @@
 //! Bind the first physical use of a returned envelope to the exact SSA
 //! operation found on the checked arm. This record contains no permissions.
-use super::super::super::step::HeadCarrier;
 use super::*;
 
 // A jump through an empty block is a real linear step. Use one cursor so
@@ -103,17 +102,49 @@ impl Elimination {
             .collect()
     }
 
-    pub(super) fn input(&self) -> Option<PredicateBinding> {
-        match (self.sites.removed, &self.op.instruction) {
-            (Some(member), I::PermissionDetach { parent, .. }) if *parent == member.permission => {
-                Some(member)
+    pub(super) fn input(&self, reservation: &Reservation) -> Option<PredicateBinding> {
+        let reserved = reservation.envelope()?.map(|_| self.sites.root.pointer);
+        let input = match self.sites.removed {
+            Some(member) => member,
+            None => {
+                let I::PermissionMove { source, .. } = self.op.instruction else {
+                    return None;
+                };
+                PredicateBinding {
+                    pointer: self.sites.root.pointer,
+                    permission: source,
+                }
             }
-            (None, I::PermissionMove { source, .. }) => Some(PredicateBinding {
-                pointer: self.sites.root.pointer,
-                permission: *source,
-            }),
-            _ => None,
+        };
+        let actual =
+            OutputSites::eliminate(self.sites.location, &self.op.instruction, input, reserved)?;
+        (actual == self.sites).then_some(input)
+    }
+
+    // Follow the submitted answer coordinates without executing the prefix
+    // or installing a predicted state. A matching token at another SSA site
+    // cannot stand in for the output of a move or a block argument.
+    pub(in crate::verifier::resource::inductive::extraction) fn projects(
+        &self,
+        mut answer: PredicateBinding,
+        reservation: &Reservation,
+        holder: PredicateHolder,
+        expected: &ResourceState,
+    ) -> Option<()> {
+        for action in &self.prefix {
+            match action {
+                Action::Instruction(op) => {
+                    if let I::PermissionMove { source, result } = op.1 {
+                        answer = answer.moved(source, result)?;
+                    }
+                }
+                Action::Edge(edge) => answer = edge.arguments()?.coordinates.binding(answer)?,
+            }
         }
+        if answer != self.input(reservation)? {
+            return None;
+        }
+        reservation.exposes(expected, holder, &self.sites)
     }
 
     // The constructor proof supplies the two original carriers. On a miss
@@ -121,10 +152,15 @@ impl Elimination {
     pub(super) fn apply(
         &self,
         mut state: ResourceState,
-        memory: &VirMemorySchema,
-        head: &HeadCarrier,
-        returned: &HeadCarrier,
+        reservation: &Reservation,
     ) -> Option<ResourceState> {
+        let (head, returned) = reservation.carriers()?;
+        let carrier = self.input(reservation)?;
+        if reservation.live(&state)? != carrier.permission
+            || state.value(carrier.pointer)? != &AbstractValue::Pointer(returned.pointer)
+        {
+            return None;
+        }
         let root = self.sites.root;
         if state.value(root.pointer) != Some(&AbstractValue::Pointer(head.pointer))
             || state.value(root.permission).is_some()
@@ -140,38 +176,17 @@ impl Elimination {
             head.permission
                 .with_availability(PermissionAvailability::Consumed),
         );
-        match (&self.op.instruction, self.sites.removed) {
-            (
-                I::PermissionDetach {
-                    parent,
-                    pointer,
-                    result,
-                },
-                Some(member),
-            ) if *parent == member.permission
-                && *pointer == root.pointer
-                && result.id == root.permission
-                && head.allocation != returned.allocation =>
-            {
-                if state.value(member.pointer) != Some(&AbstractValue::Pointer(returned.pointer))
-                    || state.value(member.permission)
-                        != Some(&AbstractValue::Permission(returned.permission))
-                {
-                    return None;
-                }
+        match reservation.envelope()? {
+            Some(_) if head.allocation != returned.allocation => {
                 state.define_value(root.permission, reserved).ok()?;
             }
-            (I::PermissionMove { source, result }, None)
-                if result.id == root.permission
-                    && returned.allocation == head.allocation
-                    && returned.permission == head.permission
-                    && returned.pointer == head.pointer =>
-            {
-                if state.value(*source) != Some(&AbstractValue::Permission(head.permission)) {
-                    return None;
-                }
-                state =
-                    unpack::execute(&state, memory, std::slice::from_ref(self.op.as_ref())).ok()?;
+            None => {
+                state = unpack::execute(
+                    &state,
+                    reservation.memory()?,
+                    std::slice::from_ref(self.op.as_ref()),
+                )
+                .ok()?;
                 let actual = state.value_mut(root.permission)?;
                 if *actual != AbstractValue::Permission(head.permission) {
                     return None;
@@ -247,7 +262,8 @@ impl Elimination {
                     VirIntegerPredicate::NotEqual => !equal,
                     _ => return None,
                 };
-                (comparison == (site, truth) && equal == self.sites.removed.is_none()).then_some(())
+                (comparison == (site, truth) && equal == reservation.envelope()?.is_none())
+                    .then_some(())
             }
             I::Constant {
                 value: VirConstant::Bool(_),
@@ -269,11 +285,7 @@ impl Elimination {
         if site != self.sites.location || op != &self.op.instruction {
             return None;
         }
-        if reservation.live(&state)? != self.input()?.permission {
-            return None;
-        }
-        let (head, returned) = reservation.carriers()?;
-        let mut out = self.apply(state, reservation.memory()?, head, returned)?;
+        let mut out = self.apply(state, reservation)?;
         reservation.install(&mut out, holder, &self.sites, budget)?;
         Some(out)
     }

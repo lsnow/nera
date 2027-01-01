@@ -1,7 +1,7 @@
-//! Private equations are proved before hiding leaves. The old V4 public
-//! format also constrains the equations a library is allowed to advertise.
+//! Encode an already checked private product. V4 can expose only a subset
+//! of the flows proved from declarations and the stored originals.
 use super::*;
-use crate::predicate_logic::{LogicBudget, delivery::Equation};
+use crate::predicate_logic::delivery::word::Cut;
 
 impl SealedExit {
     /// V4 encoding of the arity of a *proved* package flow. This mapping
@@ -18,49 +18,28 @@ impl SealedExit {
     }
 }
 
-// V4 fixes a one-leaf anchor. Only check representability; never synthesize
-// a missing library equation or use this order to identify actual owners.
-fn compatible(before: &[&HirLayout], parts: &[&HirLayout], declared: &Equation) -> Option<()> {
-    let (left, right, inverse) = match (before, parts) {
-        ([_], [a, b]) => (a, b, true),
-        ([a, b], []) => (a, b, false),
-        _ => return None,
-    };
-    let cut = crate::predicate_logic::delivery::word::Cut {
-        left: 1,
-        middle: right.fields.len(),
-        right: left.fields.len().checked_sub(1)?,
-    };
-    (cut.middle > 0 && *declared == if inverse { cut.split() } else { cut.join() }).then_some(())
-}
-
-pub(in crate::module_interface::contract::effects) fn prove(
-    body: &FunctionSummary,
-    abi: &VirAbiSignature,
-    before: &[&HirLayout],
-    after: Option<&HirLayout>,
-    parts: &[&HirLayout],
-    declaration: Option<&Equation>,
-    budget: &mut LogicBudget,
-) -> Option<(SealedExit, ObservedEffects)> {
-    let joint = before.len() > 1 || !parts.is_empty();
-    if joint {
-        budget.charge(1 + declaration?.sources.len()).ok()?;
-    } else if declaration.is_some() && (before.is_empty() || after.is_none()) {
-        return None;
-    }
-    let checked = inspect(body, abi, before, after, parts, |groups, output| {
-        if let Some(eq) = declaration {
-            let inputs = groups
-                .iter()
-                .map(|(_, members)| members.as_slice())
-                .collect::<Vec<_>>();
-            eq.check(&inputs, output, budget)?;
+impl Checked {
+    pub(in crate::module_interface::contract::effects) fn v4(
+        self,
+    ) -> Option<(SealedExit, ObservedEffects)> {
+        let width = self.outcomes.first()?.len();
+        let exit = SealedExit::package(self.inputs.len(), width)?;
+        for output in &self.outcomes {
+            if output.len() != width {
+                return None;
+            }
+            // V4 promises a one-leaf anchor in both orientations. Recover
+            // the cut from actual groups; never manufacture a library equation.
+            let cut = match (self.inputs.as_slice(), output.as_slice()) {
+                ([whole], [base, extra]) | ([base, extra], [whole]) => {
+                    Cut::recover(base, extra, whole)?
+                }
+                _ => continue,
+            };
+            if cut.left != 1 {
+                return None;
+            }
         }
-        Some(())
-    })?;
-    if joint {
-        compatible(before, parts, declaration?)?;
+        Some((exit, self.effects))
     }
-    Some(checked)
 }

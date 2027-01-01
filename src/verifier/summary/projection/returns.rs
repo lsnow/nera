@@ -119,6 +119,38 @@ pub(in crate::verifier::summary) fn segment_returns(
     Some(())
 }
 
+/// Bind every stored product to its final CFG, even when several paths
+/// have identical physical return values and converge on the same block.
+pub(in crate::verifier::summary) fn position_returns(
+    body: &FunctionSummary,
+    cfg: &FunctionCfgAnalysis,
+) -> Option<()> {
+    let unit = &body.binding.unit.implementation;
+    let f = unit
+        .runtime()
+        .functions
+        .iter()
+        .find(|f| f.id == body.binding.function)?;
+    let shape = body.graft_shape.as_ref()?;
+    if shape.position_traces != cfg.position_traces
+        || shape
+            .exits
+            .iter()
+            .copied()
+            .ne(cfg.returns().iter().map(|r| (r.block(), r.case_ordinal())))
+    {
+        return None;
+    }
+    crate::verifier::resource_steps::audit_positions(
+        &unit.resolve().ok()?,
+        f,
+        body,
+        cfg,
+        body.binding.config,
+        &mut Default::default(),
+    )
+}
+
 /// Consumption has its own proof (including the recursive cut). Independently
 /// bind *every* answer to the return SSA, even when the caller only uses a hull.
 pub(crate) fn retirement_returns(

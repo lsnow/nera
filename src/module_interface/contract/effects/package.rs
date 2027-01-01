@@ -2,7 +2,8 @@
 //! indirect output buffer, separately for every normal world.
 use super::*;
 mod delivery;
-pub(super) use delivery::prove;
+use crate::predicate_logic::{LogicBudget, delivery::Equation};
+use crate::verifier::summary::transition::StoredProduct;
 #[cfg(test)]
 mod tests;
 use crate::verifier::summary::{
@@ -33,9 +34,9 @@ fn resource<'a>(
     let first = matches.next()?;
     matches.next().is_none().then_some(first)
 }
-fn offsets(layout: &HirLayout, parts: &[&HirLayout]) -> Option<Vec<u64>> {
+fn offsets(layout: &HirLayout, parts: &[&HirLayout]) -> Option<Vec<Vec<u64>>> {
     if parts.is_empty() {
-        return Some(layout.fields.iter().map(|f| f.offset_bytes).collect());
+        return Some(vec![layout.fields.iter().map(|f| f.offset_bytes).collect()]);
     }
     if parts.len() != layout.fields.len() {
         return None;
@@ -45,9 +46,12 @@ fn offsets(layout: &HirLayout, parts: &[&HirLayout]) -> Option<Vec<u64>> {
         if base.offset_bytes.checked_add(component.size_bytes)? > layout.size_bytes {
             return None;
         }
-        for f in &component.fields {
-            fields.push(base.offset_bytes.checked_add(f.offset_bytes)?);
-        }
+        let row = component
+            .fields
+            .iter()
+            .map(|f| base.offset_bytes.checked_add(f.offset_bytes))
+            .collect::<Option<Vec<_>>>()?;
+        fields.push(row);
     }
     Some(fields)
 }
@@ -55,20 +59,20 @@ fn owners(
     states: &[ResourcePostState],
     root: &ResourceName,
     layout: &HirLayout,
-    parts: &[&HirLayout],
+    slots: &[Vec<u64>],
 ) -> Option<Vec<ResourceName>> {
     let storage = resource(states, root)?;
-    let slots = offsets(layout, parts)?;
     if !storage.object_precise
         || storage.liveness != LivenessState::Live
         || storage.size != layout.size_bytes
-        || storage.payloads.len() != slots.len()
+        || storage.payloads.len() != slots.iter().map(Vec::len).sum::<usize>()
         || slots.is_empty()
+        || slots.iter().any(Vec::is_empty)
     {
         return None;
     }
     let mut names = vec![];
-    for offset in slots {
+    for &offset in slots.iter().flatten() {
         let payload = storage.payloads.iter().find(|p| p.offset == offset)?;
         let SummaryMovePath::Available {
             pointer,
@@ -107,54 +111,36 @@ fn owners(
     Some(names)
 }
 
-// Restricted anchored splice: insert a complete group after the first
-// owner, preserving the order of both inputs. Splitting is its exact inverse.
-// Compare actual names, not just the union of the two groups.
-#[cfg(test)]
-fn splice(base: &[ResourceName], extra: &[ResourceName], whole: &[ResourceName]) -> bool {
-    !base.is_empty()
-        && !extra.is_empty()
-        && base[..1].iter().chain(extra).chain(&base[1..]).eq(whole)
+type Product = Vec<Vec<ResourceName>>;
+
+/// Private evidence, before V4 erases the sealed groups. Each outcome has
+/// its own physical originals, even for two indistinguishable returns.
+pub(super) struct Checked {
+    inputs: Product,
+    outcomes: Vec<Product>,
+    effects: ObservedEffects,
 }
 
-#[cfg(test)]
-fn audit(
+pub(super) fn prove(
     body: &FunctionSummary,
-    abi: &VirAbiSignature,
+    (abi, product): (&VirAbiSignature, &StoredProduct),
     before: &[&HirLayout],
     after: Option<&HirLayout>,
     parts: &[&HirLayout],
-) -> Option<(SealedExit, ObservedEffects)> {
-    inspect(body, abi, before, after, parts, |groups, output| {
-        match (groups, parts) {
-            ([(_, whole)], [left, _]) => {
-                let (base, extra) = output.split_at_checked(left.fields.len())?;
-                splice(base, extra, whole).then_some(())
-            }
-            ([(_, base), (_, extra)], []) => splice(base, extra, output).then_some(()),
-            ([_], []) => Some(()),
-            _ => None,
-        }
-    })
-}
-
-type Group = (ResourceName, Vec<ResourceName>);
-
-/// Shared physical premises. Every world must also move the whole input
-/// storage, not merely return a permutation of values.
-fn inspect(
-    body: &FunctionSummary,
-    abi: &VirAbiSignature,
-    before: &[&HirLayout],
-    after: Option<&HirLayout>,
-    parts: &[&HirLayout],
-    mut check: impl FnMut(&[Group], &[ResourceName]) -> Option<()>,
-) -> Option<(SealedExit, ObservedEffects)> {
-    if abi.parameters().len() != before.len()
-        || (!parts.is_empty() && (after.is_none() || parts.len() != 2))
-    {
+    declaration: Option<&Equation>,
+    budget: &mut LogicBudget,
+) -> Option<Checked> {
+    if abi.parameters().len() != before.len() || (!parts.is_empty() && after.is_none()) {
         return None;
     }
+    if before.is_empty() || after.is_none() {
+        if declaration.is_some() {
+            return None;
+        }
+    } else if before.len() > 1 || !parts.is_empty() {
+        budget.charge(1 + declaration?.sources.len()).ok()?;
+    }
+    let mut outcomes = Vec::new();
     let mut members = BTreeMap::new();
     let mut groups = vec![];
     for (i, (binding, layout)) in abi.parameters().iter().zip(before).enumerate() {
@@ -162,7 +148,9 @@ fn inspect(
         let ResourceName::Input { parameter, .. } = &root else {
             return None;
         };
-        let owners = owners(&body.input_resources, &root, layout, &[])?;
+        let slots = offsets(layout, &[])?;
+        product.agrees(binding, &slots)?;
+        let owners = owners(&body.input_resources, &root, layout, &slots)?;
         for (field, name) in layout.fields.iter().zip(&owners) {
             let expected = ResourceName::Input {
                 parameter: *parameter,
@@ -179,7 +167,9 @@ fn inspect(
         let [binding] = abi.results() else {
             return None;
         };
-        Some((buffer(binding)?, layout))
+        let slots = offsets(layout, parts)?;
+        product.agrees(binding, &slots)?;
+        Some((buffer(binding)?, layout, slots))
     } else {
         None
     };
@@ -251,18 +241,31 @@ fn inspect(
         let Knowledge::Known(frees) = &world.effects.may_free else {
             return None;
         };
-        if let Some((root, layout)) = &result {
-            let output = owners(states, root, layout, parts)?;
-            let correct = if groups.is_empty() {
-                output.iter().all(|n| matches!(n, ResourceName::Fresh(_)))
-            } else {
-                check(&groups, &output)?;
-                output.into_iter().collect::<BTreeSet<_>>() == inputs
-            };
-            if !frees.is_empty() || !correct {
+        if let Some((root, layout, slots)) = &result {
+            let output = owners(states, root, layout, slots)?;
+            if !frees.is_empty() {
                 return None;
             }
+            if let Some(eq) = declaration {
+                let rows = groups.iter().map(|(_, g)| g.as_slice()).collect::<Vec<_>>();
+                eq.check(&rows, &output, budget)?;
+            } else if groups.is_empty()
+                && !output.iter().all(|n| matches!(n, ResourceName::Fresh(_)))
+            {
+                return None;
+            }
+            if !groups.is_empty() && output.iter().cloned().collect::<BTreeSet<_>>() != inputs {
+                return None;
+            }
+            let mut leaves = output.into_iter();
+            outcomes.push(
+                slots
+                    .iter()
+                    .map(|g| leaves.by_ref().take(g.len()).collect())
+                    .collect(),
+            );
         } else {
+            outcomes.push(vec![]);
             if frees.len() != inputs.len()
                 || frees.iter().cloned().collect::<BTreeSet<_>>() != inputs
             {
@@ -278,10 +281,9 @@ fn inspect(
             }
         }
     }
-    let outputs = if parts.is_empty() {
-        usize::from(after.is_some())
-    } else {
-        parts.len()
-    };
-    Some((SealedExit::package(before.len(), outputs)?, effects))
+    Some(Checked {
+        inputs: groups.into_iter().map(|(_, g)| g).collect(),
+        outcomes,
+        effects,
+    })
 }

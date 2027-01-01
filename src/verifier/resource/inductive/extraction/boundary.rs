@@ -149,6 +149,8 @@ impl ResourceState {
         transition::frame::continuation(after, &p.projected_frame, expected, &p.elimination)?;
         p.reservation
             .matches_call(p.holder, self, input, after, answer, returned)?;
+        p.elimination
+            .projects(answer, &p.reservation, p.holder, expected)?;
         Some(p.holder)
     }
     pub(super) fn delivery_continuation(&self, holder: PredicateHolder) -> Option<&Self> {

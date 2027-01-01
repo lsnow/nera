@@ -211,16 +211,21 @@ pub(crate) fn module_effects(
                         .iter()
                         .find(|g| g.id == id)
                         .ok_or(invalid("missing position transfer"))?;
-                    let moves = crate::verifier::summary::transition::positions_abi(
+                    let checked = crate::verifier::summary::transition::positions_abi(
                         verified, function, abi, budget,
                     )
                     .ok_or(invalid("incomplete position delivery"))?;
                     // Preserve V4's single directed handoff, but only *after*
                     // checking every private substitution and the result ABI.
-                    let [movement] = moves.as_slice() else {
+                    let [movement] = checked.movements.as_slice() else {
                         return Err(invalid("incompatible position delivery"));
                     };
-                    if (movement.from, movement.to) != (0, 1) {
+                    if (movement.from, movement.to) != (0, 1)
+                        || checked
+                            .roots
+                            .iter()
+                            .any(|order| order.changes().next().is_some())
+                    {
                         return Err(invalid("incompatible position delivery"));
                     }
                     let parameter = abi.parameters()[movement.from].parameter_slots()[0] as usize;
@@ -371,7 +376,7 @@ pub(crate) fn module_effects(
                 .transpose()?;
             // Even creation and destruction transfer a real caller-owned
             // buffer. Check every frozen exit before interpreting leaf order.
-            crate::verifier::summary::transition::product_abi(
+            let product = crate::verifier::summary::transition::product_abi(
                 body,
                 unit,
                 id,
@@ -379,9 +384,19 @@ pub(crate) fn module_effects(
                 budget,
             )
             .ok_or(invalid("incomplete delivery storage or return coverage"))?;
-            let (exit, effects) =
-                package::prove(body, abi, &inputs, output, &parts, equation, budget)
-                    .ok_or(invalid("incomplete package exit or effects"))?;
+            let checked = package::prove(
+                body,
+                (abi, &product),
+                &inputs,
+                output,
+                &parts,
+                equation,
+                budget,
+            )
+            .ok_or(invalid("incomplete package exit or effects"))?;
+            let (exit, effects) = checked
+                .v4()
+                .ok_or(invalid("incompatible package delivery"))?;
             exits.insert(key.clone(), exit);
             result.insert(key, effects);
             continue;

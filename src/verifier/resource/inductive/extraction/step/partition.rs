@@ -213,23 +213,6 @@ impl Case {
     pub(super) fn child_result(self) -> Option<bool> {
         (self.take_here() == Some(false)).then_some(self == Self::ThereHit)
     }
-    #[cfg(test)]
-    fn detached(self) -> bool {
-        self.take_here() == Some(true) || self.child_result() == Some(true)
-    }
-
-    // The recursive argument has a proved nonempty successor. Keep every
-    // eligible child witness, even if several return the same owner.
-    #[cfg(test)]
-    fn child_evidence(self, exits: &[(Self, crate::VirBlockId)]) -> Option<Vec<usize>> {
-        let hit = self.child_result()?;
-        let evidence: Vec<_> = exits
-            .iter()
-            .enumerate()
-            .filter_map(|(i, (c, _))| (c.has_child() && c.detached() == hit).then_some(i))
-            .collect();
-        (!evidence.is_empty()).then_some(evidence)
-    }
 
     // Encode independently recovered facts. This projection is total: it
     // cannot establish enabledness, a completed route, or coverage.
@@ -362,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_child_cases_pay_for_each_parent_outcome_once() {
+    fn diagnostic_labels_cover_each_exit_once_and_exclude_endpoint_hits() {
         use Case::*;
         let cases = Case::propose();
         assert_eq!(cases, [Singleton, LastChild, Here, ThereMiss, ThereHit]);
@@ -374,10 +357,6 @@ mod tests {
             wrong[i] = wrong[(i + 1) % wrong.len()];
             assert!(!Case::covers(wrong));
         }
-        let exits = cases.map(|c| (c, crate::VirBlockId::new(3)));
-        assert_eq!(ThereHit.child_evidence(&exits), Some(vec![0, 3]));
-        assert_eq!(ThereMiss.child_evidence(&exits), Some(vec![2, 4]));
-        assert_eq!(Here.child_evidence(&exits), None);
         for n in 1..64 {
             assert_eq!(
                 Case::at(n, None),

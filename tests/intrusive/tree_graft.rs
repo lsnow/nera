@@ -274,17 +274,13 @@ fn an_unprojected_sibling_survives_a_second_call_on_the_first_result() {
 }
 
 #[test]
-fn issuer_rejects_lost_parent_reversed_guard_and_wrong_result_role_at_the_actual_detach() {
+fn issuer_rejects_lost_parent_and_reversed_guard_at_the_actual_detach() {
     for (old, new) in [
         ("moving.parent=address;", "moving.parent=nil;"),
         ("moving.parent=nil;", ""),
         ("source.left=nil;", ""),
         ("slot==nil", "slot!=nil"),
         ("child!=nil", "child==nil"),
-        (
-            "remaining:source,joined:target",
-            "remaining:target,joined:source",
-        ),
         ("target.right=child;", "target.left=child;"),
         ("moving.parent=address;", "moving.parent=child;"),
         ("slot=target.right", "slot=target.parent"),
@@ -342,18 +338,19 @@ fn guarded_inference_requires_both_real_positions_and_all_four_stores_or_neither
             src.find("child.parent=").unwrap()
         );
     }
-    // The entire inferred pair can still be rejected by the verifier:
-    // swapping the same-typed result roles is not a valid handoff.
-    let bad = NURSERY.replace(
-        "remaining:source,joined:target",
-        "remaining:target,joined:source",
-    );
-    let Err(ProviderError::Unproved(ds)) = issue(&bad) else {
-        panic!()
-    };
-    assert!(ds.iter().any(|d| {
-        d.source_span().start()==bad.find("source.left=nil;").unwrap() && d.status()==Unknown && matches!(d.check(),DiagnosticCheck::Resource(o) if matches!(o.kind(),K::PredicateCarrierMovable{..}))
-    }));
+    // Both inferred and explicit transfers must also satisfy V4 result
+    // order. No loss of authority is reported for a private permutation.
+    for source in [NURSERY, NURSERY_EXPLICIT] {
+        let bad = source.replace(
+            "remaining:source,joined:target",
+            "remaining:target,joined:source",
+        );
+        let err = issue(&bad).unwrap_err();
+        assert!(
+            matches!(err, ProviderError::Interface(_))
+                && format!("{err:?}").contains("incompatible position delivery")
+        );
+    }
 }
 
 #[test]

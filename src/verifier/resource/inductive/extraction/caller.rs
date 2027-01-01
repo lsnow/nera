@@ -21,6 +21,44 @@ pub struct OutputSites {
     pub removed: Option<PredicateBinding>,
 }
 
+impl OutputSites {
+    // Invert the actual operation on the carried coordinates. A distinct
+    // reserved root has to be recovered; moving its wrapper only forwards it.
+    // This projection describes the result sites, never their permissions.
+    pub(super) fn eliminate(
+        location: VirLocation,
+        op: &I,
+        carrier: PredicateBinding,
+        reserved: Option<VirValueId>,
+    ) -> Option<Self> {
+        let (root, removed) = match (op, reserved) {
+            (I::PermissionMove { source, result }, None) => {
+                (carrier.moved(*source, *result)?, None)
+            }
+            (
+                I::PermissionDetach {
+                    parent,
+                    pointer,
+                    result,
+                },
+                Some(old),
+            ) if *parent == carrier.permission && *pointer == old => (
+                PredicateBinding {
+                    pointer: *pointer,
+                    permission: result.id,
+                },
+                Some(carrier),
+            ),
+            _ => return None,
+        };
+        Some(Self {
+            location,
+            root,
+            removed,
+        })
+    }
+}
+
 /// Read-only composition of the introduction, strict-child induction and
 /// elimination checks. Always replays the actual resolved body; accepts no
 /// caller-provided summary, diagnostics or previously generated report.
@@ -106,13 +144,14 @@ pub fn replay_extraction_boundary(
         (old, compare),
         budget,
     )?;
-    let mut arm = |target, hit| first_use(function, &blocks, target, forwarded, old, hit, budget);
+    let mut arm =
+        |target, reserved| first_use(function, &blocks, target, forwarded, reserved, budget);
     Ok(ExtractionBoundary {
         body,
         call: site(call),
         input_steps,
-        miss: arm(miss, false)?.0,
-        hit: arm(hit, true)?.0,
+        miss: arm(miss, None)?.0,
+        hit: arm(hit, Some(old))?.0,
     })
 }
 
@@ -388,8 +427,7 @@ pub(super) fn first_use(
     blocks: &BTreeMap<VirBlockId, &VirBasicBlock>,
     target: &VirBlockTarget,
     mut answer: PredicateBinding,
-    mut old: VirValueId,
-    hit: bool,
+    mut reserved: Option<VirValueId>,
     budget: &mut LogicBudget,
 ) -> Result<(OutputSites, BTreeSet<VirBlockId>), Error> {
     let mut target = target;
@@ -406,8 +444,8 @@ pub(super) fn first_use(
         }
         let coords = BlockArguments::to(target, b).ok_or(edge)?.coordinates;
         answer = coords.binding(answer).ok_or(edge)?;
-        if hit {
-            old = coords.unique(old).ok_or(edge)?;
+        if let Some(old) = reserved {
+            reserved = Some(coords.unique(old).ok_or(edge)?);
         }
         for (i, op) in b.instructions.iter().enumerate() {
             charge(budget, 1)?;
@@ -421,42 +459,16 @@ pub(super) fn first_use(
                     value: VirConstant::Bool(_),
                     ..
                 } => (),
-                I::PermissionDetach {
-                    parent,
-                    pointer,
-                    result,
-                } if hit && parent == answer.permission && pointer == old => {
-                    return Ok((
-                        OutputSites {
-                            location: site,
-                            root: PredicateBinding {
-                                pointer,
-                                permission: result.id,
-                            },
-                            removed: Some(answer),
-                        },
-                        seen,
-                    ));
-                }
-                // Only a miss eliminates by moving the root. On a hit the
-                // member still carries the root through every such move.
-                I::PermissionMove { source, result } => {
+                I::PermissionMove { source, result } if reserved.is_some() => {
                     answer = answer
                         .moved(source, result)
                         .ok_or(Error::Instruction(site))?;
-                    if hit {
-                        continue;
-                    }
-                    return Ok((
-                        OutputSites {
-                            location: site,
-                            root: answer,
-                            removed: None,
-                        },
-                        seen,
-                    ));
                 }
-                _ => return Err(Error::Instruction(site)),
+                _ => {
+                    let sites = OutputSites::eliminate(site, &op.instruction, answer, reserved)
+                        .ok_or(Error::Instruction(site))?;
+                    return Ok((sites, seen));
+                }
             }
         }
         let T::Jump { target: next } = &b.terminator.terminator else {

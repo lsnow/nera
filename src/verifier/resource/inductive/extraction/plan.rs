@@ -6,7 +6,7 @@ use crate::{
     VirBasicBlock,
     predicate_logic::delivery::{
         cover::{Branch, Tree},
-        word::Cut,
+        word::{Cut, Delivery},
     },
 };
 use std::sync::Arc;
@@ -451,10 +451,9 @@ impl Plan<bool> {
 
     // The opaque suffix denotes all remaining original members, not one
     // allocated object. Expand only after binding the actual closed word.
-    pub(in crate::verifier) fn expand(&self, evidence: usize, width: usize) -> Option<Cut> {
+    pub(in crate::verifier) fn expand(&self, evidence: usize, width: usize) -> Option<Delivery> {
         let cut = self.placement(evidence, width > 1)?;
-        let right = width.checked_sub(cut.left)?;
-        ((cut.right == 0) == (right == 0)).then_some(Cut { right, ..cut })
+        Some(Delivery::under(width.checked_add(cut.middle)?, 0, cut)?.inverse())
     }
 
     pub(crate) fn after_root(&self) -> bool {
@@ -468,7 +467,7 @@ pub(super) struct Selection<'a> {
     pub evidence: usize,
     #[cfg(test)]
     pub case: Case,
-    pub selected: Option<usize>,
+    pub delivery: Delivery,
     pub stores: &'a [Store],
     pub local: step::Boundary,
     pub start: usize,
@@ -836,7 +835,7 @@ impl Plan<Case> {
         }
         let Decisions { tree, parents, .. } = self.decisions().ok_or(invalid)?;
         let mut pending = Vec::new();
-        let (mut evidence, stores, selected, local, start) = 'step: loop {
+        let (mut evidence, stores, delivery, local, start) = 'step: loop {
             let depth = pending.len();
             let mut cursor = 0;
             let mut input = instance::Input::new(depth, length);
@@ -869,14 +868,19 @@ impl Plan<Case> {
                 cursor = arms[usize::from(answer)];
             };
             let first = self.routes.get(i).ok_or(invalid)?;
-            let selected = first.cut.map(|cut| depth + cut.left);
+            let delivery = match first.cut {
+                Some(cut) => Delivery::under(length, depth, cut),
+                None => Delivery::identity(length),
+            }
+            .ok_or(invalid)?;
+            let selected = delivery.envelope(length).ok_or(invalid)?;
             if first.questions.child_result().is_some() || test != selected.map(|i| (i, true)) {
                 return Err(invalid);
             }
-            break (i, first.stores.as_slice(), selected, input.boundary, depth);
+            break (i, first.stores.as_slice(), delivery, input.boundary, depth);
         };
         for continuations in pending.into_iter().rev() {
-            let detached = selected.is_some();
+            let detached = delivery.edited();
             let child = self.routes.get(evidence).ok_or(invalid)?;
             if (child.returned != Node::Root) != detached {
                 return Err(invalid);
@@ -898,7 +902,7 @@ impl Plan<Case> {
             evidence,
             #[cfg(test)]
             case: self.routes[evidence].guard,
-            selected,
+            delivery,
             stores,
             local,
             start,

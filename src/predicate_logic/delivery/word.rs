@@ -2,6 +2,8 @@
 //! contexts, not a sample of their contents. The two orientations use the
 //! same substitution: (A · C) * B <-> A · B · C. No allocation or SSA here.
 use super::*;
+mod delivery;
+pub(crate) use delivery::Delivery;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Cut {

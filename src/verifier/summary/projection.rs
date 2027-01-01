@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod returns;
 pub(crate) use returns::retirement_returns;
-pub(super) use returns::{frozen_returns, segment_returns};
+pub(super) use returns::{frozen_returns, position_returns, segment_returns};
 
 /// Project finalized must facts and the independent canonical may-event journal.
 /// Event loss or an opaque call never becomes an empty write footprint.

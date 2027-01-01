@@ -65,6 +65,11 @@ impl Lifetime<'_> {
         }
         let buffer =
             Buffer::bind(binding, create, self.arguments, before, self.memory).ok_or(E::Storage)?;
+        let product =
+            boundary::StoredProduct::compile(callee.summary(), self.abi).ok_or(E::Storage)?;
+        if !create {
+            product.check(&buffer, before).ok_or(E::Storage)?;
+        }
         let &[p, q] = binding.parameter_slots() else {
             return Err(E::Storage);
         };
@@ -89,6 +94,9 @@ impl Lifetime<'_> {
                 args: self.arguments,
                 results: self.results,
             };
+            if create {
+                product.check(&domain.buffer, after).ok_or(E::Storage)?;
+            }
             let output = capture(after, self.memory, b)?;
             domain.compare(&pair, exit, output, observed, b)?;
         }

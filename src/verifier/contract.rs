@@ -359,62 +359,7 @@ pub(super) fn instantiate_contracts(
                 )
             })
             .map(|i| {
-                let declaration = &program.as_unit().specs.predicates()[i.predicate.get() as usize];
-                let module = program
-                    .as_unit()
-                    .source_map
-                    .source_span_for_origin(declaration.origin)
-                    .ok_or(ContractDefinitionError::MissingOrigin(declaration.origin))?
-                    .source
-                    .get();
-                let definition = super::PredicateDefinition::from_vir(
-                    program.runtime().memory,
-                    declaration,
-                    module,
-                )
-                .map_err(|_| ContractDefinitionError::MissingOrigin(declaration.origin))?;
-                let abi = &program
-                    .runtime()
-                    .abis
-                    .function(i.function)
-                    .ok_or(ContractDefinitionError::InvalidRange)?
-                    .signature;
-                let projections = i
-                    .bindings
-                    .iter()
-                    .zip(&i.fields)
-                    .map(|((pointer, permission), path)| {
-                        if path.is_empty() {
-                            return Ok(None);
-                        }
-                        let binding = (if i.ensures {
-                            abi.results()
-                        } else {
-                            abi.parameters()
-                        })
-                        .iter()
-                        .find(|b| {
-                            if i.ensures {
-                                b.parameter_slots().first() == Some(pointer)
-                                    && b.result_slots() == [*permission]
-                            } else {
-                                b.parameter_slots() == [*pointer, *permission]
-                            }
-                        })
-                        .ok_or(ContractDefinitionError::InvalidRange)?;
-                        let crate::VirAbiValue::IndirectAggregate { access } = binding.value()
-                        else {
-                            return Err(ContractDefinitionError::InvalidRange);
-                        };
-                        let (offset, access, _) = crate::vir::predicate_owner_field(
-                            program.runtime().memory,
-                            *access,
-                            path,
-                        )
-                        .ok_or(ContractDefinitionError::InvalidRange)?;
-                        Ok(Some((offset, access)))
-                    })
-                    .collect::<Result<_, ContractDefinitionError>>()?;
+                let mut interface = predicate::Interface::resolve(program.as_unit(), i)?;
                 let helper_premise = program
                     .as_unit()
                     .specs
@@ -448,12 +393,8 @@ pub(super) fn instantiate_contracts(
                         .map_err(|_| ContractDefinitionError::InvalidRange)
                     })
                     .transpose()?;
-                Ok(predicate::Interface {
-                    helper_premise,
-                    definition,
-                    projections,
-                    metadata: i.clone(),
-                })
+                interface.helper_premise = helper_premise;
+                Ok(interface)
             })
             .collect::<Result<_, ContractDefinitionError>>()?;
         for app in program

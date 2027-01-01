@@ -111,8 +111,8 @@ fn joined_products_bind_even_indistinguishable_worlds_to_their_own_return_case()
     std::mem::swap(&mut one.return_evidence, &mut two.return_evidence);
     bad.world_shapes = alts[0].worlds.clone();
     let check = |s| product_abi(s, unit, id, cfg, &mut LogicBudget::default());
-    assert_eq!(check(f.summary()), Some(()));
-    assert_eq!(check(&bad), None);
+    assert!(check(f.summary()).is_some());
+    assert!(check(&bad).is_none());
 }
 
 #[test]

@@ -1,0 +1,28 @@
+// Extend the splice fixture with an exchange between two live packages.
+pub struct Both { left:Short, right:Short, }
+
+pub fn cross(x:Short,y:Short)->Both
+requires Pair(y.head,y.last);
+requires Pair(x.head,x.last);
+ensures Pair(result.right.head,result.right.last);
+ensures Pair(result.left.head,result.left.last);
+{
+    let a=x.head; let b=x.last;
+    let c=y.head; let d=y.last;
+    unfold Pair(a,b);
+    unfold Pair(c,d);
+    a.next=&raw mut *d; d.prev=&raw mut *a;
+    c.next=&raw mut *b; b.prev=&raw mut *c;
+    fold Pair(c,b);
+    fold Pair(a,d);
+    let left=Short{head:a,last:d};
+    let right=Short{head:c,last:b};
+    return Both{left:left,right:right};
+}
+
+delivery cross {
+    result.right.last == x.last;
+    result.left.head == x.head;
+    result.right.head == y.head;
+    result.left.last == y.last;
+}

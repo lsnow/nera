@@ -294,6 +294,48 @@ impl ResourceState {
 }
 
 impl ResourceState {
+    /// Storage identifies the candidate, not the invariant. Match one complete
+    /// closed instance in predicate order, including its reserved payloads.
+    pub(in crate::verifier) fn stored_group(
+        &self,
+        allocation: AbstractAllocationId,
+        keys: &[ResourcePayloadKey],
+        definition: &PredicateDefinition,
+    ) -> Option<()> {
+        let start = (allocation, *keys.first()?);
+        let instance = self.predicates.finite.values().find(|p| {
+            p.resources
+                .first()
+                .is_some_and(|r| r.storage == Some(start))
+        })?;
+        if !instance.folded
+            || instance.dropping
+            || !instance.borrowed_by.is_empty()
+            || instance.opening_action.is_some()
+            || &instance.definition != definition
+            || instance.resources.len() != keys.len()
+        {
+            return None;
+        }
+        let storage = self.allocation(allocation)?;
+        for (r, &key) in instance.resources.iter().zip(keys) {
+            let MovePathState::Available(payload) = storage.resource_payload(key) else {
+                return None;
+            };
+            if r.storage != Some((allocation, key))
+                || r.carrier.is_some()
+                || self.finite_storage_claims(allocation, key) != 1
+                || payload.pointer() != r.pointer
+                || payload.permission()
+                    != r.permission
+                        .with_availability(PermissionAvailability::Consumed)
+            {
+                return None;
+            }
+        }
+        Some(())
+    }
+
     pub(in crate::verifier) fn finite_storage_claims(
         &self,
         allocation: AbstractAllocationId,

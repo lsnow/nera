@@ -8,7 +8,7 @@ use crate::verifier::summary::{audit::WorldInstantiation, transition::Partition}
 
 // These records are already checked by the production CFG. Walk their closed
 // edges, never a raw link or the order of a diagnostic substitution.
-fn word(
+pub(super) fn word(
     state: &ResourceState,
     holder: PredicateHolder,
     mut visit: impl FnMut() -> Result<(), Error>,
@@ -46,7 +46,7 @@ fn word(
     }
 }
 
-fn separate(state: &ResourceState) -> Result<Option<&InductiveInstance>, Error> {
+pub(super) fn separate(state: &ResourceState) -> Result<Option<&InductiveInstance>, Error> {
     match state.predicates.extraction {
         Some(Obligation::Detached(holder, generation)) => {
             let node = state
@@ -82,7 +82,7 @@ impl ResourceState {
         item: PredicateBinding,
         after: &Self,
         result: PredicateBinding,
-    ) -> Option<()> {
+    ) -> Option<Delivery> {
         let Some(Obligation::Detached(holder, generation)) = self.predicates.extraction else {
             return None;
         };
@@ -93,22 +93,13 @@ impl ResourceState {
         let AbstractValue::Pointer(address) = *self.value(root.pointer)? else {
             return None;
         };
+        let input = exposure::Exposure::read(self, root, Some(item))?;
+        let output = exposure::Exposure::read(after, result, None)?;
         let spent = moved
             .permission
             .with_availability(PermissionAvailability::Consumed);
-        if moved.binding != Some(item)
-            || moved.permission.availability() != PermissionAvailability::Available
-            || moved.permission.provenance() != AbstractProvenance::Known(moved.allocation)
-            || reserved.availability() != PermissionAvailability::Consumed
-            || reserved.provenance() != address.provenance()
-            || reserved.provenance() == moved.permission.provenance()
-            || after.predicates.inductive.contains_key(&holder)
+        if after.predicates.inductive.contains_key(&holder)
             || after.predicates.sealed_inductive.contains_key(&generation)
-            || self.value(item.pointer) != Some(&AbstractValue::Pointer(moved.pointer))
-            || self.value(item.permission) != Some(&AbstractValue::Permission(moved.permission))
-            || separate(after).ok()?.is_some()
-            || !self.loans.is_empty()
-            || !after.loans.is_empty()
             || self.value(result.pointer).is_some()
             || self.value(result.permission).is_some()
             || self.values().len().checked_add(2)? != after.values().len()
@@ -121,20 +112,13 @@ impl ResourceState {
             let expected = if id == item.permission {
                 AbstractValue::Permission(spent)
             } else {
-                if let AbstractValue::Permission(token) = old
-                    && token.availability() == PermissionAvailability::Available
-                    && [reserved.provenance(), moved.permission.provenance()]
-                        .contains(&token.provenance())
-                {
-                    return None;
-                }
                 old
             };
             if after.value(id)? != &expected {
                 return None;
             }
         }
-        Some(())
+        input.to(&output)
     }
 
     // A read-only projection of an already audited boundary. Follow only
@@ -314,21 +298,9 @@ pub(crate) fn check_delivery(
     let returned = step_of(detached.unwrap_or(output[0]))?;
     let originals = product::Product::bind(before, &input, item)?;
     let delivered = product::Product::bind(post, &output, detached)?;
-    let at = if let Partition::Selection { .. } = partition {
-        let selected = if detached.is_some() {
-            Some(
-                input
-                    .iter()
-                    .position(|n| {
-                        n.construction
-                            .step()
-                            .is_some_and(|s| s.allocation == returned.allocation)
-                    })
-                    .ok_or(Error::Profile)?,
-            )
-        } else {
-            None
-        };
+    let actual = originals.recover(delivered)?;
+    if let Partition::Selection { .. } = partition {
+        let selected = actual.envelope(input.len()).ok_or(Error::Profile)?;
         // Recheck the particular cell against the actual closed spine.
         // Neither a diagnostic substitution nor the outer case identifies
         // a deeper original, even if every public effect agrees.
@@ -360,7 +332,6 @@ pub(crate) fn check_delivery(
                 observed.return_evidence,
             )
             .ok_or(Error::Profile)?;
-        selected
     } else {
         if detached.is_some()
             || returned.binding
@@ -371,16 +342,14 @@ pub(crate) fn check_delivery(
         {
             return Err(Error::Profile);
         }
-        let actual = originals.placement(delivered)?;
         let proof = body.insertion.as_ref().ok_or(Error::Profile)?;
         if !proof.covers_suffix()
             || proof.plan.expand(observed.return_evidence, input.len()) != Some(actual)
         {
             return Err(Error::Profile);
         }
-        Some(actual.left)
-    };
-    originals.verify(delivered, at, budget)?;
+    }
+    originals.verify(delivered, actual, budget)?;
     let reservation = if item.is_some() {
         returned
             .permission

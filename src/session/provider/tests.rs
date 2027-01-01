@@ -80,6 +80,9 @@ fn earlier_protocol_and_summary_versions_are_not_the_current_issuance() {
         (257, "nera-resource-summary-v257"),
         (258, "nera-resource-summary-v258"),
         (260, "nera-resource-summary-v260"),
+        (261, "nera-resource-summary-v261"),
+        (262, "nera-resource-summary-v262"),
+        (263, "nera-resource-summary-v263"),
         (259, "nera-resource-summary-v259"),
     ] {
         p.versions.summary_schema = version;

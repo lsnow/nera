@@ -20,6 +20,17 @@ mod loops;
 mod prefix_expressions;
 mod prefix_sources;
 
+impl PredicateInstance {
+    // Damage the declaration without changing the physical leaves or their order.
+    pub(in crate::verifier) fn corrupt_seal(&mut self, module: bool) {
+        if module {
+            self.definition.module ^= 1;
+        } else {
+            self.definition.id = VirPredicateId::new(self.definition.id.get() ^ 1);
+        }
+    }
+}
+
 fn binding(base: u32) -> PredicateBinding {
     PredicateBinding {
         pointer: VirValueId::new(base),
